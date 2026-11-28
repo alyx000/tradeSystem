@@ -594,4 +594,4 @@ Raindrop 的 `instrument-agent` / `setup-agent-replay` 是官方 `raindrop-ai/wo
 
 2026-11-17 每日复盘新增：②板块量能对照复用题材归档，分别显示指数、市场及题材量能，不判主线；①指数缺口修复由既有market-timing日线附加存证，只读重算近60开放日新形成缺口、盘中/收盘回补与MA20。缺源不补0、旧档未计算、完整SSE日历；仅存既有fractal_json可选块，不新增调度/推送/池/计划，首次分歧留后续。详见 `docs/review-volume-gap.md`。
 
-盘中异动由本机 launchd 在交易时段每 10 分钟调用 `scripts/tools/intraday_events.py`。重建当日本地关键位与提醒摘要使用 `--summarize-date YYYY-MM-DD --input-by USER`。见[采样和钉钉提醒](../../docs/intraday-events.md)。
+盘中异动由本机 launchd 在交易时段每 10 分钟调用 `scripts/tools/intraday_events.py`。同批多股的标题列出上冲和回落各几只。同股紧邻上一批已接收的提醒反向时，正文并列两段区间涨跌及现价相对第一段起点的位置。重建当日本地关键位与提醒摘要使用 `--summarize-date YYYY-MM-DD --input-by USER`。见[采样和钉钉提醒](../../docs/intraday-events.md)。

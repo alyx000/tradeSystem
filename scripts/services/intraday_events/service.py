@@ -11,7 +11,7 @@ from db.connection import get_readonly_connection
 from .evidence import calendar, digest
 from services.intraday_monitor.guards import shanghai_now
 from services.intraday_summary.state import atomic_write_text
-from .alert_followup import accepted_anchor_prices
+from .alert_followup import accepted_anchor_prices, attach_adjacent_reversals
 from .alerts import ANCHOR_COOLDOWN_SECONDS, POSSIBLY_DELIVERED, alert_window, format_alert, in_sampling_session
 from .analytics import INTERVAL_SECONDS, analyze, comparable
 from .day_summary import SUMMARY_NAME, write_day_summary
@@ -136,6 +136,7 @@ def load_anchor_history(day_root, captured, anchor_codes):
     """从同日已归档行情和投递回执重建冷却、此前高低及最后一次同向提醒。"""
     recent_codes, ranges, latest = set(), {}, {}
     accepted = {}
+    receipts_by_time = {}
     for path in day_root.glob('*/receipt.json'):
         receipt = json.loads(path.read_bytes())
         raw = path.with_name('report.json').read_bytes()
@@ -148,6 +149,8 @@ def load_anchor_history(day_root, captured, anchor_codes):
             raise ValueError('本日采样归档日期不一致')
         if at >= captured:
             continue
+        # 保留所有采样尝试的顺序，包括静默和失败批次。同一时刻有多份回执不能认定先后。
+        receipts_by_time[at] = receipt if at not in receipts_by_time else None
         stocks = (report.get('snapshot') or {}).get('stocks', {})
         for code in anchor_codes.intersection(stocks):
             price = stocks[code]['price']
@@ -182,8 +185,9 @@ def load_anchor_history(day_root, captured, anchor_codes):
                 accepted[key] = (at, prices.get(key))
     last_accepted = {key: dict(captured_at=at.isoformat(), price=price)
                      for key, (at, price) in accepted.items() if price is not None}
+    previous_receipts = [receipts_by_time[t] for t in sorted(receipts_by_time)[-2:]]
     return dict(recent_codes=recent_codes, ranges=ranges, last_pct={key: pct for key, (_, pct) in latest.items()},
-                last_accepted=last_accepted)
+                last_accepted=last_accepted, previous_receipts=previous_receipts)
 
 
 def _write_level_watch(folder, previous_receipt, previous, payload, registry, clock):
@@ -329,6 +333,8 @@ def _run(registry, conn, cal, actor, root, now, clock, dry_run, interval_minutes
         if history_error:
             analysis['alert'].update(anchors=[], anchor_history_error=history_error)
         payload['analysis'] = analysis
+        if anchor_history and previous and analysis.get('alert', {}).get('anchors'):
+            attach_adjacent_reversals(root/day, payload, previous, previous_receipt, anchor_history)
         partial = (history_error or context['gaps'] or snapshot['rejected'] or analysis['baseline_only'] or
                    any(s['status']=='partial' for s in analysis['sectors']) or
                    any(s['status'] in ('partial','source_failed') for s in analysis['feedback']) or

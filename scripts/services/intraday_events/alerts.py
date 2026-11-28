@@ -9,6 +9,7 @@ ANCHOR_ALERT_PCT = 2.0
 ANCHOR_COOLDOWN_SECONDS = 30 * 60
 ANCHOR_COOLDOWN_OVERRIDE_PCT = 3.0
 POSSIBLY_DELIVERED = ('accepted', 'sending', 'unconfirmed')
+PRIOR_OPPOSITE_REASON = '此前入选另一方向提醒，'
 
 
 def in_sampling_session(now):
@@ -49,7 +50,7 @@ def _repeat_reason(key, row, last_pct, ranges):
     if key not in last_pct:
         opposite = 'down' if up else 'up'
         if f"anchor:{row['code']}:{opposite}" in last_pct:
-            return f"此前入选另一方向提醒，今日首次入选向{'上' if up else '下'}提醒"
+            return f"{PRIOR_OPPOSITE_REASON}今日首次入选向{'上' if up else '下'}提醒"
         return ''
     bounds = ranges.get(row['code'])
     if bounds and up and row['price'] > bounds[1]:
@@ -144,20 +145,36 @@ def _previous_price_text(row, now):
     return f'。上次已接收的同向提醒在 {shanghai_now(at):%H:%M}，现价较当时{comparison}'
 
 
+def _interval_text(row, start, end):
+    move = row['interval_pct']
+    previous = row.get('previous_opposite')
+    if not previous or start is None:
+        return f'区间 {move:+.2f}%'
+    old_move, start_price = previous['interval_pct'], previous['start_price']
+    first, second = ('上冲', '回落') if old_move > 0 else ('回落', '上冲')
+    price = row['price']
+    if price == start_price:
+        position = f'已回到{first}起点'
+    elif price < start_price:
+        position = '已跌破上冲起点' if old_move > 0 else '仍低于回落起点'
+    else:
+        position = '仍高于上冲起点' if old_move > 0 else '已超过回落起点'
+    return f'{start:%H:%M} {first} {old_move:+.2f}% → {end:%H:%M} {second} {move:+.2f}%，{position}'
+
+
 def format_alert(captured_at, alert):
     local = shanghai_now(datetime.fromisoformat(captured_at))
     start_at = alert.get('window_start_at')
-    window = f'{local:%H:%M}'
-    if start_at:
-        start = shanghai_now(datetime.fromisoformat(start_at))
-        window = f'{start:%H:%M}–{window}'
+    start = shanghai_now(datetime.fromisoformat(start_at)) if start_at else None
+    window = f'{start:%H:%M}–{local:%H:%M}' if start else f'{local:%H:%M}'
     anchors, sectors = alert['anchors'], alert['sectors']
     headlines = []
     if len(anchors) == 1:
         row = anchors[0]
         headlines.append(row['name'] + ('上冲' if row['interval_pct'] > 0 else '回落'))
     elif anchors:
-        headlines.append(f'{len(anchors)} 只锚点异动')
+        up = sum(row['interval_pct'] > 0 for row in anchors)
+        headlines.append(f'锚点 {up} 只上冲、{len(anchors) - up} 只回落')
     if len(sectors) == 1:
         sector = sectors[0]
         change = '走强' if sector['median_pct'] > 0 else '走弱'
@@ -165,18 +182,26 @@ def format_alert(captured_at, alert):
                          else f"{sector['name']}分化扩大")
     elif sectors:
         headlines.append(f'{len(sectors)} 个行业异动')
-    title = f"{local:%m月%d日} {window}｜{'，'.join(headlines) or '盘中异动'}"
+    separator = '｜' if len(anchors) > 1 else '，'
+    title = f"{local:%m月%d日} {window}｜{separator.join(headlines) or '盘中异动'}"
     lines = ['### ' + title]
     for row in anchors:
-        detail = f"{row['price']:.2f} 元，{row['repeat_reason']}。" if row.get('repeat_reason') else ''
         move, daily = row['interval_pct'], row['pct_chg']
         position = f'当日 {daily:+.2f}%'
         if move > 0 > daily:
             position = '仍低于昨收' + _magnitude_suffix(daily)
         elif move < 0 < daily:
             position = '仍高于昨收' + _magnitude_suffix(daily)
-        lines.append(f"**{row['name']}（{row['code']}）**　{detail}区间 {move:+.2f}%，{position}"
-                     + _previous_price_text(row, local))
+        interval = _interval_text(row, start, local)
+        reason = row.get('repeat_reason', '')
+        if row.get('previous_opposite'):
+            text = f"{interval}。现价 {row['price']:.2f} 元，{position}"
+            if reason:
+                text += '，' + reason.removeprefix(PRIOR_OPPOSITE_REASON)
+        else:
+            detail = f"{row['price']:.2f} 元，{reason}。" if reason else ''
+            text = f'{detail}{interval}，{position}'
+        lines.append(f"**{row['name']}（{row['code']}）**　{text}" + _previous_price_text(row, local))
     for row in sectors[:3]:
         lines.append(f"**{row['name']}**　{row['reason']}，区间涨跌幅中位数 {row['median_pct']:+.2f}%，"
                      f"同期市场 {alert['market_median_pct']:+.2f}%（{row['count']} 只，"

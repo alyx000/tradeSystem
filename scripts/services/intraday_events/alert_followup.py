@@ -1,4 +1,4 @@
-"""用实发回执和紧邻三批报价，在本地回验个股提醒。"""
+"""用实发回执和紧邻三批报价核对个股提醒的两段走势。"""
 from collections import Counter
 from datetime import datetime, timedelta
 import json
@@ -8,7 +8,7 @@ from sys import float_info
 from services.intraday_monitor.guards import shanghai_now
 from .alerts import alert_window
 from .analytics import comparable, INTERVAL_SECONDS
-from .archive import verify_report_identity
+from .archive import read_report, verify_report_identity
 
 
 OUTCOMES = ('延续', '部分回吐', '完全回吐', '持平', '待下一批', '不可比')
@@ -16,6 +16,19 @@ OUTCOMES = ('延续', '部分回吐', '完全回吐', '持平', '待下一批', 
 
 def _finite_number(value):
     return type(value) in (int, float) and -float_info.max <= value <= float_info.max
+
+
+def _quote_batch(report, codes):
+    snapshot = report.get('snapshot') or {}
+    stocks = snapshot.get('stocks') or {}
+    alert = (report.get('analysis') or {}).get('alert') or {}
+    captured = report['captured_at']
+    return dict(trade_date=report['trade_date'], captured_at=captured,
+                slot=alert_window(datetime.fromisoformat(captured)),
+                interval_minutes=snapshot.get('interval_minutes'), source=snapshot.get('source'),
+                context_sha256=snapshot.get('context_sha256'), previous_at=alert.get('window_start_at'),
+                quotes={code: (stocks[code].get('price'), stocks[code].get('quote_at'))
+                        for code in codes if isinstance(stocks.get(code), dict)})
 
 
 def collect_followup_batch(folder, report, receipt, *, delivery=None):
@@ -42,13 +55,7 @@ def collect_followup_batch(folder, report, receipt, *, delivery=None):
     if snapshot and (snapshot['captured_at'] != captured or snapshot['trade_date'] != day):
         raise ValueError('提醒回验的行情时刻或日期不符')
 
-    batch = dict(trade_date=day, batch=folder.name, captured_at=captured,
-                 interval_minutes=snapshot.get('interval_minutes'), context_sha256=snapshot.get('context_sha256'),
-                 slot=alert_window(stamp),
-                 source=snapshot.get('source'), previous_at=alert.get('window_start_at'),
-                 quotes={code: (stamps[code].get('price'), stamps[code].get('quote_at'))
-                         for code in codes if isinstance(stamps.get(code), dict)},
-                 alerts=[], delivery_gap=None)
+    batch = dict(_quote_batch(report, codes), batch=folder.name, alerts=[], delivery_gap=None)
     if not report.get('push_requested'):
         return batch
     try:
@@ -172,6 +179,44 @@ def _classify(prior, trigger, after, alert, now):
     if sign * (next_price - start_price) <= 0:
         return '完全回吐', pct, ''
     return '部分回吐', pct, ''
+
+
+def attach_adjacent_reversals(day_root, report, previous, previous_receipt, history):
+    """只补充已入选锚点的文案依据。上一批实发、相邻两段和三笔原始报价必须可核对。"""
+    anchors = report['analysis']['alert']['anchors']
+    receipts = history['previous_receipts']
+    if not anchors or len(receipts) != 2 or not receipts[0] or receipts[1] != previous_receipt:
+        return
+    previous_at = datetime.fromisoformat(previous['captured_at']).isoformat()
+    previous_rows = ((previous.get('analysis') or {}).get('alert') or {}).get('anchors')
+    if not isinstance(previous_rows, list):
+        return
+    confirmed = {}
+    for old in previous_rows:
+        if not isinstance(old, dict):
+            continue
+        key = f"anchor:{old.get('code')}:{old.get('direction')}"
+        proof = history['last_accepted'].get(key)
+        if (old.get('key') == key and proof and proof['captured_at'] == previous_at
+                and proof['price'] == old.get('price')):
+            confirmed[old['code']] = old
+    pairs = [(row, confirmed[row['code']]) for row in anchors
+             if row['code'] in confirmed and row['direction'] != confirmed[row['code']]['direction']]
+    if not pairs:
+        return
+    codes = {row['code'] for row, _ in pairs}
+    try:
+        prior = read_report(day_root / receipts[0]['batch'], receipts[0])
+        before, trigger, current = (_quote_batch(r, codes) for r in (prior, previous, report))
+        now = datetime.fromisoformat(current['captured_at'])
+    except (OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return
+    for row, old in pairs:
+        outcome, move, _ = _classify(before, trigger, current, old, now)
+        if (outcome in ('部分回吐', '完全回吐') and row['price'] == current['quotes'][row['code']][0]
+                and isclose(move, row['interval_pct'], abs_tol=1e-8)):
+            row['previous_opposite'] = dict(interval_pct=old['interval_pct'],
+                                            start_price=before['quotes'][row['code']][0])
 
 
 def render_alert_followup(batches, *, now=None, archive_gaps=()):

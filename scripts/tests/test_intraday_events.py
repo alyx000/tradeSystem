@@ -794,6 +794,91 @@ def test_dingtalk_price_position_is_relative_to_previous_close(move, daily, posi
     assert '上次已接收' not in content
 
 
+@pytest.mark.parametrize('moves,expected', [
+    ([3, -2, 2.5], '锚点 2 只上冲、1 只回落'),
+    ([-3, -2], '锚点 0 只上冲、2 只回落'),
+    ([2, 3], '锚点 2 只上冲、0 只回落'),
+    ([-2], '锚点甲回落'), ([], ''),
+])
+def test_formal_title_counts_selected_interval_directions(moves, expected):
+    from services.intraday_events.alerts import format_alert
+    anchors = [dict(code=CODES[i], name='锚点甲', interval_pct=move, pct_chg=-move) for i, move in enumerate(moves)]
+    sector = dict(name='航海装备Ⅱ', median_pct=1.1, reason='逆市', count=10, up_ratio_pct=80)
+    title, content = format_alert(NOW.isoformat(), dict(anchors=anchors, sectors=[sector], market_median_pct=-.2))
+    separator = ('｜' if len(moves) > 1 else '，') if moves else ''
+    assert title == f'11月16日 10:00｜{expected}{separator}航海装备Ⅱ逆市走强'
+    assert content.splitlines()[0] == '### ' + title
+
+
+@pytest.mark.parametrize('first,second,history_case,expected', [
+    (5, -1, 'accepted', '已跌破上冲起点'), (-5, 1, 'accepted', '已超过回落起点'),
+    (5, 0, 'accepted', '已回到上冲起点'), (-5, 0, 'accepted', '已回到回落起点'),
+    (7, 2, 'accepted', '仍高于上冲起点'), (-7, -2, 'accepted', '仍低于回落起点'),
+    (5, -1, 'unconfirmed', None), (5, -1, 'local_only', None), (5, -1, 'quiet_between', None),
+    (5, -1, 'missing_from_body', None), (5, -1, 'late_receipt', None),
+    (5, -1, 'stale_start', None), (5, -1, 'switched_source', None),
+])
+def test_formal_reversal_links_only_the_same_stocks_adjacent_accepted_legs(
+        service_env, monkeypatch, tmp_path, first, second, history_case, expected):
+    from pushers.dingtalk_pusher import DingTalkPusher
+    code, other = CODES[:2]
+    ctx = context()
+    ctx['anchors'] = dict(expected_source_date=ctx['previous_date'], stocks=[
+        dict(code=c, name=name, source_date=ctx['previous_date']) for c, name in [(code, '甲股'), (other, '乙股')]])
+    monkeypatch.setattr(svc, 'load_context', lambda *args: ctx)
+    final_minute = 30 if history_case == 'quiet_between' else 20
+
+    def capture(registry, ctx, now, clock):
+        minute = (now - NOW).total_seconds() / 60
+        change = {0: 0, 10: first, 20: first, final_minute: second}[minute]
+        quote = snapshot(now, changes={code: change, other: 3 if minute == final_minute else 0}, ctx=ctx)
+        quote['source'] = 'other' if history_case == 'switched_source' and minute == 0 else 'sina'
+        if history_case == 'stale_start' and minute == 0:
+            quote['stocks'][code]['quote_at'] = (now - timedelta(seconds=91)).isoformat()
+        return quote
+
+    monkeypatch.setattr(svc, 'capture', capture)
+    monkeypatch.setattr(DingTalkPusher, 'initialize', lambda self: True)
+    sent = []
+    def send(self, title, content):
+        sent.append((title, content))
+        return len(sent) > 1 or history_case != 'unconfirmed'
+    monkeypatch.setattr(DingTalkPusher, 'send_markdown', send)
+
+    def sample(minute, push=True):
+        return svc.run(None, root=tmp_path, input_by='USER', push=push, interval_minutes=10,
+                       clock=lambda: NOW + timedelta(minutes=minute))
+
+    assert sample(0)['delivery'] == 'no_comparison'
+    first_batch = sample(10, push=history_case != 'local_only')
+    if history_case in ('missing_from_body', 'late_receipt'):
+        path = Path(first_batch['report_path']).with_name('delivery.json')
+        delivery = json.loads(path.read_bytes())
+        if history_case == 'missing_from_body':
+            delivery['content'] = '另一个股'
+        else:
+            delivery['recorded_at'] = (NOW + timedelta(minutes=21)).isoformat()
+        path.write_text(json.dumps(delivery))
+    if history_case == 'quiet_between':
+        assert sample(20)['delivery'] == 'quiet'
+    last = sample(final_minute)
+    assert last['delivery'] == 'accepted' and len(sent) == (1 if history_case == 'local_only' else 2)
+    receipt = json.loads(Path(last['report_path']).with_name('delivery.json').read_bytes())
+    title, content = sent[-1]
+    assert (title, content) == (receipt['title'], receipt['content'])
+    assert ('锚点 1 只上冲、1 只回落' if first > 0 else '锚点 2 只上冲、0 只回落') in title
+    stock, other_stock = content.split('\n\n')[1:3]
+    assert f'**甲股（{code}）**' in stock and f'**乙股（{other}）**' in other_stock
+    assert '→' not in other_stock
+    move = ((100 + second) / (100 + first) - 1) * 100
+    if expected:
+        directions = ('上冲', '回落') if first > 0 else ('回落', '上冲')
+        assert f'10:10 {directions[0]} {first:+.2f}% → 10:20 {directions[1]} {move:+.2f}%，{expected}' in stock
+        assert '今日首次入选' in stock
+    else:
+        assert '→' not in stock and f'区间 {move:+.2f}%' in stock
+
+
 @pytest.mark.parametrize('reference,minutes,expected', [
     (30, -10, '现价较当时持平'), (31, -10, '现价较当时低 3.23%'),
     (29.9999, -10, '现价较当时高（不足 0.01%）'), (0, -10, None), (float('nan'), -10, None),
