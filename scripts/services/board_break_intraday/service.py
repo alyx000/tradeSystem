@@ -3,7 +3,7 @@ from datetime import datetime
 from pathlib import Path
 import sqlite3
 
-from . import data, llm, pk, pk_evidence, pk_report, store
+from . import data, llm, pk, pk_evidence, pk_report, pk_sector, store
 
 RULES_V1 = dict(version='board-break-intraday-v1', previous_min_height=2,
                 boards='沪深10cm主板，非ST/退市', tail_max_pct=6,
@@ -30,13 +30,15 @@ def price_exclusion(price, limits, *, tail_max_pct=None):
     return None
 
 
-def rank_candidates(result, no_llm, ranker):
+def rank_candidates(result, no_llm, ranker, *, sector_root=None, sector_report=None):
     if not result['candidate_coverage']:
         return dict(status='not_run', reason='候选覆盖不完整', rows=[], matches=[], total=None)
     if no_llm and result['candidates']:
         return dict(status='skipped', reason='本次关闭模型评估', rows=[], matches=[], total=None)
     try:
         evidence = pk_evidence.build_evidence(result)
+        if len(evidence['candidates']) > 1:
+            evidence['sector'] = pk_sector.load_sector(evidence, root=sector_root, report_path=sector_report)
         return ranker(evidence)
     except data.EvidenceError as exc:
         return dict(status='incomplete', reason=str(exc), rows=[], matches=[], total=None)
@@ -254,7 +256,8 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
             result['evaluation']=evaluator(payload)
         if result['candidates'] and result['evaluation']['status'] != 'complete':
             result['gaps'].append('LLM未完成有效结构化评估')
-        result['pk'] = rank_candidates(result, no_llm, ranker)
+        result['pk'] = rank_candidates(result, no_llm, ranker,
+                                       sector_root=Path(root).parent / 'intraday-events')
         if result['pk']['status'] == 'incomplete':
             result['gaps'].append('本时点PK未完成：' + result['pk']['reason'])
         result['status']='partial' if result['gaps'] or result['unverified'] else 'complete'

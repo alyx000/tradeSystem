@@ -3,6 +3,8 @@
 from collections import Counter
 from html import escape
 
+from .pk import POLICY
+
 
 def _cell(value):
     return escape(" ".join(str(value).splitlines()), quote=False).replace("|", "／")
@@ -53,6 +55,52 @@ def _match_details(matches, candidates):
     return lines + ["", "</details>"]
 
 
+def _percent(value):
+    return f"{value:.2f}%" if isinstance(value, (int, float)) else "未计算"
+
+
+def _sector_summary(pk):
+    sector = pk["evidence"].get("sector", {})
+    if not sector:
+        return []
+    stamp = sector.get("captured_at")
+    if not stamp:
+        return ["行业快照未取得。"+_cell(sector.get("reason") or "缺少可核验的采样时点")+"。"]
+    return [f"行业快照采于 {_cell(stamp)}，口径为{_cell(sector['basis'])}；"
+            f"采样范围内有效行情 {sector['valid']}/{sector['expected']} 只。行业统计逐只剔除候选自身。"]
+
+
+def _window_table(pk):
+    evidence = pk["evidence"]
+    by_code = evidence.get("sector", {}).get("by_code", {})
+    cards = {r["code"]: r for r in evidence["candidates"]}
+    window = "尾盘30分钟" if evidence["stage"] == "tail" else "开盘10分钟"
+    lines = ["", "### 行业、承接与走势", "",
+             f"|候选|行业（有效同行数）|行业中位涨跌|同行上涨占比|均价线上方分钟额占比|上涨分钟额占比|{window}涨跌|距窗口高点|最后5分钟|",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for row in pk["rows"]:
+        code = row["code"]
+        card = cards[code]
+        industry = by_code.get(code, {})
+        label = _cell(industry.get("industry") or "未核验")
+        n = industry.get("peer_count")
+        if n is not None:
+            label += f"（{n}）"
+        sector_values = []
+        for point, low, high in (("median_pct", "median_lower", "median_upper"),
+                                 ("up_pct", "up_pct_lower", "up_pct_upper")):
+            if industry.get("status") == "bounded":
+                sector_values.append(f"{_percent(industry.get(low))} 至 {_percent(industry.get(high))}")
+            else:
+                sector_values.append(_percent(industry.get(point)))
+        metrics = [_percent(card.get(key)) for key in ("above_vwap_amount_pct", "upbar_amount_pct",
+                   "trend_window_pct", "trend_from_high_pct", "last_5m_pct")]
+        lines.append("|" + "|".join([_cell(row["name"]), label, *sector_values, *metrics]) + "|")
+    lines += ["", "承接从 09:32 累计，以可比分钟成交额为分母。按每分钟收盘相对累计成交均价、"
+              "相对上一有成交分钟收盘的位置归类，可用于比较价格与成交额的配合。"]
+    return lines
+
+
 def render_rows(result):
     """返回 Markdown 行，沿用同批的观察判断和 PK 已核验名次。"""
     candidates = {row["code"]: row for row in result["candidates"]}
@@ -66,11 +114,19 @@ def render_rows(result):
     stage = "14:50 尾盘" if result["stage"] == "tail" else "09:40 开盘复核"
     matches = [match for match in pk.get("matches", []) if match["state"] == "valid"]
     lines = ["", f"## {stage} PK 排名 [判断]", ""]
+    current = pk.get("policy") == POLICY
+    if current:
+        lines.extend(_sector_summary(pk))
     if pk["status"] == "complete":
         rows = pk["rows"]
         lines.append(f'{len(rows)} 只数值候选，已完成 {len(matches)} 场交手。'
                      '按总胜场排名，同胜场比较组内交手胜场，仍相同则并列。')
         lines.extend(_standings(rows, candidates, verdicts))
+        if current and len(rows) > 1:
+            methods = Counter(m["method"] for m in matches)
+            lines += ["", f"行业双项同向裁决 {methods['sector']} 场，分时承接与走势裁决 {methods['intraday']} 场。"
+                      "个股相对昨收涨幅仅供参考。"]
+            lines.extend(_window_table(pk))
     elif pk["status"] == "not_needed":
         lines.append("本次无数值候选。")
     else:

@@ -1,154 +1,146 @@
-"""固定时点断板候选两两比较。模型裁决对局，程序核对证据并计算名次。"""
-from concurrent.futures import ThreadPoolExecutor
-from itertools import combinations, islice
-import json
-import subprocess
-import tempfile
+"""盘中断板候选的可复算循环赛：板块优先，再比较同窗口量价承接与走势。"""
+from itertools import combinations
+from math import isfinite
 import time
 
 from services.board_break.pk import rank_matches
-from utils.llm_cli import build_prompt_command, resolve_config
 from .data import digest
 
 
-POLICY = 'intraday-pairwise-v1'
-BATCH_SIZE = 15
-WORKERS = 2
-METRICS = {
-    'height': '原连板高度', 'open_pct': '开盘涨幅', 'pct_chg': '截止涨幅',
-    'from_open_pct': '开盘至截止涨幅', 'high_pct': '窗口最高涨幅',
-    'low_pct': '窗口最低涨幅', 'from_high_pct': '较窗口高点涨幅',
-    'from_low_pct': '较窗口低点涨幅', 'last_5m_pct': '最后5分钟涨幅',
+POLICY = 'intraday-sector-support-trend-v2'
+SUPPORT = (
+    ('above_vwap_amount_pct', '均价线上方分钟成交额占比'),
+    ('upbar_amount_pct', '上涨分钟成交额占比'),
+)
+TREND_FIELDS = ('trend_window_pct', 'trend_from_high_pct', 'last_5m_pct')
+RULES = {
+    'sector': '不同行业剔除本股，两项保守区间均严格同向分离时优先；中位收益与上涨占比均按板块快照时点。',
+    'support': '成交额占比刻画分时承接。连续竞价自09:32计量，剔除可能含开盘竞价的首根量额。',
+    'trend': '尾盘取末30分钟、开盘取最初10分钟；比较窗口走势、距窗口高点的留存及最后5分钟变化。',
+    'group': '每组用全部指标逐项比高低，领先项比落后项多者占优，相同项不投票；有缺项即该组不可比较。',
+    'intraday': '两组同向则采用共同方向。仅一组有方向则采用该组。反向时优先全项一致的一组；'
+                '同样一致或均有分歧时采用截至时点的走势组，同时展示承接反证。',
+    'rank': '全体数值候选循环赛。总胜场、完整同胜场组内交手胜场依次定名次，仍同则并列。',
+    'reference': '相对昨收涨跌幅仅展示，原连板高度及代码不参与对局。',
 }
-ADVANTAGES = {
-    'height': '原连板高度更高', 'open_pct': '开盘相对昨收表现更强', 'pct_chg': '截止相对昨收表现更强',
-    'from_open_pct': '开盘至截止表现更强', 'high_pct': '窗口内触及的相对高点更高',
-    'low_pct': '窗口最低点相对昨收更高', 'from_high_pct': '从窗口高点回落更少',
-    'from_low_pct': '从窗口低点反弹更多', 'last_5m_pct': '最后5分钟表现更强',
-}
-PROMPT = """根据输入时点已经核验的证据，逐场比较两只断板候选在该时点的相对强弱。
-尾盘比较至14:50的走势；开盘复核使用今天09:31—09:40的独立走势，原连板高度仅作历史背景。
-先看当时表现、开盘至截止的修复或走弱、高点回落与尾段变化，再结合原连板高度衡量分歧。
-高点回落幅度较大表示留存较弱，低点反弹大可能来自先大幅下挫，不能孤立断言更强。
-不同股票的绝对价格、成交额大小不能直接衡量承接，不从行业名称推断强势或带动。
-只用给定事实，不预测后续行情，不引用盘后评分、其他场次名次或手写准入作为名次，不给交易建议。
-path 中每个时刻数值是该根闭合分钟收盘相对当日参考昨收的涨跌幅%，first_high_time/first_low_time为窗口首次高低点。
-height和industry的事实日均为baseline_date；开盘时不将原连板高度说成昨日连板。
-每场选1—2个有具体差异、能解释取舍的指标键；第1个是决定胜负的指标，胜方的该指标数值必须严格更大。
-第2个可列败方的反向优势或胜方佐证。当指标有明显冲突时优先列败方最重要的优势，程序将明确写出双方的实际取舍。
-from_high_pct 是负数或零，更大意味着从高点回落更少。from_low_pct 与 high_pct 仅作补充，不得单独决定胜负。
-若时点证据相同或不足以区分，winner填undetermined，fields置空，不凭名称或代码决定胜负。
-只输出严格JSON，其中evidence_sha256原样回传；matches内每项只有id、winner（A或B或undetermined）和fields数组。
-例如 {"id":1,"winner":"A","fields":["pct_chg","last_5m_pct"]}。每个指定id恰好一次，程序按原值撰写交手理由。"""
 
 
-def _model_runner(config):
-    def run_batch(request, timeout):
-        prompt = PROMPT + '\n' + json.dumps(request, ensure_ascii=False, allow_nan=False)
-        command = build_prompt_command(config, prompt, sandbox=True, mode='plan')
-        if config.provider in {'openai', 'lmstudio'}:
-            command[-2:] = ['--prompt-stdin']
-            kwargs = {'input': prompt}
-        else:
-            kwargs = {'stdin': subprocess.DEVNULL}
-        with tempfile.TemporaryDirectory(prefix='board-break-pk-') as cwd:
-            result = subprocess.run(command, text=True, capture_output=True, cwd=cwd,
-                                    timeout=min(config.timeout_seconds, timeout), **kwargs)
-        if result.returncode:
-            raise ValueError('模型进程失败')
-        try:
-            return json.loads(result.stdout)
-        except ValueError:
-            raise ValueError('模型未返回有效JSON') from None
-    return run_batch
+def _number(value):
+    return type(value) in (int, float) and isfinite(value)
 
 
-def _request(evidence, cards, pairs):
-    codes = {code for pair in pairs for code in (pair['a'], pair['b'])}
-    request = {key: evidence[key] for key in ('date', 'stage', 'mode', 'cutoff', 'previous_trade_day',
-                                               'baseline_date', 'baseline_fields')}
-    request.update(policy=POLICY, metrics=METRICS, candidates=[cards[code] for code in sorted(codes)], pairs=pairs)
-    request['evidence_sha256'] = digest(request)
-    return request
+def _pct(value):
+    return f'{value:+.4f}%' if _number(value) else '未计算'
 
 
-def _value(key, value):
-    return f'{value:g}板' if key == 'height' else f'{value:+g}%'
+def _compared_group(a, b, items):
+    metrics = [dict(key=key, label=label, a=a.get(key), b=b.get(key)) for key, label in items]
+    result = dict(status='unavailable', direction=None, counts=None, unanimous=False, metrics=metrics)
+    if any(not _number(m['a']) or not _number(m['b']) for m in metrics):
+        return result
+    count_a = sum(m['a'] > m['b'] for m in metrics)
+    count_b = sum(m['b'] > m['a'] for m in metrics)
+    result.update(status='complete', counts=[count_a, count_b, len(metrics) - count_a - count_b],
+                  unanimous=max(count_a, count_b) == len(metrics))
+    if count_a != count_b:
+        result['direction'] = a['code'] if count_a > count_b else b['code']
+    return result
 
 
-def _verdict(item, pair, cards):
-    if not isinstance(item, dict) or set(item) != {'id', 'winner', 'fields'}:
-        raise ValueError('裁决字段错误')
-    if item['winner'] == 'undetermined':
-        raise ValueError('证据不足以区分双方')
-    if item['winner'] not in ('A', 'B'):
-        raise ValueError('胜方非法')
-    fields = item['fields']
-    if (not isinstance(fields, list) or not 1 <= len(fields) <= 2
-            or not all(isinstance(key, str) and key in METRICS for key in fields)
-            or len(set(fields)) != len(fields) or fields[0] in {'from_low_pct', 'high_pct'}):
-        raise ValueError('缺少可核验的决定项或比较指标')
-    a, b = cards[pair['a']], cards[pair['b']]
-    winner = pair[item['winner'].lower()]
-    reasons = []
-    for index, key in enumerate(fields):
-        av, bv = a.get(key), b.get(key)
-        if type(av) not in (int, float) or type(bv) not in (int, float) or av == bv:
-            raise ValueError('比较指标无数值或无法区分双方')
-        stronger = a if av > bv else b
-        if index == 0 and stronger['code'] != winner:
-            raise ValueError('胜方与决定项的实际数值方向矛盾')
-        role = '决定项' if index == 0 else ('佐证' if stronger['code'] == winner else '对手优势')
-        values = f'{a["name"]} {_value(key, av)}、{b["name"]} {_value(key, bv)}'
-        reasons.append(f'{role}为{METRICS[key]}，{stronger["name"]}{ADVANTAGES[key]}（{values}）')
-    return dict(pair, state='valid', winner=winner, fields=fields, reason='；'.join(reasons))
+def _group_reason(label, group, a, b):
+    metrics = group['metrics']
+    if group['status'] != 'complete':
+        missing = [m['label'] for m in metrics if not (_number(m['a']) and _number(m['b']))]
+        return f'{label}未能完整比较（{"、".join(missing)}缺值）'
+    left, right, same = group['counts']
+    direction = group['direction']
+    winner_name = a['name'] if direction == a['code'] else b['name']
+    outcome = f'{winner_name}占优' if direction else '未分高下'
+    votes = f'{a["name"]}{left}项、{b["name"]}{right}项'
+    if same:
+        votes += f'、相同{same}项'
+    # 用一项同方向的原值说明组内判断；逐项原值另存该场。
+    example = next((m for m in metrics if m['a'] != m['b'] and
+                    (not direction or (m['a'] > m['b']) == (direction == a['code']))), metrics[0])
+    return (f'{label}{outcome}（{votes}；{example["label"]} '
+            f'{a["name"]}{_pct(example["a"])}、{b["name"]}{_pct(example["b"])}）')
 
 
-def _validate(request, response, cards):
-    if (not isinstance(response, dict) or set(response) != {'matches', 'evidence_sha256'}
-            or response['evidence_sha256'] != request['evidence_sha256']
-            or not isinstance(response['matches'], list)):
-        raise ValueError('裁决格式或证据哈希不符')
-    pairs = {p['id']: p for p in request['pairs']}
-    by_id = {}
-    for item in response['matches']:
-        idx = item.get('id') if isinstance(item, dict) else None
-        if type(idx) is not int or idx not in pairs or idx in by_id:
-            raise ValueError('对局编号重复或超出本批')
-        by_id[idx] = item
-    matches, errors = [], []
-    for idx, pair in pairs.items():
-        try:
-            if idx not in by_id:
-                raise ValueError('模型漏判对局')
-            matches.append(_verdict(by_id[idx], pair, cards))
-        except ValueError as exc:
-            errors.append(dict(pair, reason=str(exc)))
-    return matches, errors
+def _higher(lower, upper):
+    return _number(lower) and _number(upper) and lower > upper
 
 
-def _play_batch(request, cards, runner, deadline, clock):
-    receipt = dict(first_pair=request['pairs'][0]['id'], count=len(request['pairs']),
-                   evidence_sha256=request['evidence_sha256'])
-    try:
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise TimeoutError
-        response = runner(request, remaining)
-        if clock() >= deadline:
-            raise TimeoutError
-        matches, errors = _validate(request, response, cards)
-        receipt.update(response_sha256=digest(response), errors=errors)
-        if errors:
-            receipt['error'] = errors[0]['reason']
-        return matches, receipt
-    except (TimeoutError, subprocess.TimeoutExpired):
-        receipt['error'] = 'PK超时'
-    except OSError:
-        receipt['error'] = '模型启动失败'
-    except (ValueError, TypeError) as exc:
-        receipt['error'] = str(exc)
-    return [], receipt
+def _clearly_stronger(a, b):
+    return (_higher(a.get('median_lower'), b.get('median_upper'))
+            and _higher(a.get('up_pct_lower'), b.get('up_pct_upper')))
+
+
+def _sector_value(info, metric, lower, upper):
+    if info['status'] == 'complete':
+        return _pct(info.get(metric))
+    return f'[{_pct(info.get(lower))}, {_pct(info.get(upper))}]'
+
+
+def _sector_reason(info):
+    median = _sector_value(info, 'median_pct', 'median_lower', 'median_upper')
+    breadth = _sector_value(info, 'up_pct', 'up_pct_lower', 'up_pct_upper')
+    return f'{info["industry"]}中位{median}、上涨占比{breadth}'
+
+
+def _compare_sector(sector, a, b):
+    by_code = sector.get('by_code', {})
+    left, right = (by_code.get(card['code']) or {} for card in (a, b))
+    stamp = sector.get('captured_at') or ''
+    stamp = stamp[11:19] if len(stamp) >= 19 else stamp
+    if (sector.get('status') not in ('complete', 'partial') or not stamp
+            or not all(s.get('status') in ('complete', 'bounded') and s.get('industry') for s in (left, right))):
+        details = list(dict.fromkeys(s.get('reason') for s in (sector, left, right) if s.get('reason')))
+        return None, f'{stamp}行业证据不足' + ('：' + '、'.join(details) if details else '')
+    if left['industry'] == right['industry']:
+        return None, f'{stamp}同属{left["industry"]}，行业层无法区分'
+    details = f'{stamp}行业快照（剔除本股）：{_sector_reason(left)}；{_sector_reason(right)}'
+    if _clearly_stronger(left, right):
+        return a['code'], details + f'。{left["industry"]}两项均领先'
+    if _clearly_stronger(right, left):
+        return b['code'], details + f'。{right["industry"]}两项均领先'
+    return None, details + '。两项未严格同向分离'
+
+
+def _intraday_winner(support, trend):
+    sd, td = support['direction'], trend['direction']
+    if sd and td and sd != td:
+        if support['unanimous'] != trend['unanimous']:
+            group = support if support['unanimous'] else trend
+            label = '承接' if group is support else '走势'
+            return group['direction'], 'unanimous_' + ('support' if group is support else 'trend'), f'承接与走势相反，仅{label}组全项同向'
+        return td, 'trend_precedence', '承接与走势相反，两组一致性相同，按截止走势裁决'
+    if sd and td:
+        return sd, 'corroborated', '承接与走势同向'
+    if sd:
+        return sd, 'support', '仅承接组给出方向'
+    if td:
+        return td, 'trend', '仅走势组给出方向'
+    return None, 'undetermined', '承接和走势均无法区分双方'
+
+
+def _match(idx, a, b, sector, stage):
+    winner, sector_reason = _compare_sector(sector, a, b)
+    window = '尾盘30分钟' if stage == 'tail' else '开盘10分钟'
+    metrics = zip(TREND_FIELDS, (window + '区间变动', window + '终值相对高点', '最后5分钟变动'))
+    support = _compared_group(a, b, SUPPORT)
+    trend = _compared_group(a, b, metrics)
+    method = 'sector' if winner else 'intraday'
+    if winner:
+        decision, rule = 'sector_dominance', '按行业双项领先裁决'
+        fields = ['sector_median', 'sector_up_pct']
+    else:
+        winner, decision, rule = _intraday_winner(support, trend)
+        fields = [m['key'] for group in (support, trend) if group['status'] == 'complete' for m in group['metrics']]
+    reason = '。'.join((sector_reason, rule, _group_reason('量价承接', support, a, b),
+                       _group_reason(window + '走势', trend, a, b)))
+    return dict(id=idx, a=a['code'], b=b['code'], state='valid' if winner else 'undetermined',
+                winner=winner, fields=fields, method=method, decision=decision, reason=reason,
+                sector_reason=sector_reason, support=support, trend=trend)
 
 
 def _rank_rows(cards, matches):
@@ -185,13 +177,14 @@ def _rank_rows(cards, matches):
     return rows
 
 
-def run(evidence, *, runner=None, budget_seconds=180, clock=time.monotonic):
-    """只接受 pk_evidence 生成的证据卡。runner(request, timeout) 返回结构化裁决。"""
-    cards = {card['code']: card for card in evidence['candidates']}
-    total = len(cards) * (len(cards) - 1) // 2
-    result = dict(policy=POLICY, status='incomplete', reason='', total=total, matches=[], rows=[], batches=[],
-                  evidence=evidence, evidence_sha256=digest(evidence), prompt_sha256=digest(PROMPT))
-    if len(cards) != len(evidence['candidates']):
+def run(evidence, *, budget_seconds=180, clock=time.monotonic):
+    """只读当期证据，由程序完成全候选逐对比较。未裁决的场次不生成名次。"""
+    entries = evidence['candidates']
+    cards = {c['code']: c for c in entries}
+    total = len(entries) * (len(entries) - 1) // 2
+    result = dict(policy=POLICY, rules=RULES, rules_sha256=digest(RULES), total=total, rows=[], matches=[],
+                  status='incomplete', reason='', evidence=evidence, evidence_sha256=digest(evidence))
+    if len(cards) != len(entries):
         result['reason'] = '数值候选代码重复'
         return result
     if not cards:
@@ -200,31 +193,22 @@ def run(evidence, *, runner=None, budget_seconds=180, clock=time.monotonic):
     if len(cards) == 1:
         result.update(status='complete', rows=_rank_rows(cards, []), reason='仅一只候选，无需两两比较')
         return result
-    if runner is None:
-        config = resolve_config(default_timeout=180)
-        result.update(provider=config.provider, model=config.model)
-        runner = _model_runner(config)
+    if evidence.get('stage') not in ('tail', 'open-review'):
+        result['reason'] = '未知盘中阶段'
+        return result
     deadline = clock() + budget_seconds
-    pair_iter = (dict(id=i, a=a, b=b) for i, (a, b) in enumerate(combinations(sorted(cards), 2), 1))
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        while len(result['matches']) < total:
-            if clock() >= deadline:
-                result['reason'] = 'PK超时'
-                return result
-            jobs = []
-            for _ in range(WORKERS):
-                pairs = list(islice(pair_iter, BATCH_SIZE))
-                if not pairs:
-                    break
-                request = _request(evidence, cards, pairs)
-                jobs.append(pool.submit(_play_batch, request, cards, runner, deadline, clock))
-            for job in jobs:
-                matches, receipt = job.result()
-                result['matches'].extend(matches)
-                result['batches'].append(receipt)
-            errors = [batch['error'] for batch in result['batches'] if 'error' in batch]
-            if errors:
-                result['reason'] = '对局未完整核验：' + errors[0]
-                return result
-    result.update(status='complete', rows=_rank_rows(cards, result['matches']), reason='全体数值候选逐对完成比较')
+    sector = evidence.get('sector') or {}
+    for idx, (a, b) in enumerate(combinations(sorted(cards), 2), 1):
+        if clock() >= deadline:
+            result['reason'] = 'PK超时'
+            return result
+        result['matches'].append(_match(idx, cards[a], cards[b], sector, evidence['stage']))
+    unresolved = [m for m in result['matches'] if m['state'] != 'valid']
+    if unresolved:
+        pair = unresolved[0]
+        result['reason'] = (f'{len(unresolved)}场未能裁决，首场为'
+                            f'{cards[pair["a"]]["name"]}与{cards[pair["b"]]["name"]}：{pair["reason"]}')
+        return result
+    result.update(status='complete', rows=_rank_rows(cards, result['matches']),
+                  reason='全体数值候选逐对完成比较')
     return result

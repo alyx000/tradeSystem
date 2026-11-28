@@ -283,7 +283,13 @@ def test_morning_reverses_tail_rank_from_its_own_ten_bars(wired, tmp_path, monke
 
         def minutes(self, code, day, cutoff, mode, **options):
             leader = CODE if cutoff == '14:50' else other
-            rows = [dict(row, ts_code=code) for row in minutes(day, cutoff, 10.5 if code == leader else 10.1)]
+            rows = minutes(day, cutoff)
+            for i, row in enumerate(rows):
+                progress = i / (len(rows) - 1)
+                # 领跑者日涨幅更低，但窗口内稳步向上，成交额始终支持上行。
+                price = round(9.6 + 0.3 * progress if code == leader else 10.5 - 0.3 * progress, 4)
+                row.update(ts_code=code, open=price, high=price, low=price, close=price,
+                           vol=100, amount=100*price)
             return dict(data.normalize_minutes(rows, code, day, cutoff), source='test', raw_sha256=data.digest(rows))
 
     def classify(payload):
@@ -291,23 +297,15 @@ def test_morning_reverses_tail_rank_from_its_own_ten_bars(wired, tmp_path, monke
             dict(code=row['code'], assessment='不纳入', reason='没有手写前排依据', front_quote='')
             for row in payload['candidates']]))
 
-    def compare(request, timeout):
-        by_code = {c['code']: c for c in request['candidates']}
-        assert {c['bar_count'] for c in by_code.values()} == {230 if request['stage'] == 'tail' else 10}
-        pair, = request['pairs']
-        winner = 'A' if by_code[pair['a']]['pct_chg'] > by_code[pair['b']]['pct_chg'] else 'B'
-        return dict(evidence_sha256=request['evidence_sha256'],
-                    matches=[dict(id=pair['id'], winner=winner, fields=['pct_chg'])])
-
     components = (TwoStocks, classify, ctx)
-    def ranker(evidence):
-        return service.pk.run(evidence, runner=compare)
-    tail = run(components, tmp_path, ranker=ranker)
+    tail = run(components, tmp_path)
     parent = store.save(tmp_path, tail, service.render(tail))
-    morning = run(components, tmp_path, 'open-review', NEXT, batch=parent, ranker=ranker)
+    morning = run(components, tmp_path, 'open-review', NEXT, batch=parent)
     for result, top in ((tail, CODE), (morning, other)):
         assert result['status'] == 'complete' and result['selected_codes'] == []
         assert result['pk']['rows'][0]['code'] == top
+        assert next(r['pct_chg'] for r in result['candidates'] if r['code'] == top) < 0
+        assert result['pk']['matches'][0]['method'] == 'intraday'
         assert names[top] in result['pk']['rows'][1]['reason']
         assert result['pk']['total'] == len(result['pk']['matches']) == 1
 
@@ -457,7 +455,10 @@ def test_delivery_once_and_failures_observable(wired,tmp_path):
     manifest=store.save(tmp_path,r,service.render(r));sent=[]
     class Pusher:
         def initialize(self):return True
-        def send_markdown(self,*a):sent.append(a);return False
+        def send_markdown(self,*a):
+            sent.append(a)
+            self.platform = dict(http_status=200, errcode=310000)
+            return False
     clock=datetime(2026,11,12,14,51,tzinfo=data.TZ)
     first=store.deliver(tmp_path,manifest,'USER',pusher_factory=Pusher,now=clock)
     second=store.deliver(tmp_path,manifest,'USER',pusher_factory=Pusher,now=clock)
@@ -712,6 +713,42 @@ def test_cli_push_noncomplete_preserves_receipt(wired,tmp_path,monkeypatch,capsy
     assert response['status']==status and Path(response['manifest']).exists()
     assert response['pk']['rows'] == result['pk']['rows']
     assert response['delivery']['status']=='not_sent'
+
+
+@pytest.mark.parametrize('case,status,reason', [
+    ('expired', 'failed', '10分钟'),
+    ('missing_config', 'failed', '配置'),
+    ('error', 'unknown', '回执未确认'),
+    ('unconfirmed', 'not_sent', '窗口已过'),
+])
+def test_cli_delivery_error_keeps_complete_manifest(wired, tmp_path, monkeypatch, capsys, case, status, reason):
+    from cli import board_break_intraday as cli
+    from main import build_parser
+
+    result = run(wired, tmp_path)
+    result['mode'] = 'live'
+    monkeypatch.setattr(cli, 'DEFAULT_OUTPUT', tmp_path)
+    monkeypatch.setattr(cli, 'get_readonly_connection', lambda: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(cli.service, 'run', lambda *args, **kwargs: result)
+    deliver = store.deliver
+
+    def fake_delivery(*args):
+        if case == 'error':
+            raise OSError('sensitive-url')
+        if case == 'unconfirmed':
+            return dict(status='not_sent', reason='窗口已过')
+        clock = datetime.fromisoformat(result['cutoff']) + timedelta(minutes=11 if case == 'expired' else 1)
+        return deliver(*args, pusher_factory=lambda: SimpleNamespace(initialize=lambda: False), now=clock)
+
+    monkeypatch.setattr(cli.store, 'deliver', fake_delivery)
+    args = build_parser().parse_args(['board-break', 'tail', '--date', DAY, '--push', '--input-by', 'USER', '--json'])
+    with pytest.raises(SystemExit) as exc:
+        cli.handle(args)
+    assert exc.value.code == 1
+    response = json.loads(capsys.readouterr().out)
+    assert store.load(response['manifest'])[0]['status'] == response['status'] == 'complete'
+    assert response['delivery']['status'] == status and reason in response['delivery']['reason']
+    assert 'sensitive-url' not in response['delivery']['reason']
 
 
 def test_large_llm_evidence_transmitted_via_stdin(wired,tmp_path,monkeypatch):

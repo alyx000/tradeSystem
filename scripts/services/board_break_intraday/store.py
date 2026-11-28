@@ -11,6 +11,7 @@ import tempfile
 import uuid
 
 from .data import EvidenceError, TZ
+from . import push_report
 
 
 def encode(obj):
@@ -93,6 +94,16 @@ def latest(root, day, mode):
     raise EvidenceError('严格前一开放日只有跳过记录，无尾盘候选批次')
 
 
+def _platform_status(platform):
+    http, code = platform.get('http_status'), platform.get('errcode')
+    if type(code) is int and type(http) is int:
+        if http == 200 and code == 0:
+            return 'sent'
+        if (http == 200 or 400 <= http < 500) and code != 0:
+            return 'failed'
+    return 'unknown'
+
+
 def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
     from pushers.dingtalk_pusher import DingTalkPusher
     import requests
@@ -103,43 +114,66 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
             or result['date'] != clock.astimezone(TZ).date().isoformat()
             or not 0 <= (clock-cutoff).total_seconds() <= 600):
         raise EvidenceError('只允许同日时点后10分钟内发送完整正式报告')
-    if not result['selected_codes']:
-        return dict(status='not_sent', reason='没有经完整核验的观察对象')
+    pages = push_report.messages(result)
+
     class ReceiptPusher(DingTalkPusher):
         def _post(self, url, payload):
             self.platform = {}
             try:
                 with requests.Session() as session:
                     session.trust_env = self.trust_env
-                    response = session.post(url, json=payload, timeout=10, allow_redirects=False)
+                    response = session.post(
+                        url, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+                        headers={'Content-Type': 'application/json; charset=utf-8'},
+                        timeout=10, allow_redirects=False)
+                self.platform['http_status'] = response.status_code
                 body = response.json()
-                self.platform = dict(http_status=response.status_code, errcode=body.get('errcode'))
-                return response.status_code == 200 and body.get('errcode') == 0
+                if isinstance(body, dict):
+                    self.platform['errcode'] = body.get('errcode')
+                return _platform_status(self.platform) == 'sent'
             except Exception as exc:
-                self.platform = dict(error=type(exc).__name__)
+                self.platform['error'] = type(exc).__name__
                 return False
     key = result['date']+'-'+result['stage']
     folder = Path(root)/'delivery'
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder/(key+'.json')
+    done = folder/(key+'-result.json')
     with lock(root, 'delivery-'+key):
         if marker.exists():
             # 在网络调用前落发送意图：超时/崩溃后的不确定送达不自动重发。
-            return dict(status='already_attempted', receipt=str(marker))
+            return dict(status='already_attempted', receipt=str(done if done.is_file() else marker))
         pusher = pusher_factory() if pusher_factory else ReceiptPusher({})
         if not pusher.initialize():
             return dict(status='failed', reason='钉钉配置缺失')
-        receipt = dict(status='attempting', input_by=input_by, at=clock.isoformat(), manifest_sha256=manifest_hash)
+        receipt = dict(status='attempting', input_by=input_by, at=clock.isoformat(),
+                       manifest_sha256=manifest_hash, pages_total=len(pages))
         with marker.open('xb') as stream:
             stream.write(encode(receipt)); stream.flush(); os.fsync(stream.fileno())
-        labels = '、'.join(result['selected_codes'])
-        content = (f'### 断板反包观察 · {result["date"]} · {result["stage"]}\n\n'
-                   f'[判断] {result["evaluation"]["response"]["environment"]}；观察对象：{labels}\n\n'
-                   f'数据截止：{result["cutoff"]}；批次：{Path(manifest_path).parent.name}\n\n'
-                   '仅为证据复核观察，非买卖指令。完整来源与逐股依据已本地归档。')
-        ok = bool(pusher.send_markdown('断板反包观察', content))
-        receipt.update(status='sent' if ok else 'failed', platform=getattr(pusher, 'platform', {}))
-        done = folder/(key+'-result.json')
-        with done.open('xb') as stream:
+        parts = []
+        for i, page in enumerate(pages, 1):
+            if not 0 <= ((now or datetime.now(TZ)) - cutoff).total_seconds() <= 600:
+                parts.append(dict(page=i, status='not_sent', platform={}, reason='超出推送时窗，未发送本段'))
+                break
+            try:
+                pusher.platform = {}
+                pusher.send_markdown('断板反包 PK · '+push_report.STAGES[result['stage']], page)
+                platform = pusher.platform
+            except Exception as exc:
+                platform = dict(error=type(exc).__name__)
+            status = _platform_status(platform)
+            parts.append(dict(page=i, status=status, platform=platform))
+            if status != 'sent':
+                break
+        last = parts[-1]
+        attempted = sum(part['status'] != 'not_sent' for part in parts)
+        receipt.update(status=last['status'], platform=last['platform'], pages=parts,
+                       pages_sent=sum(part['status'] == 'sent' for part in parts),
+                       pages_attempted=attempted, pages_unattempted=len(pages)-attempted)
+        if last['status'] == 'not_sent':
+            receipt.update(status='failed', reason=last['reason'])
+        pending = done.with_suffix('.pending')
+        with pending.open('xb') as stream:
             stream.write(encode(receipt)); stream.flush(); os.fsync(stream.fileno())
+        os.replace(pending, done)
         return {**receipt, 'receipt': str(done)}

@@ -27,7 +27,7 @@ def register(sub):
         p.add_argument('--rehearsal',action='store_true',help='历史分钟证据演练，禁止推送')
         p.add_argument('--no-llm',action='store_true')
         pushes=p.add_mutually_exclusive_group()
-        pushes.add_argument('--push',action='store_true',help='只发送完整实时观察结果')
+        pushes.add_argument('--push',action='store_true',help='将完整实时结果推送到钉钉，含当期 PK 排名、理由及观察结论')
         pushes.add_argument('--no-push',action='store_true',help='只落盘（默认）')
         p.add_argument('--json',action='store_true')
         if stage=='open-review':
@@ -64,12 +64,27 @@ def handle(args):
                           selected_codes=result['selected_codes'],gaps=result['gaps'],input_by=args.input_by)
             standings = result['pk']
             response['pk'] = {key: standings[key] for key in ('status', 'reason', 'rows', 'total')}
+            if 'policy' in standings:
+                response['pk']['policy'] = standings['policy']
+            sector = standings.get('evidence', {}).get('sector')
+            if sector:
+                response['pk']['sector'] = {k: sector.get(k) for k in ('status', 'captured_at', 'basis', 'reason')}
             if args.push:
-                response['delivery']=(store.deliver(DEFAULT_OUTPUT,manifest,args.input_by)
-                                      if result['status']=='complete' else
-                                      dict(status='not_sent',reason='报告非完整结果：'+result['status']))
+                if result['status'] != 'complete':
+                    response['delivery'] = dict(status='not_sent', reason='报告非完整结果：'+result['status'])
+                else:
+                    try:
+                        response['delivery'] = store.deliver(DEFAULT_OUTPUT, manifest, args.input_by)
+                    except data.EvidenceError as exc:
+                        response['delivery'] = dict(status='failed', reason=str(exc))
+                    except Exception as exc:
+                        # 发送后写回执也可能失败，此时只知道送达状态待核。
+                        response['delivery'] = dict(status='unknown', reason='钉钉回执未确认：'+type(exc).__name__)
         print(json.dumps(response,ensure_ascii=False) if args.json else service.render(result)+'\n批次：'+str(manifest))
-        if result['status'] not in {'complete','skipped'} or response.get('delivery',{}).get('status') in {'failed','already_attempted'}:
+        if args.push and not args.json:
+            print('钉钉回执：'+json.dumps(response['delivery'], ensure_ascii=False))
+        delivery_unconfirmed = args.push and result['status'] == 'complete' and response['delivery']['status'] != 'sent'
+        if result['status'] not in {'complete','skipped'} or delivery_unconfirmed:
             raise SystemExit(1)
     except (data.EvidenceError,OSError) as exc:
         # 不输出网络凭据；本层只接固定证据错误与文件异常类型。

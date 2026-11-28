@@ -1,5 +1,6 @@
 """从本批截止窗口生成盘中 PK 事实。只读已采集数据，不读取盘后榜或模型判断。"""
 from datetime import date, datetime
+from math import isclose, isfinite
 import re
 
 from . import data
@@ -13,6 +14,86 @@ WINDOWS = {
 
 def _change(price, basis):
     return round((price / basis - 1) * 100, 4)
+
+
+def _traded(bar):
+    return bar['vol'] > 0 and bar['amount'] > 0
+
+
+def _support(bars):
+    # 09:31 的量额可能包括集合竞价；统一从下一根开始累计，首根只提供方向基准。
+    continuous = bars[1:]
+    audit = dict(start=continuous[0]['time'], end=continuous[-1]['time'],
+                 possible_bars=len(continuous), traded_bars=sum(_traded(b) for b in continuous))
+    metrics = dict(above_vwap_amount_pct=None, upbar_amount_pct=None, cutoff_vs_vwap_pct=None,
+                   support_evidence=audit)
+    volume = amount = above_amount = rising_amount = 0.0
+    previous = bars[0]['close'] if _traded(bars[0]) else None
+    direction_complete = True
+    for bar in continuous:
+        if bar['amount'] == 0 and bar['vol'] == 0:
+            continue
+        if not _traded(bar):
+            audit['gap'] = bar['time'] + ' 成交量和成交额的零值不匹配'
+            return metrics
+        mean = bar['amount'] / bar['vol']
+        # 归一单位为股、元，成交均价必须落在该分钟成交区间内，允许报价精度一分钱。
+        if mean <= 0 or not isfinite(mean) or not bar['low'] - .01000001 <= mean <= bar['high'] + .01000001:
+            audit['gap'] = bar['time'] + ' 分钟成交均价与高低价不符'
+            return metrics
+        volume += bar['vol']
+        amount += bar['amount']
+        if not isfinite(volume) or not isfinite(amount):
+            audit['gap'] = '累计成交量额超出可核验范围'
+            return metrics
+        vwap = amount / volume
+        if bar['close'] > vwap and not isclose(bar['close'], vwap, rel_tol=1e-12):
+            above_amount += bar['amount']
+        if previous is None:
+            direction_complete = False
+        elif bar['close'] > previous:
+            rising_amount += bar['amount']
+        previous = bar['close']
+    if not amount:
+        audit['gap'] = '排除首分钟后无成交量额'
+        return metrics
+    audit.update(amount_yuan=amount, volume_shares=volume, above_vwap_amount_yuan=above_amount,
+                 vwap=amount / volume)
+    metrics['above_vwap_amount_pct'] = round(above_amount / amount * 100, 4)
+    if direction_complete:
+        audit['upbar_amount_yuan'] = rising_amount
+        metrics['upbar_amount_pct'] = round(rising_amount / amount * 100, 4)
+    else:
+        audit['direction_gap'] = '首笔可比成交之前无成交收价'
+    if _traded(bars[-1]):
+        metrics['cutoff_vs_vwap_pct'] = _change(bars[-1]['close'], audit['vwap'])
+    return metrics
+
+
+def _trend(bars, stage):
+    tail = stage == 'tail'
+    window = bars[-30:] if tail else bars
+    base = bars[-31] if tail else bars[0]
+    base_key = 'close' if tail else 'open'
+    audit = dict(start=base['time'], end=bars[-1]['time'], start_field=base_key,
+                 high_window_start=window[0]['time'], last5_start=bars[-6]['time'])
+    metrics = dict(trend_window_pct=None, trend_from_high_pct=None, last_5m_pct=None, trend_evidence=audit)
+    if not _traded(bars[-1]):
+        audit['gap'] = '截止分钟无已核验成交，走势未计算'
+        return metrics
+    close = bars[-1]['close']
+    if _traded(base):
+        metrics['trend_window_pct'] = _change(close, base[base_key])
+    if _traded(bars[-6]):
+        metrics['last_5m_pct'] = _change(close, bars[-6]['close'])
+    # 零成交分钟的延续报价不充作窗口高点。
+    if any((b['amount'] == 0) != (b['vol'] == 0) for b in window):
+        audit['high_gap'] = '窗口内存在成交量与成交额的零值冲突'
+    else:
+        high = max(b['high'] for b in window if _traded(b))
+        metrics['trend_from_high_pct'] = _change(close, high)
+        audit['high'] = high
+    return metrics
 
 
 def _candidate(row, day, prior, cutoff, checkpoints, expected, stage):
@@ -52,10 +133,11 @@ def _candidate(row, day, prior, cutoff, checkpoints, expected, stage):
         high_pct=_change(high['high'], ref), low_pct=_change(low['low'], ref),
         from_high_pct=_change(last, high['high']), from_low_pct=_change(last, low['low']),
         first_high_time=high['time'][11:16], first_low_time=low['time'][11:16],
-        last_5m_pct=_change(last, clean[-6]['close']), amount_yuan=round(sum(bar['amount'] for bar in clean), 2),
+        amount_yuan=round(data.number(sum(bar['amount'] for bar in clean)), 2),
         path={bar['time'][11:16]: _change(bar['close'], ref) for bar in clean if bar['time'][11:16] in checkpoints},
         bar_count=len(clean), source=minute['source'], pre_close_source=limits['source'],
         rows_sha256=data.digest({'code': code, 'rows': clean}),
+        **_support(clean), **_trend(clean, stage),
     )
     if stage == 'open-review':
         close_check = row['close_check']
