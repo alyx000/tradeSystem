@@ -33,10 +33,18 @@ class MultiPusher:
         pusher.initialize()
         self.register(pusher)
 
-    def send_report(self, report_type: str, title: str, content: str) -> dict[str, bool]:
-        """向所有渠道推送报告，返回各渠道结果"""
+    def send_report(
+        self, report_type: str, title: str, content: str,
+        *, excluded_channels: tuple[str, ...] = (),
+    ) -> dict[str, bool]:
+        """向未排除的渠道推送报告；跳过的渠道不计作成功或失败。"""
+        if report_type == "pre_market":
+            excluded_channels = (*excluded_channels, "dingtalk")
         results = {}
         for pusher in self._pushers:
+            if pusher.name in excluded_channels:
+                logger.info("  已关闭该报告推送: %s / %s", pusher.name, title)
+                continue
             ok = pusher.send_report(report_type, title, content)
             results[pusher.name] = ok
             if ok:
