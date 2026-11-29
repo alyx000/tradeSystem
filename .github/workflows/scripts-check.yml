@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'scripts/**'
+      - 'web/package.json'
+      - 'web/package-lock.json'
       - 'deploy/launchd/**'
       - 'Makefile'
       - 'check.sh'
@@ -13,6 +15,8 @@ on:
   pull_request:
     paths:
       - 'scripts/**'
+      - 'web/package.json'
+      - 'web/package-lock.json'
       - 'deploy/launchd/**'
       - 'Makefile'
       - 'check.sh'
@@ -33,6 +37,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies for DOM tests
+        working-directory: web
+        run: npm ci --include=dev
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r scripts/requirements.txt
       - run: bash check.sh --scripts
@@ -44,7 +53,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install 'pytest>=8.0.0'
+      - name: Install launchd test dependencies
+        run: python -m pip install -c scripts/requirements.txt pytest PyYAML python-dotenv
       - name: Validate all launchd templates with native plutil
         run: plutil -lint deploy/launchd/*.plist
       - run: python -m pytest -q scripts/tests/test_*launchd.py
