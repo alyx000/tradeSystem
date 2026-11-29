@@ -56,3 +56,7 @@ python3 scripts/tools/bank_broker_intraday.py --date 2026-11-27 --input-by USER 
 复盘时可以用[盘后跌停触价](limit-down-touch.md)核对当日有多少只收盘已离开跌停价，再在[跌停盘口](limit-down-orderbook.md)看重点股在哪两个采样点之间发生了变化。[题材快讯](theme-catalysts.md)保存报道内容及当时能够看到它的时间。[外盘报价](course-cross-market.md)分别保留盘中实收与盘后按相同分钟补取的结果，盘后取得的证据只供回看。
 
 四指数盘中监控覆盖可用 `python3 scripts/tools/index_bar_archive.py --coverage --start-date 2026-11-23 --date 2026-11-27` 只读查看。每个 5 分钟槽位按当时最后一次回执分类，上午、下午分别统计，盘后补得的原始 K 线不参与实时完整率。
+
+09:45 和 09:50 的四指数放量检查在普通补查仍遇暂时性行情故障时，间隔至少 30 秒再查仍缺的指数。15:00 汇总和同一覆盖查询按两个窗口分别列出额外请求、实际补回项和达标项。
+
+同一命令的 `archive_fallback` 汇总实际借助同源归档补齐的比较项、涉及的时段和最终补齐的完整时段。盘中放量提醒同时显示有完整同源价格的本窗开收涨跌幅。旧回执缺少证据时保留未知。详见[指数放量提醒与覆盖统计](index-volume-monitor.md)。

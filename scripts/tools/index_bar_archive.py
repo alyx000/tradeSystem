@@ -72,22 +72,37 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--date", required=True, type=date.fromisoformat)
     parser.add_argument("--input-by", help="补采请求者")
-    parser.add_argument("--coverage", action="store_true", help="只读统计盘中各槽最后回执")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--coverage", action="store_true", help="只读统计盘中各槽最后回执")
+    mode.add_argument("--baseline-coverage", action="store_true", help="只读统计指定交易日可用作下次比较分母的5/15分钟成交额")
+    mode.add_argument("--audit-gaps", action="store_true", help="用前后开放日的同源回执只读复核盘中漏检的达标项")
     parser.add_argument("--start-date", type=date.fromisoformat, help="覆盖统计起始日，默认与--date相同")
     parser.add_argument("--local-only", action="store_true", help="仅用已有10点原始证据")
     opts = parser.parse_args()
-    if opts.coverage:
+    if opts.baseline_coverage:
+        if opts.local_only or opts.start_date:
+            parser.error("--baseline-coverage 只读取 --date 指定的单日基准")
+        from services.index_volume_monitor.archive_fallback import ArchiveFallback
+        fallback = ArchiveFallback(DEFAULT_REPORT_ROOT / "ohlcv-5m", shanghai_now())
+        result = fallback.baseline_coverage(opts.date.isoformat())
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["status"] in ("complete", "partial") else 2
+    if opts.coverage or opts.audit_gaps:
         if opts.local_only:
             parser.error("--local-only仅用于补采")
         from services.index_volume_monitor.coverage import receipt_coverage
+        from services.index_volume_monitor.gap_audit import gap_audit
         try:
-            result = receipt_coverage(DEFAULT_REPORT_ROOT, opts.start_date or opts.date, opts.date)
+            read = gap_audit if opts.audit_gaps else receipt_coverage
+            result = read(DEFAULT_REPORT_ROOT, opts.start_date or opts.date, opts.date)
         except ValueError as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if opts.audit_gaps:
+            return 0 if result["status"] == "complete" or result["confirmed_missed_checks"] is not None else 2
         return 0 if result["status"] == "ok" else 2
     if opts.start_date:
-        parser.error("--start-date只用于--coverage")
+        parser.error("--start-date只用于--coverage或--audit-gaps")
     if not opts.input_by or not opts.input_by.strip():
         parser.error("补采需要显式传入非空--input-by")
     day = opts.date.isoformat()

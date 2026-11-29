@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import datetime
 import json
+import sys
 
 import pytest
 
@@ -49,6 +50,23 @@ def test_live_rollup_across_lunch_and_no_future_bars(tmp_path):
     result = save(tmp_path, rows, "15:00")
     assert result[TODAY]["status"] == "complete"
     assert list(day(tmp_path)["indices"][FIRST]["bars_30m"]) == list(ENDS[5::6])
+
+
+def test_baseline_coverage_cli_reads_one_day_without_creating_an_archive(monkeypatch, tmp_path, capsys):
+    from services.index_volume_monitor.archive_fallback import ArchiveFallback
+    from tools import index_bar_archive as cli
+
+    root = tmp_path / "reports"
+    monkeypatch.setattr(cli, "DEFAULT_REPORT_ROOT", root)
+
+    def baseline(fallback, target):
+        assert target == TODAY and fallback.root == root / "ohlcv-5m"
+        return {"status": "partial", "trade_date": target, "available_5m": 109}
+
+    monkeypatch.setattr(ArchiveFallback, "baseline_coverage", baseline)
+    monkeypatch.setattr(sys, "argv", ["index_bar_archive.py", "--date", TODAY, "--baseline-coverage"])
+    assert cli.main() == 0
+    assert json.loads(capsys.readouterr().out)["available_5m"] == 109 and not root.exists()
 
 
 def test_missing_retried_without_overwriting_verified_rows(tmp_path):

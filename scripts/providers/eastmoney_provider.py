@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, time
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .base import DataProvider, DataResult, Timeliness
@@ -22,6 +24,27 @@ INTRADAY_INSTRUMENTS = {
     "399006.SZ": ("0.399006", "创业板指"),
     "000688.SH": ("1.000688", "科创50"),
 }
+
+
+@dataclass
+class IndexBarResult(DataResult):
+    transport_attempts: tuple = ()
+
+
+def _configured_kline_proxy():
+    """只为固定行情 URL 读取该进程已配置且未排除的代理。"""
+    from requests.utils import get_environ_proxies, select_proxy
+
+    try:
+        value = select_proxy(INDEX_KLINE_URL, get_environ_proxies(INDEX_KLINE_URL))
+        if value:
+            parsed = urlsplit(value)
+            # 访问 port 会校验非数字及越界端口。无显式端口时按协议默认值连接。
+            if parsed.scheme in ("http", "https") and parsed.hostname and parsed.port != 0:
+                return value
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
 
 
 def _request_failure(exc):
@@ -155,11 +178,14 @@ class EastmoneyProvider(DataProvider):
     def get_capabilities(self) -> list[str]:
         return ["get_realtime_quotes", "get_index_intraday_bars"]
 
-    def get_index_intraday_bars(self, index_code: str, start_date: str, end_date: str, *, period_minutes: int = 15) -> DataResult:
+    def get_index_intraday_bars(self, index_code: str, start_date: str, end_date: str, *, period_minutes: int = 15,
+                                max_attempts: int = MAX_ATTEMPTS) -> DataResult:
         code = str(index_code or "").strip().upper()
         if code not in INTRADAY_INSTRUMENTS:
             return DataResult(None, self.name, error="未注册的盘中宽基指数")
         source = f"eastmoney:index_{period_minutes}min"
+        if type(max_attempts) is not int or not 1 <= max_attempts <= MAX_ATTEMPTS:
+            return DataResult(None, source, error="指数K线请求次数无效")
         if type(period_minutes) is not int or period_minutes not in (5,15):
             return DataResult(None, source, error="指数K线周期仅支持5/15分钟")
         try:
@@ -172,10 +198,12 @@ class EastmoneyProvider(DataProvider):
         date_params = {"end": "20500101"}
         if ed < datetime.now(SHANGHAI).date():
             date_params = {"beg": sd.strftime("%Y%m%d"), "end": ed.strftime("%Y%m%d")}
+        attempts = []
+        route = "direct"
         try:
             with self._make_session() as session:
                 failures = []
-                for attempt in range(MAX_ATTEMPTS):
+                for attempt in range(max_attempts):
                     try:
                         response = session.get(INDEX_KLINE_URL, params={
                             "secid": INTRADAY_INSTRUMENTS[code][0], "klt":str(period_minutes), "fqt":"0",
@@ -187,19 +215,31 @@ class EastmoneyProvider(DataProvider):
                         payload = response.json()
                         break
                     except Exception as exc:
-                        failures.append(_request_failure(exc))
-                        if attempt == MAX_ATTEMPTS-1:
-                            return DataResult(None, source, source_url=INDEX_KLINE_URL,
-                                              error="指数K线请求失败：" + " → ".join(failures))
+                        reason = _request_failure(exc)
+                        failures.append(reason)
+                        attempts.append({"route": route, "outcome": reason})
+                        if attempt == max_attempts-1:
+                            return IndexBarResult(None, source, source_url=INDEX_KLINE_URL,
+                                                  error="指数K线请求失败：" + " → ".join(failures),
+                                                  transport_attempts=tuple(attempts))
+                        if period_minutes == 5 and reason in ("connection_error", "timeout", "http_502", "http_503", "http_504"):
+                            proxy = _configured_kline_proxy()
+                            if proxy:
+                                route = "configured_proxy"
+                                session.proxies = {"https": proxy}
+                                session.max_redirects = 0
             try:
                 rows = _parse_index_bars(payload,code,str(sd),str(ed),period_minutes=period_minutes)
             except ValueError as exc:
-                return DataResult(None, source, source_url=INDEX_KLINE_URL,
-                                  error=f"payload_invalid：{exc}")
-            return DataResult(rows,source,source_url=INDEX_KLINE_URL,timeliness=Timeliness.RECENT)
+                attempts.append({"route": route, "outcome": "payload_invalid"})
+                return IndexBarResult(None, source, source_url=INDEX_KLINE_URL, error=f"payload_invalid：{exc}",
+                                      transport_attempts=tuple(attempts))
+            attempts.append({"route": route, "outcome": "valid_bars"})
+            return IndexBarResult(rows, source, source_url=INDEX_KLINE_URL, timeliness=Timeliness.RECENT,
+                                  transport_attempts=tuple(attempts))
         except Exception as exc:
-            return DataResult(None,source,source_url=INDEX_KLINE_URL,
-                              error=f"指数K线会话失败：{_request_failure(exc)}")
+            return IndexBarResult(None, source, source_url=INDEX_KLINE_URL,
+                                  error=f"指数K线会话失败：{_request_failure(exc)}", transport_attempts=tuple(attempts))
 
     def _make_session(self):
         import requests

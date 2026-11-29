@@ -802,6 +802,41 @@ def _check_rules(
         return {"status": "state_error", "events": [], "errors": [str(exc)]}
 
 
+def _finish_volume_retries(registry, first, input_by):
+    from services.index_volume_monitor.service import run_volume_retry
+
+    total = dict(first)
+    previous = first
+    for opening in (False, True):
+        stage = "opening_retry" if opening else "targeted_retry"
+        if not previous.get("opening_retry_offer" if opening else "retry_offer"):
+            break
+        try:
+            extra = run_volume_retry(registry, previous, input_by=input_by, opening=opening)
+        except Exception as exc:
+            extra = {"errors": [f"定向补查异常 {type(exc).__name__}"]}
+        if not extra.get(stage):
+            if extra.get("errors"):
+                total["errors"] = [*total.get("errors", []), *extra["errors"]]
+            if extra.get("reason"):
+                total["opening_retry_skipped_reason" if opening else "retry_skipped_reason"] = extra["reason"]
+            break
+        prior = total
+        total = {**prior, **extra, "first_report_path": first.get("report_path"),
+                 "first_status": first["status"], "first_pushed": first["pushed"],
+                 "pushed": prior["pushed"] or extra["pushed"],
+                 "events": prior["events"] + extra["events"],
+                 "evaluations": prior["evaluations"] + extra.get("evaluations", []),
+                 "quotes_checked": prior["quotes_checked"] + extra.get("quotes_checked", 0)}
+        total["opening_retry_pushed" if opening else "retry_pushed"] = extra["pushed"]
+        if not extra.get("report_path"):
+            total["errors"] = prior["errors"] + extra["errors"]
+            if extra["status"] == "retry_skipped":
+                total["status"] = prior["status"]
+        previous = extra
+    return total
+
+
 def run_all_checks(registry, *, dry_run: bool = False, input_by: str = "USER") -> dict:
     """统一执行独立监控，横截面优先，保留兼容的顶层回执。"""
     from .market_scan import run_market_scan
@@ -824,6 +859,8 @@ def run_all_checks(registry, *, dry_run: bool = False, input_by: str = "USER") -
         tdx_archive = run_archive(provider, input_by=input_by, dry_run=dry_run)
     except Exception as exc:
         tdx_archive = {"status":"archive_error", "error":f"{type(exc).__name__}: {exc}"}
+    if volume_result.get("retry_offer") and input_by == "launchd" and not dry_run:
+        volume_result = _finish_volume_retries(registry, volume_result, input_by)
     results = (threshold_result, market_result, volume_result)
     failing = {"blocked_calendar", "source_failed", "partial", "push_failed", "state_error", "expired_window", "invalid_request"}
     failures = [

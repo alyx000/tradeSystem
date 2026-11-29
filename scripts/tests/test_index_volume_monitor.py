@@ -395,12 +395,17 @@ def test_last_slot_publishes_readonly_intraday_coverage(setup):
     with sqlite3.connect(kw["db_path"]) as conn:
         conn.executemany("INSERT INTO trade_calendar VALUES('SSE',?,1)", [
             ("2026-11-26",), ("2026-11-27",)])
-    kw["clock"] = lambda: moment("15:03", day="2026-11-27")
+    start = moment("15:02", day="2026-11-27")
+    finish = moment("15:03", day="2026-11-27")
+    times = iter([start, finish])
+    kw["clock"] = lambda: next(times, finish)
     registry.failures = set(INDEX_NAMES)
     result = run_index_volume(registry, **kw)
     counts = result["realtime_coverage"]["counts"]
     assert counts["source_failed"] == 1 and counts["no_receipt"] == 47
     assert result["realtime_coverage"]["denominator_slots"] == 48 and not pusher.messages
+    fallback = result["realtime_coverage"]["archive_fallback"]
+    assert fallback["verified_slots"] == 1 and fallback["recovered_checks"] == 0
 
 
 def test_source_cannot_label_fifteen_minute_rows_as_five(setup):

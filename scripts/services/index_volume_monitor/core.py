@@ -10,6 +10,7 @@ from .rules import INDEX_NAMES, INDEX_VOLUME_GROWTH
 
 MIN_DELAY = timedelta(minutes=1)
 MAX_DELAY = timedelta(minutes=5)
+ALERT_TITLE = "指数分时成交额放量"
 
 
 def windows_at(now: datetime, *, periods=None) -> list[tuple[int,datetime]]:
@@ -68,8 +69,17 @@ def meets_growth(current, previous, growth_pct):
         return current*100 >= previous*(100+growth_pct)
 
 
+def checked_window_total(parts, whole):
+    """按可用分段核对整窗原值，缺失的分段保持未知。"""
+    known = [value for value in parts if value is not None]
+    subtotal = sum(known, Decimal(0))
+    if whole is not None and (subtotal > whole or (len(known) == len(parts) and subtotal != whole)):
+        raise ValueError("同源15分钟回执与已知五分钟原值冲突")
+    return subtotal if len(known) == len(parts) else whole
+
+
 def compare_window(code: str, minutes: int, end: datetime, previous_day: str, rows: object,
-                   *, rule=INDEX_VOLUME_GROWTH) -> dict:
+                   *, rule=INDEX_VOLUME_GROWTH, previous_window_amount=None) -> dict:
     if (code not in rule.codes or type(minutes) is not int or not isinstance(rows,list) or not rows
             or end.tzinfo is None or end.utcoffset() != timedelta(hours=8)
             or (minutes,end) not in windows_at(end+MIN_DELAY,periods=rule.periods)
@@ -96,11 +106,18 @@ def compare_window(code: str, minutes: int, end: datetime, previous_day: str, ro
         if any(key not in by_time for key in keys):
             raise ValueError(f"缺少完整{minutes}分钟成交额：{day} {'/'.join(labels)}")
         return sum((by_time[key] for key in keys),Decimal(0))
-    current, baseline = total(end.date().isoformat()),total(previous_day)
+    current = total(end.date().isoformat())
+    if previous_window_amount is None:
+        baseline = total(previous_day)
+    else:
+        if minutes != 15 or base_minutes != 5:
+            raise ValueError("整窗回执仅供上日15分钟比较")
+        parts = [by_time.get(f"{previous_day} {label}") for label in labels]
+        baseline = checked_window_total(parts, money(previous_window_amount))
     if baseline <= 0:
         raise ValueError("上一交易日同窗成交额为0，不能计算增幅")
     growth = (current/baseline-1)*100
-    return {"event_id":event_id(code,minutes,end,rule.rule_id), "rule_id":rule.rule_id,
+    evaluation = {"event_id":event_id(code,minutes,end,rule.rule_id), "rule_id":rule.rule_id,
             "code":code,"name":INDEX_NAMES[code],"period_minutes":minutes,
             "trade_date":end.date().isoformat(),"previous_trade_date":previous_day,
             "start_time":(end-timedelta(minutes=minutes)).strftime("%H:%M"),"end_time":end.strftime("%H:%M"),
@@ -110,17 +127,156 @@ def compare_window(code: str, minutes: int, end: datetime, previous_day: str, ro
             "window_end":end.isoformat(),"expires_at":(end+MAX_DELAY).isoformat(),
             "source":f"eastmoney:index_{base_minutes}min",
             "calculation":f"{base_minutes}分钟原值；{minutes}分钟为同一交易时段内相邻{minutes//base_minutes}根合计"}
+    if previous_window_amount is not None and None in parts:
+        evaluation["calculation"] = "当日三根5分钟成交额合计，上日为已核验的15分钟整窗回执"
+    if minutes == 15 and base_minutes == 5 and 5 in rule.periods and f"{previous_day} {labels[-1]}" in by_time:
+        evaluation["last_5m_amounts"] = {
+            "current": str(by_time[f"{end.date()} {labels[-1]}"]),
+            "previous": str(by_time[f"{previous_day} {labels[-1]}"]),
+        }
+    return evaluation
 
 
-def render_alert(events: list[dict]) -> str:
-    lines = ["### 📈 指数分时成交额同比放大",""]
+def _amount_gain(event):
+    return money(event["current_amount"]) - money(event["previous_amount"])
+
+
+def _highlights(batch, *, show_each):
+    def amount_text(gain):
+        return f"{gain / Decimal('1e8'):+.1f}亿" if abs(gain) >= 10_000_000 else f"{gain / 10_000:+,.1f}万"
+
+    if show_each or len(batch) <= 2:
+        return "，".join(f"{e['name']} {Decimal(e['growth_pct']):+.1f}%（{amount_text(_amount_gain(e))}）"
+                        for e in batch)
+
+    def leaders(label, values, display):
+        best = max(values)
+        names = "、".join(e["name"] for e, value in zip(batch, values) if value == best)
+        return f"{label} {names}（{display(best)}）"
+
+    return "，".join([
+        leaders("增幅最大", [Decimal(e["growth_pct"]) for e in batch], lambda n: f"{n:+.1f}%"),
+        leaders("增额最多", [_amount_gain(e) for e in batch], amount_text),
+    ])
+
+
+def _growth_changes(batch, previous_windows):
+    changes = []
+    for e in batch:
+        before = Decimal(previous_windows[e["event_id"]]["growth_pct"])
+        after = Decimal(e["growth_pct"])
+        if f"{before:+.1f}" != f"{after:+.1f}":
+            changes.append((after - before, f"{e['name']} {before:+.1f}% → {after:+.1f}%"))
+    if not changes:
+        return "、".join(e["name"] for e in batch) + "增幅与上窗持平（保留一位小数）。"
+    largest = max(d for d, _ in changes)
+    smallest = min(d for d, _ in changes)
+    return "，".join(text for d, text in changes
+                    if (d == largest and d > 0) or (d == smallest and d < 0))
+
+
+def _breadth_change(slot_ids, current_count, previous_windows):
+    if any(key not in previous_windows for key in slot_ids.values()):
+        return ""
+    previous_count = sum(previous_windows[key]["matched"] for key in slot_ids.values())
+    if previous_count == current_count:
+        return ""
+    direction = "扩大" if previous_count < current_count else "收窄"
+    total = len(slot_ids)
+    return f"放量范围{direction} {previous_count}/{total} → {current_count}/{total}"
+
+
+def _price_line(batch):
+    from .window_price import verified_window_change
+
+    prices = []
+    archived = False
+    for event in batch:
+        change = verified_window_change(event)
+        if change is None:
+            continue
+        if change == 0:
+            label = "持平"
+        elif abs(change) < Decimal("0.01"):
+            label = "涨不足0.01%" if change > 0 else "跌不足0.01%"
+        else:
+            label = f"{change:+.2f}%"
+        prices.append(f"{event['name']} {label}")
+        archived = archived or any(bar["origin"] == "archive" for bar in event["window_price"]["bars"])
+    if not prices:
+        return ""
+    coverage = f" · 已核验{len(prices)}/{len(batch)}项" if len(prices) < len(batch) else ""
+    source = " · 含同源归档价格" if archived else ""
+    return "窗内涨跌（开→收） " + "，".join(prices) + coverage + source
+
+
+def render_alert(events: list[dict], *, previous_windows=None, checked_ids=(), sent_ids=(), codes=None) -> str:
+    """同一投递内按时段和周期分组，仅用已核验的相邻窗解释变化。"""
+    lines = [f"### {ALERT_TITLE}"]
+    if not events:
+        return lines[0]
+    previous_windows = previous_windows or {}
+    codes = tuple(INDEX_NAMES if codes is None else codes)
+    checked, sent = set(checked_ids), set(sent_ids)
+    groups = {}
     for e in events:
-        current,previous = money(e["current_amount"]),money(e["previous_amount"])
-        lines.extend([f"- [事实] **{e['name']}（{e['code']}） {e['period_minutes']}分钟** {e['start_time']}～{e['end_time']}",
-                      f"  - {e['trade_date']}：{current/Decimal('1e8'):.4f}亿元；上一交易日 {e['previous_trade_date']} 同窗：{previous/Decimal('1e8'):.4f}亿元",
-                      f"  - 增加 **{Decimal(e['growth_pct']):+.2f}%**（触发条件≥{e['threshold_pct']}%）"])
-        if e.get("data_origin"):
-            lines.append("  - 同窗比较复用了本次检查前已取得的东财5分钟日档，逐根来源见本地回执。")
-    lines.extend(["","来源：东方财富指数5分钟K线成交额（元）；15分钟为相邻三根合计。不同指数口径可重叠，不相加冒充全市场成交额。",
-                  "仅在完整收盘窗口后比较，不含未完成K线；仅为条件提醒，不构成买卖建议。"])
+        groups.setdefault((e["window_end"], e["period_minutes"]), []).append(e)
+    for (stamp, period), batch in sorted(groups.items()):
+        first = batch[0]
+        end = datetime.fromisoformat(stamp)
+        slot_ids = {code: event_id(code, period, end, first["rule_id"]) for code in codes}
+        pending = {e["event_id"] for e in batch}
+        already = sent.intersection(slot_ids.values())
+        matched = pending | already
+        known = checked | matched
+        missing = [INDEX_NAMES[code] for code, key in slot_ids.items() if key not in known]
+        count = len(matched)
+        headline = f"{count}/{len(codes)} 达标"
+        continued = all((prior := previous_windows.get(e["event_id"])) and prior["matched"]
+                        and prior["event_id"] in sent for e in batch)
+        breadth = "" if missing else _breadth_change(slot_ids, count, previous_windows)
+        if breadth:
+            headline = f"补充 {len(pending)} 项 · {breadth}" if already else breadth
+        elif already:
+            headline = f"补充 {len(pending)} 项 · 累计{headline}"
+        elif continued:
+            headline = f"{count}/{len(codes)} 继续达标"
+        if not already and (continued or breadth) and count <= 2 and len(codes) > 2:
+            headline += " · " + "、".join(e["name"] for e in batch)
+        if missing:
+            headline += " · " + "、".join(missing) + "待核"
+        elif count == len(codes) - 1 and len(batch) > 2:
+            headline += " · " + next(INDEX_NAMES[c] for c in codes if slot_ids[c] not in matched) + "未达标"
+        lines.extend(["", f"**{first['start_time']}–{first['end_time']} · {period}分钟｜{headline}**", ""])
+        if continued and not already:
+            lines.append(_growth_changes(batch, previous_windows))
+        else:
+            lines.append(_highlights(batch, show_each=bool(already)))
+            newly = [e["name"] for e in batch if e["event_id"] in previous_windows
+                     and not previous_windows[e["event_id"]]["matched"]]
+            if newly:
+                lines.append("、".join(newly) + "本窗跨过门槛")
+            if any(e["event_id"] in previous_windows for e in batch):
+                no_prior = [e["name"] for e in batch if e["event_id"] not in previous_windows]
+                if no_prior:
+                    lines.append("、".join(no_prior) + "上窗缺少可比数据")
+        price_line = _price_line(batch)
+        if price_line:
+            lines.extend(["", price_line])
+
+    from .volume_split import split_lines
+    for line in split_lines(events):
+        lines.extend(["", line])
+    first = events[0]
+    baseline = f"较上一交易日 {first['previous_trade_date']} 同时段 · 触发条件≥{first['threshold_pct']}%"
+    if any(e.get("data_origin") for e in events):
+        baseline += " · 含东财同源归档"
+        origins = [e["data_origin"] for e in events if isinstance(e.get("data_origin"), dict)]
+        if any(isinstance(bar, dict) and bar.get("source_kind") == "previous_receipt"
+               for origin in origins if isinstance(origin.get("archive_rows"), list)
+               for bar in origin["archive_rows"]):
+            baseline += "（分母用到上日5分钟回执）"
+        if any(origin.get("previous_window_receipt") for origin in origins):
+            baseline += "（分母用到上日15分钟整窗回执）"
+    lines.extend(["", baseline])
     return "\n".join(lines)

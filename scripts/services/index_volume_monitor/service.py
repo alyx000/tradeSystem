@@ -1,17 +1,26 @@
-"""四指数5/15分钟成交额同比，独立状态与限窗outbox；不依赖股票全市场覆盖。"""
+"""四指数5/15分钟成交额较上一交易日同时段放量，独立状态与限窗outbox。"""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from time import sleep
 from uuid import uuid4
 
 from services.intraday_monitor.guards import shanghai_now
 from services.intraday_monitor.state import locked_state, load_state, save_state
-from .core import calendar_basis, windows_at, compare_window, event_id, render_alert, money, meets_growth, MIN_DELAY, MAX_DELAY
+from .core import ALERT_TITLE, calendar_basis, windows_at, compare_window, event_id, render_alert, money, meets_growth, MIN_DELAY, MAX_DELAY
+from .coverage import fallback_observation
+from .alert_history import previous_windows
 from .rules import INDEX_NAMES
 from . import rules as rule_config
 from .opening_environment import opening_observation
 from .bar_archive import archive_fetched
 from .archive_fallback import ArchiveFallback
+from .window_price import window_price
+from .targeted_retry import (
+    OPENING_RETRY_GAP, OPENING_RETRY_WINDOWS, RETRY_GAP, REQUEST_BUDGET,
+    can_retry, claim_retry, opening_ready_at, retry_counts, retry_deadline, retryable_data_status,
+)
+from .volume_split import attach_volume_splits
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_STATE_PATH = ROOT / "data/runs/intraday-monitor/index-volume-state.json"
@@ -71,21 +80,23 @@ def _default_pusher():
     return DingTalkPusher(config={})
 
 
-def _fetch(registry, code, previous, day):
+def _fetch(registry, code, previous, day, single_request=False):
     try:
-        result = registry.call_specific("eastmoney","get_index_intraday_bars",code,previous,day,period_minutes=5)
+        options = {"max_attempts": 1} if single_request else {}
+        result = registry.call_specific("eastmoney","get_index_intraday_bars",code,previous,day,period_minutes=5,**options)
+        attempts = getattr(result, "transport_attempts", ())
         if result.source != "eastmoney:index_5min":
-            return None,"指数K线来源非法"
+            return (None, "指数K线来源非法"), ()
         if not result.success:
-            return None,result.error
+            return (None, result.error), attempts
         if not isinstance(result.data,list) or not result.data or any(
             not isinstance(row,dict) or type(row.get("period_minutes")) is not int
             or row["period_minutes"] != 5 for row in result.data
         ):
-            return None,"指数成交额监控必须使用原生5分钟K线"
-        return result.data,None
+            return (None, "指数成交额监控必须使用原生5分钟K线"), attempts
+        return (result.data, None), attempts
     except Exception as exc:
-        return None,f"{code}: 指数K线调用异常 {type(exc).__name__}"
+        return (None, f"{code}: 指数K线调用异常 {type(exc).__name__}"), ()
 
 
 
@@ -109,7 +120,7 @@ def _compare_with_fallback(code, period, end, previous, rows, error, rule, fallb
 
 
 def _run_locked(registry, state, path, reports, slots, now, previous, input_by, dry_run, factory, clock, rule,
-                fetched=None):
+                fetched=None, db_path=None, retry=None):
     _validate(state,rule)
     state["kind"] = "index-volume"
     allowed = {event_id(code,period,end,rule.rule_id) for period,end in slots for code in rule.codes}
@@ -117,12 +128,20 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     if any(e["previous_trade_date"] != previous for e in state["pending_events"]):
         raise ValueError("待发事件不是严格上一交易日同窗")
     checked = set(state.get("checked_event_ids",[]))
-    needed = [code for code in rule.codes if any(event_id(code,p,e,rule.rule_id) not in checked for p,e in slots)]
+    requested = set(retry.record["requested_checks"]) if retry else allowed - checked
+    needed = [code for code in rule.codes if any(event_id(code,p,e,rule.rule_id) in requested for p,e in slots)]
     evaluations,errors,events = [],[],[]
+    if retry:
+        errors.extend(retry.retained_errors)
+    eligible = []
+    opening_window = slots[0][1].strftime("%H:%M") in OPENING_RETRY_WINDOWS
+    may_retry = retry is None or (opening_window and not retry.opening)
+    requested_codes = []
     results = {}
+    transports = {}
     provider_error = None
     if needed:
-        fallback = ArchiveFallback(reports / "ohlcv-5m", now)
+        fallback = ArchiveFallback(reports / "ohlcv-5m", now, db_path=db_path)
         try:
             provider = registry.get_provider("eastmoney")
             if provider is None or not provider.supports("get_index_intraday_bars"):
@@ -134,15 +153,21 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
         if provider_error:
             results = {code:(None,provider_error) for code in needed}
         else:
+            if retry and shanghai_now(clock()) + REQUEST_BUDGET > retry.deadline:
+                return {"status":"retry_skipped","events":[],"errors":["补查开始前剩余时限不足"],"pushed":False}
             with ThreadPoolExecutor(max_workers=4) as pool:
                 # 每票独立会话/有界重试，最多4个worker；不因一票失败中断其他指数。
-                futures = {code:pool.submit(_fetch,registry,code,previous,now.date().isoformat()) for code in needed}
-                results = {code:f.result() for code,f in futures.items()}
+                requested_codes = needed
+                futures = {code:pool.submit(_fetch,registry,code,previous,now.date().isoformat(),bool(retry)) for code in needed}
+                for code, future in futures.items():
+                    results[code], attempts = future.result()
+                    if attempts:
+                        transports[code] = attempts
         for code in needed:
             rows,error = results[code]
             for period,end in slots:
                 key = event_id(code,period,end,rule.rule_id)
-                if key in checked:
+                if key not in requested:
                     continue
                 try:
                     if provider_error:
@@ -156,14 +181,22 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
                         events.append(e)
                 except (ValueError,TypeError,KeyError,OverflowError) as exc:
                     errors.append(f"{code}/{period}分钟: {exc}")
+                    if may_retry and not provider_error and can_retry(error, str(exc), now.date().isoformat()):
+                        eligible.append(key)
     finished = shanghai_now(clock())
     expired = windows_at(finished,periods=rule.periods) != slots
     if fetched is not None and results:
         fetched.update(rows=results, captured_at=finished.isoformat(),
+                       requested_codes=requested_codes,
                        acquisition="delayed_monitor_fetch" if expired else "monitor_fetch")
     # 迟到的原值按实际取得时间进入侧档；已过期的窗口不发送、不推进已检查基线。
     if expired:
         return {"status":"expired_window","events":[],"errors":["取数完成时已超过窗口，未告警/未推进检查基线"],"pushed":False}
+    attach_volume_splits(evaluations)
+    for evaluation in evaluations:
+        rows, _ = results[evaluation["code"]]
+        evaluation["window_price"] = window_price(
+            evaluation, rows, fallback.read_day(evaluation["trade_date"]), finished)
     covered = len(checked & allowed)
     status = "complete" if covered == len(allowed) else ("partial" if covered else "source_failed")
     # 10点仍用本轮5分钟行情计算前半小时环境；与5/15分钟提醒周期独立。
@@ -181,8 +214,27 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
         return {"status":"already_checked","events":[],"errors":[],"pushed":False,"pending_count":0,**opening}
     end = slots[0][1]
     report_path = reports / now.date().isoformat() / f"{end.strftime('%H%M')}-{uuid4().hex}.json"
-    receipt = {"status":status,"input_by":input_by,"captured_at":now.isoformat(),
-               "previous_trade_date":previous,"evaluations":evaluations,"errors":errors,**opening}
+    receipt = {"status":status,"input_by":input_by,"captured_at":now.isoformat(),"observed_at":finished.isoformat(),
+               "previous_trade_date":previous,"evaluations":evaluations,"errors":errors,
+               "archive_fallback_observation":fallback_observation(rule, slots),**opening}
+    if transports:
+        receipt["kline_transport"] = transports
+    retry_info = {}
+    offer = {"first_report": report_path.name, "window_end": end.isoformat(), "observed_at": finished.isoformat()}
+    if retry:
+        outcome = {**retry_counts(retry.record, requested_codes, evaluations), "status":status}
+        receipt[retry.outcome_field] = retry_info[retry.outcome_field] = outcome
+        if opening_window and not retry.opening:
+            receipt["opening_retry_eligible"] = retry_info["opening_retry_eligible"] = eligible
+            if eligible:
+                retry_info["opening_retry_offer"] = {**offer, "stage": "opening_retry"}
+    elif input_by == "launchd":
+        receipt["retry_eligible"] = eligible
+        if opening_window:
+            receipt["opening_retry_enabled"] = True
+        last = state.get("last_attempt") or {}
+        if eligible and (last.get("window_end"), last.get("rule_id")) != (end.isoformat(), rule.rule_id):
+            retry_info["retry_offer"] = offer
     save_state(report_path,receipt)  # 复用0600/同目录原子JSON写；每次attempt独立。
     state["checked_event_ids"] = list(dict.fromkeys([*state.get("checked_event_ids",[]),
                                                     *(e["event_id"] for e in evaluations)]))[-HISTORY_LIMIT:]
@@ -191,6 +243,7 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
         if e["event_id"] not in pending_ids:
             state["pending_events"].append({**e,"report_path":str(report_path)})
     state["last_attempt"] = {"input_by":input_by,"captured_at":now.isoformat(),
+                             "window_end":end.isoformat(),"rule_id":rule.rule_id,
                              "status":status,"report_path":str(report_path)}
     save_state(path,state)
     pushed = False
@@ -199,16 +252,23 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
         if windows_at(send_now,periods=rule.periods) != slots:
             _expire(state,send_now,set())
             save_state(path,state)
-            return {"status":"expired_window","events":[],"errors":["发送前窗口已过期"],"pushed":False}
+            return {"status":"expired_window","events":[],"errors":["发送前窗口已过期"],"pushed":False,
+                    "report_path":str(report_path), "evaluations":evaluations, **retry_info}
         try:
+            pending = state["pending_events"]
+            content = render_alert(
+                pending, previous_windows=previous_windows(pending, reports, as_of=send_now, rule=rule),
+                checked_ids=checked, sent_ids=state["sent_event_ids"], codes=rule.codes,
+            )
             pusher = factory()
             initialized = pusher.initialize()
             # 初始化也可能耗时，真正调用发送前再检查一次。
             if windows_at(shanghai_now(clock()),periods=rule.periods) != slots:
                 _expire(state,shanghai_now(clock()),set())
                 save_state(path,state)
-                return {"status":"expired_window","events":[],"errors":["推送初始化后窗口已过期"],"pushed":False}
-            if not initialized or not pusher.send_markdown(title="指数分时成交额同比放大",content=render_alert(state["pending_events"])):
+                return {"status":"expired_window","events":[],"errors":["推送初始化后窗口已过期"],"pushed":False,
+                        "report_path":str(report_path), "evaluations":evaluations, **retry_info}
+            if not initialized or not pusher.send_markdown(title=ALERT_TITLE,content=content):
                 raise RuntimeError("钉钉初始化或发送失败")
             state["sent_event_ids"] = (state["sent_event_ids"]+[e["event_id"] for e in state["pending_events"]])[-HISTORY_LIMIT:]
             state["pending_events"] = []
@@ -217,13 +277,16 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
             status = "push_failed"
             errors.append(f"钉钉发送失败: {type(exc).__name__}")
         save_state(path,state)
+    if opening_window:
+        retry_info["data_status"] = receipt["status"]
     return {"status":status,"events":events,"errors":errors,"pushed":pushed,
             "pending_count":len(state["pending_events"]),"evaluations":evaluations,
-            "previous_trade_date":previous,"report_path":str(report_path),"quotes_checked":len(needed),**opening}
+            "previous_trade_date":previous,"report_path":str(report_path),"quotes_checked":len(needed),
+            **opening,**retry_info}
 
 
 def run_index_volume(registry, *, input_by="USER", dry_run=False, state_path=DEFAULT_STATE_PATH,
-                     report_root=DEFAULT_REPORT_ROOT, db_path=None, clock=None, pusher_factory=None):
+                     report_root=DEFAULT_REPORT_ROOT, db_path=None, clock=None, pusher_factory=None, _retry=None):
     if not isinstance(input_by,str) or not input_by.strip():
         return {"status":"invalid_request","events":[],"errors":["input_by不能为空"],"pushed":False}
     active = rule_config.DEFAULT_INDEX_VOLUME_RULES
@@ -243,14 +306,37 @@ def run_index_volume(registry, *, input_by="USER", dry_run=False, state_path=DEF
     path = Path(state_path)
     kwargs = dict(registry=registry,path=path,reports=Path(report_root),slots=slots,now=now,
                   previous=previous,input_by=input_by.strip(),dry_run=dry_run,
-                  factory=pusher_factory or _default_pusher,clock=clock,rule=rule)
+                  factory=pusher_factory or _default_pusher,clock=clock,rule=rule,db_path=db_path)
     try:
         if dry_run:
             state = load_state(path)
             return _run_locked(state=state,**kwargs)
         with locked_state(path) as state:
             fetched = {}
+            retry = None
+            if _retry:
+                locked_now = shanghai_now(clock())
+                if input_by == "launchd" and windows_at(locked_now, periods=rule.periods) == slots:
+                    _validate(state, rule)
+                    retry = claim_retry(_retry, Path(report_root), state, rule, slots, locked_now, previous)
+                if retry is None:
+                    return {"status":"retry_skipped", "reason":"窗口、首查或认领状态已变化",
+                            "pushed":False, "events":[], "errors":[]}
+                kwargs.update(now=locked_now, retry=retry)
             result = _run_locked(state=state, fetched=fetched, **kwargs)
+            if retry:
+                audit = retry_counts(retry.record, fetched.get("requested_codes", []), result.get("evaluations", []))
+                # 即使发送前过期，已有的回执仍是实际算出的比较项。
+                audit.update(result.get(retry.outcome_field, {}))
+                for field in ("data_status", "opening_retry_eligible"):
+                    if field in result:
+                        audit[field] = result[field]
+                audit.update(status=result["status"], observed_at=shanghai_now(clock()).isoformat(),
+                             pushed=result.get("pushed", False),
+                             report_path=Path(result["report_path"]).name if result.get("report_path") else None)
+                save_state(retry.path, audit)
+                result[retry.outcome_field] = audit
+                result["quotes_checked"] = len(audit["requested_codes"])
             if fetched:
                 # 原账本及发送流程先完成；归档失败独立留痕，不触发新的请求或投递。
                 result["ohlcv_archive"] = archive_fetched(
@@ -260,8 +346,52 @@ def run_index_volume(registry, *, input_by="USER", dry_run=False, state_path=DEF
         if slots[0][1].strftime("%H:%M") == "15:00":
             from .coverage import FIRST_5M_DAY, receipt_coverage
             if now.date() >= FIRST_5M_DAY:
-                summary = receipt_coverage(Path(report_root), now.date(), now.date(), now=now, db_path=db_path)
-                result["realtime_coverage"] = {key: value for key, value in summary.items() if key != "days"}
+                as_of = clock()
+                # 两个只读汇总独立于已结算的收盘检查与推送。
+                try:
+                    summary = receipt_coverage(Path(report_root), now.date(), now.date(), now=as_of, db_path=db_path)
+                    result["realtime_coverage"] = {key: value for key, value in summary.items() if key != "days"}
+                except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+                    result["realtime_coverage"] = {"date": str(now.date()), "status": "unavailable",
+                                                   "error": type(exc).__name__}
+                prior_date = date.fromisoformat(previous)
+                if prior_date >= FIRST_5M_DAY:
+                    from .gap_audit import gap_audit
+                    try:
+                        audit = gap_audit(Path(report_root), prior_date, prior_date, now=as_of, db_path=db_path)
+                        result["previous_session_gap_audit"] = audit["days"][0]
+                    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+                        result["previous_session_gap_audit"] = {"date": previous, "status": "unavailable",
+                                                                "error": type(exc).__name__}
         return result
     except (OSError,ValueError,TypeError,KeyError,OverflowError) as exc:
         return {"status":"state_error","events":[],"errors":[f"{type(exc).__name__}: {exc}"],"pushed":False}
+
+
+def run_volume_retry(registry, first, *, input_by, dry_run=False, clock=None, sleep_fn=sleep, opening=False, **kwargs):
+    """在原任务末尾调用；等待错峰时不持有任何账本锁。"""
+    offer = first.get("opening_retry_offer" if opening else "retry_offer")
+    if dry_run or input_by != "launchd" or not offer or not retryable_data_status(first):
+        return {"status":"retry_skipped","reason":"当前批次无可执行的定向补查","pushed":False,"events":[],"errors":[]}
+    clock = clock or shanghai_now
+    now = shanghai_now(clock())
+    first_observed = datetime.fromisoformat(offer["observed_at"])
+    end = datetime.fromisoformat(offer["window_end"])
+    if opening and (end.strftime("%H:%M") not in OPENING_RETRY_WINDOWS or offer.get("stage") != "opening_retry"):
+        return {"status":"retry_skipped","reason":"不在开盘补查窗口","pushed":False,"events":[],"errors":[]}
+    gap = OPENING_RETRY_GAP if opening else RETRY_GAP
+    ready = first_observed + gap
+    if opening:
+        parent = first.get("targeted_retry") or {}
+        if not retryable_data_status(parent) or not parent.get("observed_at"):
+            return {"status":"retry_skipped","reason":"普通补查缺少有效结算","pushed":False,"events":[],"errors":[]}
+        settled_at = datetime.fromisoformat(parent["observed_at"])
+        if now < settled_at:
+            return {"status":"retry_skipped","reason":"时钟回退至普通补查结算之前","pushed":False,"events":[],"errors":[]}
+        ready = opening_ready_at(first_observed, settled_at)
+    due = retry_deadline(end, first_observed)
+    if max(ready, now) + REQUEST_BUDGET > due or ready - now > gap:
+        return {"status":"retry_skipped","reason":"剩余时间不足或时钟回退","pushed":False,"events":[],"errors":[]}
+    if ready > now:
+        sleep_fn((ready-now).total_seconds())
+    return run_index_volume(registry, input_by=input_by, clock=clock, _retry=offer, **kwargs)
