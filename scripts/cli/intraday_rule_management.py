@@ -61,7 +61,7 @@ def display(rows):
             outcome, delivery = "无当日检查记录，缺口未统计", "未核验"
         last_quote = row.get("last_valid_quote_at") or row["last_quote_at"]
         threshold = row.get("threshold")
-        condition = (f"{threshold:g}{row.get('unit', '')}" if threshold is not None
+        condition = (f"{threshold}{row.get('unit', '')}" if threshold is not None
                      else row.get("threshold_label", ""))
         if row.get("direction") == "near":
             condition += f"±{row['proximity_pct']:g}%"

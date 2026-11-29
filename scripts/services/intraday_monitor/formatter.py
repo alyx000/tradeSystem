@@ -1,11 +1,18 @@
 """盘中阈值告警的钉钉 Markdown。"""
 from __future__ import annotations
 
+from decimal import Decimal
+
 
 def _display_digits(event: dict, *, threshold_mode: str | None = None) -> int:
     """百分比严格边界保留计算精度，避免触发值与阈值显示成相等。"""
     if event.get("value_mode") == "daily_pct_change":
         return 8
+    if (event.get("threshold_mode") == "fixed" and event.get("code") in
+            {"000001.SH", "399001.SZ", "399006.SZ", "000688.SH"}):
+        digits = -Decimal(str(event["threshold"])).normalize().as_tuple().exponent
+        if digits > 2:
+            return max(4, min(5, digits))
     if (threshold_mode is None and event.get("threshold_mode") == "fixed"
             and event.get("value_label") == "分钟价" and event.get("direction") in ("below", "above")):
         # 通达信分钟价可带三位小数，保留行情精度以免跌破价四舍五入成监控线。
@@ -90,7 +97,7 @@ def render_e2e_test_alert(
     value_unit = str(event.get("value_unit") or "")
     value_digits = _display_digits(event)
     production_digits = _display_digits(
-        event,
+        {**event, "threshold": production_threshold, "threshold_mode": production_threshold_mode},
         threshold_mode=production_threshold_mode,
     )
     production_band_label = "均线" if production_threshold_mode in ("previous_close_ma", "intraday_ma") else "监控价"

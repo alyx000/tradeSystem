@@ -17,6 +17,18 @@ from .rules import DEFAULT_RULES, MonitorRule
 from .state import DEFAULT_STATE_PATH, save_state, state_lock
 
 CATALOG_VERSION = 1  # 部署 guard 从目标 Git 对象静态读取，不执行目标代码。
+INDEX_MIDPOINT_SUPPORT = 1  # 格式未变化；识别新版才懂的代码及高精度中点。
+_PRECISE_INDEX = {"000001.SH", "399001.SZ", "399006.SZ", "000688.SH"}
+_EXTRA_INDEX = {"399001.SZ": ("深证成指", "sina", "点位", "点"),
+                "880823.TDX": ("通达信微盘股", "tdx", "分钟价", "点")}
+
+
+def needs_index_midpoint_support(change):
+    if change.get("action") != "add":
+        return False
+    code = change.get("code")
+    return code in _EXTRA_INDEX or (code in _PRECISE_INDEX and
+                                    Decimal(str(change["threshold"])).normalize().as_tuple().exponent < -2)
 
 
 def catalog_path(state_path=DEFAULT_STATE_PATH):
@@ -69,6 +81,11 @@ def _instrument(code, name, defaults):
         if label == "点位" and not unit:
             unit = "点"
         return code, known.instrument_name, known.provider, label, unit
+    if code in _EXTRA_INDEX:
+        info = _EXTRA_INDEX[code]
+        if name is not None and _text(name, "名称") != info[0]:
+            raise ValueError(f"指数名称与代码不符：{code}")
+        return (code, *info)
     if not re.fullmatch(r"(?:(?:60[0135]|688)[0-9]{3}\.SH|(?:00[0123]|30[01])[0-9]{3}\.SZ|"
                         r"(?:43|82|83|87|88|92)[0-9]{4}\.BJ)", code):
         raise ValueError("仅支持已接入的指数或带正确交易所后缀的 A 股代码")
@@ -117,8 +134,9 @@ class RuleBook:
             if inclusive and direction != "near":
                 action_label = {"above": "达到或高于", "below": "达到或低于"}[direction]
             threshold = _positive(item.get("threshold"), "阈值")
-            if Decimal(str(threshold)).normalize().as_tuple().exponent < -2:
-                raise ValueError("普通价位阈值最多两位小数，避免提醒展示与判断不一致")
+            digits = 5 if code in _PRECISE_INDEX else 2
+            if Decimal(str(threshold)).normalize().as_tuple().exponent < -digits:
+                raise ValueError(f"该标的阈值最多 {digits} 位小数")
             rule = MonitorRule(key, name, code, threshold,
                                direction=direction, provider=provider, inclusive=inclusive,
                                proximity_pct=pct, action_label=action_label,

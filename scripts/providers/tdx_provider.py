@@ -43,6 +43,7 @@ AVG_PRICE_CODE = "880003.TDX"  # 盘中独立规范身份，不复用同花顺�
 MICROCAP_CODE = "880823.TDX"  # 独立身份，不复用中证2000/同花顺代码
 BANK_CODE = "881385.TDX"  # 通达信研究行业银行，不是同花顺881155或申万801780
 _INTRADAY_CODES = {AVG_PRICE_CODE: (_AVG_PRICE_CODE, "平均股价"),
+                   MICROCAP_CODE: ("880823", "通达信微盘股"),
                    BANK_CODE: ("881385", "银行（通达信研究行业）")}
 _DAILY_CODES = {"avg_price": _AVG_PRICE_CODE, MICROCAP_CODE: "880823", BANK_CODE: "881385"}
 _TDX_MARKET_SH = 1          # 880xxx 通达信板块指数走沪市站（实测 market=0 返回 0 根）
@@ -249,7 +250,7 @@ class TdxProvider(DataProvider):
         """白名单指数最新分钟价；不以抓取时间填行情日期，不伪造昨收。"""
         normalized = list(dict.fromkeys(str(raw or "").strip().upper() for raw in codes or []))
         if not normalized or any(code not in _INTRADAY_CODES for code in normalized):
-            return DataResult(None, self.name, error="tdx盘中快照仅支持880003.TDX平均股价 / 881385.TDX银行")
+            return DataResult(None, self.name, error="tdx盘中快照仅支持880003.TDX平均股价 / 880823.TDX微盘股 / 881385.TDX银行")
         checked_at = shanghai_now(now)
         quotes, errors = [], []
         for code in normalized:

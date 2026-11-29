@@ -27,6 +27,21 @@ def test_minute_close_has_original_date_time_and_no_cumulative_amount_or_yesterd
     assert "pre_close" not in quote and "amount" not in quote and "volume" not in quote
 
 
+def test_microcap_minute_contract_and_distinct_identity():
+    from providers.tdx_provider import MICROCAP_CODE
+    bars = [dict(row, code="880823", market=1) for row in minute_bars()]
+    provider = TdxProvider()
+    def connect(period, count, raw_code, *, transform, **kwargs):
+        assert (period, count, raw_code) == (8, 2, "880823")
+        return MagicMock(), transform(bars), ""
+    with patch.object(provider, "_connect", side_effect=connect):
+        receipt = provider.get_realtime_quotes([MICROCAP_CODE], now=NOW)
+    assert receipt.success and receipt.source == "tdx:880823_1min"
+    assert receipt.data[0]["code"] == MICROCAP_CODE and receipt.data[0]["quote_time"] == "10:00:00"
+    with pytest.raises(ValueError,match="身份"):
+        _minute_quote(bars, AVG_PRICE_CODE)
+
+
 @pytest.mark.parametrize("key,value", [
     ("close", None), ("close", "-"), ("close", True), ("close", 0),
     ("close", float("nan")), ("close", float("inf")), ("open", -1),

@@ -127,7 +127,7 @@ def _book_target_rules(repo, commit, book_path, static_ids):
     scripts = str(Path(__file__).resolve().parents[2] / "scripts")
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
-    from services.intraday_monitor.catalog import CATALOG_VERSION, RuleBook, _changes
+    from services.intraday_monitor.catalog import CATALOG_VERSION, RuleBook, _changes, needs_index_midpoint_support
     from services.intraday_monitor.rules import MonitorRule
 
     changes = _changes(book_path)
@@ -166,6 +166,12 @@ def _book_target_rules(repo, commit, book_path, static_ids):
     if defaults.keys() != price_ids:
         raise ValueError("无法静态核验目标提交中的阈值规则")
     book = RuleBook(defaults.values(), changes)
+    if any(needs_index_midpoint_support(item) for item in changes):
+        markers = [node.value for node in tree.body if isinstance(node, ast.Assign) and
+                   any(isinstance(t, ast.Name) and t.id == "INDEX_MIDPOINT_SUPPORT" for t in node.targets)]
+        if (len(markers) != 1 or not isinstance(markers[0], ast.Constant) or
+                type(markers[0].value) is not int or markers[0].value != 1):
+            raise ValueError("目标版本不支持现有指数中点或盘中代码；禁止切换")
     return (static_ids - price_ids) | {r.rule_id for r in book.enabled()}
 
 

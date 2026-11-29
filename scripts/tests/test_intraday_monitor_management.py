@@ -45,6 +45,50 @@ def test_empty_defaults_and_preview_without_files(sandbox):
     assert not state.parent.exists()
 
 
+@pytest.mark.parametrize("code,price,src", [
+    ("000001.SH",3544.431,"sina"), ("399001.SZ",10467.57765,"sina"),
+    ("399006.SZ",2323.39305,"sina"), ("000688.SH",1261.86565,"sina"),
+    ("880003.TDX",21.17,"tdx"), ("880823.TDX",5580.56,"tdx"),
+])
+def test_friday_body_midpoint(sandbox, code, price, src):
+    from decimal import Decimal
+    from services.intraday_monitor.formatter import render_alert
+    old_id = f"custom-friday-body-20261127-{code[:6]}"
+    old = change(sandbox, code=code, threshold=price, rule_id=old_id, days=10)
+    assert old["status"] == "ok" and old["valid_until"] == "2026-12-11"
+    assert change(sandbox, "disable", rule_id=old_id)["status"] == "ok"
+    rec = change(sandbox, code=code, threshold=price, rule_id=old_id+"-5d", days=5)
+    assert (rec["status"],rec["valid_from"],rec["valid_until"]) == ("ok","2026-11-30","2026-12-04")
+    book = catalog.read_book(sandbox[2])
+    assert old_id in book.disabled and old_id not in {r.rule_id for r in book.enabled()}
+    rule = book.rules[rec["rule_id"]]
+    assert rule.provider == src and rule.code == code and rule.threshold == price
+    assert not rule.is_active(price) and rule.is_active(price - 0.0001)
+    assert rule.is_effective_on(MON.date()) and rule.is_effective_on((MON+timedelta(days=4)).date())
+    assert not rule.is_effective_on((MON+timedelta(days=5)).date())
+    assert not rule.is_effective_on((MON+timedelta(days=7)).date())
+    event = dict(code=code, instrument_name=rule.instrument_name, direction="below", threshold_mode="fixed",
+                 price=price-0.0001, threshold=price, action_text="跌破", source=src, quote_at="样本")
+    assert str(Decimal(str(price))) in render_alert([event])
+    from services.intraday_monitor.formatter import render_e2e_test_alert
+    test_message = render_e2e_test_alert({**event, "threshold": 10501}, production_threshold=price,
+                                         input_by="isolated-test")
+    assert str(Decimal(str(price))) in test_message
+
+
+def test_guard_rejects_previous_runtime_for_midpoints(sandbox, monkeypatch):
+    from tests.test_intraday_monitor_launchd import _load_transition_guard
+    guard = _load_transition_guard()
+    assert change(sandbox,code="880823.TDX",threshold=5580.56)["status"] == "ok"
+    code = {"scripts/services/intraday_monitor/catalog.py":"CATALOG_VERSION=1",
+            guard.RULE_SOURCES[0][0]:"DEFAULT_RULES=()"}
+    monkeypatch.setattr(guard, "_show", lambda repo, commit, path:code[path])
+    with pytest.raises(ValueError,match="禁止切换"):
+        guard._book_target_rules(None, "old", sandbox[2], set())
+    code["scripts/services/intraday_monitor/catalog.py"] += "\nINDEX_MIDPOINT_SUPPORT=1"
+    assert len(guard._book_target_rules(None,"new",sandbox[2],set())) == 1
+
+
 @pytest.mark.parametrize("now,start,first,last", [
     (SAT, None, "2026-11-30", "2026-12-01"),
     (MON.replace(hour=14, minute=59), None, "2026-11-30", "2026-12-01"),
