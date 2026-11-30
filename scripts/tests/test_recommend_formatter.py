@@ -1,150 +1,85 @@
-"""TDD: 行业推荐 markdown formatter 单测（三段结构）
-
-三段：📌 大盘判断 / 🔥 热度榜 / 💡 催化行业。
-直接构造 AggregateResult，不依赖 SQL（fixture 形状稳定）。
-"""
+"""钉钉正文中的排序依据、同档、产业证据和模型选句。"""
 from __future__ import annotations
 
-from services.recommend.aggregator import (
-    AggregateResult,
-    Catalyst,
-    MarketView,
-    SectorHeat,
-)
+from dataclasses import replace
+
+import pytest
+
+from services.recommend.aggregator import AggregateResult, Catalyst, MarketView, SectorHeat
+from services.recommend.formatter import render_daily
 
 
-def _sample_result(*, market_views=None, sectors=None, catalysts=None) -> AggregateResult:
-    """构造 AggregateResult 用于 formatter 测试。
-    market_views: [text, ...]；sectors: [(name, mentions), ...]；catalysts: [(name, conf, content), ...]
-    """
-    if market_views is None:
-        market_views = ["大盘观点一", "大盘观点二"]
-    if sectors is None:
-        sectors = [("半导体", 4), ("军工", 3), ("AI", 1)]
-    if catalysts is None:
-        catalysts = [("六氟化钨", "高", "日企停产"), ("MLCC", "中", "现货涨 40%")]
+@pytest.fixture
+def report():
+    source = Catalyst(31, "2026-05-15", "半导体", "材料已通过验证。", "高", "公告")
+    other = Catalyst(32, "2026-05-14", "军工", "会议下周召开。", None, None)
     return AggregateResult(
-        market_views=[MarketView(date="2026-05-16", text=t) for t in market_views],
+        market_views=[
+            MarketView(12, "2026-05-16", "甲", "市场放量。若回落须观察承接。"),
+            MarketView(11, "2026-05-16", "甲", "同一老师另一篇。"),
+            MarketView(10, "2026-05-15", "乙", "方向仍有分歧。"),
+        ],
         sectors=[
-            SectorHeat(sector_name=n, mentions=m, recency_decay=1.0, score=float(m),
-                       latest_date="2026-05-16")
-            for n, m in sectors
+            SectorHeat("半导体", 4, 2, 1, "2026-05-16", 1, source, (("甲", 12), ("乙", 10))),
+            SectorHeat("AI", 1, 1, 0, "2026-05-16", 0, None),
+            SectorHeat("通信", 3, 1, 0, "2026-05-16", 0, None),
         ],
-        catalysts=[
-            Catalyst(date="2026-05-16", sector_name=n, confidence=cf, content=ct)
-            for n, cf, ct in catalysts
-        ],
-        window_start="2026-05-13",
-        window_end="2026-05-16",
-        lookback_days=3,
+        catalysts=[source, other], window_start="2026-05-14", window_end="2026-05-16",
+        lookback_days=3, previous_start="2026-05-11", previous_end="2026-05-13",
+        note_count=5, teacher_count=3, previous_teacher_count=4, cutoff_ties=2,
+        incomplete_tags=0, previous_incomplete_tags=0,
     )
 
 
-# ─────────────────────────────────────────────────────────────
-# F1: LLM 大盘判断成功 → 大盘判断段用 LLM bullets，原始 core_view 不出现
-# ─────────────────────────────────────────────────────────────
-def test_f1_render_daily_with_llm_commentary():
-    result = _sample_result()
-    commentary = "- 趋势未改，属低吸观察窗\n- 成交额未站上 3 万亿，看补量"
-
-    from services.recommend.formatter import render_daily
-
-    title, markdown = render_daily(result, commentary)
-
-    assert "2026-05-16" in title
-    # 三段标题都在
-    assert "近期大盘判断" in markdown
-    assert "行业热度榜" in markdown
-    assert "有具体催化的行业" in markdown
-    # LLM bullets 出现在大盘判断段
-    assert "低吸观察窗" in markdown
-    # commentary 在场时，原始 core_view 不出现（LLM 取代降级原文）
-    assert "大盘观点一" not in markdown
-    # 热度榜各板块名 + 提及次数
-    for name in ["半导体", "军工", "AI"]:
-        assert name in markdown
-    assert "提及 4 次" in markdown
-    # 催化行业来自 industry_info
-    assert "六氟化钨" in markdown
-    assert "日企停产" in markdown
-    assert "（高）" in markdown
-    # 无降级警告 / None 字面量
-    assert "⚠" not in markdown
-    assert "None" not in markdown
+def test_report_opens_with_ranking_and_cites_selected_originals(report):
+    title, body = render_daily(report, '["12.2","10.1"]')
+    assert "2026-05-16" in title and "Top" not in title
+    assert body.index("行业关注榜") < body.index("产业资料摘录") < body.index("老师观点摘录")
+    assert "2/3 位老师 · 前期 1/4 位 · 4 篇" in body
+    assert "半导体提及笔记举例　甲 #12、乙 #10" in body
+    assert "2. AI" in body and "2. 通信" in body and "第 2 名另有 2 个方向并列" in body
+    assert body.count("材料已通过验证。") == 1 and "产业资料 #31" in body
+    assert "会议下周召开。" in body and "产业资料 #32" in body
+    assert "若回落须观察承接。" in body and "市场放量。" not in body
+    assert "笔记 #12" in body and "笔记 #10" in body
 
 
-# ─────────────────────────────────────────────────────────────
-# F2: LLM 不可用 (commentary=None) → 大盘判断降级展示原始 core_view
-# ─────────────────────────────────────────────────────────────
-def test_f2_render_daily_with_llm_unavailable():
-    result = _sample_result()
-
-    from services.recommend.formatter import render_daily
-
-    title, markdown = render_daily(result, commentary=None)
-
-    # 大盘判断降级展示原始观点
-    assert "大盘观点一" in markdown
-    assert "大盘观点二" in markdown
-    # 三段仍在
-    for name in ["半导体", "军工", "AI"]:
-        assert name in markdown
-    assert "六氟化钨" in markdown
-    # 不应拼出 "None"
-    assert "None" not in markdown
+@pytest.mark.parametrize("output", [None, "市场必将反转", '["12.2","999.1"]',
+                                    '["12.2","11.1"]', '[{"摘要":"改写原句"}]', "[[]]"])
+def test_invalid_selection_falls_back_to_two_different_attributed_notes(report, output):
+    _, body = render_daily(report, output)
+    assert "市场放量。" in body and "方向仍有分歧。" in body
+    assert "同一老师另一篇。" not in body and "若回落须观察承接。" not in body
+    assert "市场必将反转" not in body and "改写原句" not in body
 
 
-# ─────────────────────────────────────────────────────────────
-# F3: 红线命中 → 丢弃 LLM 段，降级原始 core_view；logger 记关键词
-# ─────────────────────────────────────────────────────────────
-def test_f3_render_daily_with_redline_hit(caplog):
-    import logging
-
-    result = _sample_result(market_views=["观点A", "观点B", "观点C"])
-    bad_commentary = "- 半导体可建仓低吸，建议买入"
-
-    from services.recommend.formatter import render_daily
-
-    with caplog.at_level(logging.WARNING):
-        title, markdown = render_daily(result, bad_commentary)
-
-    # 红线段整段丢弃
-    assert "建议买入" not in markdown
-    assert "建仓" not in markdown
-    # 降级到原始 core_view，且保持 market_views 顺序
-    for v in ["观点A", "观点B", "观点C"]:
-        assert v in markdown
-    assert markdown.find("观点A") < markdown.find("观点B") < markdown.find("观点C")
-    # logger 记到红线关键词
-    assert any("买入" in rec.message or "建仓" in rec.message for rec in caplog.records)
+def test_raw_teacher_quote_and_redline_have_distinct_treatment(report, caplog):
+    views = [MarketView(12, "2026-05-16", "甲", "注意风险，不宜建仓。")]
+    _, body = render_daily(replace(report, market_views=views), "建议买入")
+    assert "注意风险，不宜建仓。" in body and "建议买入" not in body
+    assert any("买入" in rec.message for rec in caplog.records)
 
 
-# ─────────────────────────────────────────────────────────────
-# F4: 三段空集 → 各自占位文案，不留空段
-# ─────────────────────────────────────────────────────────────
-def test_f4_empty_sections_show_placeholders():
-    result = _sample_result(market_views=[], sectors=[], catalysts=[])
-
-    from services.recommend.formatter import render_daily
-
-    title, markdown = render_daily(result, commentary=None)
-
-    assert "暂无大盘观点录入" in markdown
-    assert "无板块提及" in markdown
-    assert "无具体催化录入" in markdown
-    assert "None" not in markdown
+def test_missing_evidence_and_previous_sample_are_explicit(report):
+    empty = replace(report, market_views=[], sectors=[], catalysts=[], note_count=0)
+    _, body = render_daily(empty, None)
+    for text in ("未录入老师笔记", "无可展示的产业资料", "暂无大盘观点录入"):
+        assert text in body
+    _, body = render_daily(replace(report, previous_teacher_count=0), "[]")
+    assert "无可比署名样本" in body and "0/0" not in body
+    assert "本期未选出大盘观点" in body
 
 
-# ─────────────────────────────────────────────────────────────
-# F5: confidence 为 None 的催化条目 → 不渲染空括号
-# ─────────────────────────────────────────────────────────────
-def test_f5_catalyst_without_confidence_omits_parens():
-    result = _sample_result(catalysts=[("某板块", None, "某催化")])
-
-    from services.recommend.formatter import render_daily
-
-    title, markdown = render_daily(result, commentary=None)
-
-    assert "某板块：某催化" in markdown
-    assert "（None）" not in markdown
-    assert "（）" not in markdown
+def test_breadth_labels_require_comparable_samples_and_aligned_changes(report):
+    top = report.sectors[0]
+    _, body = render_daily(report, None)
+    assert "提及面扩大" in body
+    new = replace(top, previous_teachers=0)
+    _, body = render_daily(replace(report, sectors=[new]), None)
+    assert "新见多人提及" in body
+    _, body = render_daily(replace(report, sectors=[new], previous_incomplete_tags=1), None)
+    assert "新见多人提及" not in body
+    _, body = render_daily(replace(report, sectors=[top], teacher_count=12), None)
+    assert "提及面扩大" not in body and "提及面收窄" not in body
+    _, body = render_daily(replace(report, sectors=[replace(top, previous_teachers=4)]), None)
+    assert "提及面收窄" in body
