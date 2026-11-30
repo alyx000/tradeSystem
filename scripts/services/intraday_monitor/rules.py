@@ -1277,6 +1277,15 @@ STAR50_BELOW_MA20_20261112_1209 = MonitorRule(
 )
 
 
+STAR50_BELOW_MA60_20261130 = MonitorRule(
+    rule_id="star50-below-ma60-20261130", instrument_name="科创50", code="000688.SH",
+    threshold=None, direction="below", inclusive=False, emit_on_initial_match=True,
+    valid_from=date(2026, 11, 30), valid_until=date(2026, 11, 30),
+    threshold_mode="intraday_ma", threshold_window=60, threshold_history_mode="index",
+    threshold_provider="tushare", threshold_label="动态60日均线", value_unit="点",
+)
+
+
 # 2026-11-10盘中新增，含当日共5个开放日。
 CHINEXT_BELOW_MA5_20261110_16 = MonitorRule(
     rule_id="chinext-below-ma5-20261110-16",
@@ -1465,6 +1474,7 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     GRINM_MATERIALS_BELOW_MA5,
     BANK_BELOW_DAILY_MA20_20261130_1202,
     NANJIGUANG_BELOW_MA5_20261130_1204,
+    STAR50_BELOW_MA60_20261130,
 )
 
 

@@ -10,6 +10,7 @@ import pytest
 import services.intraday_monitor.service as intraday_service
 from services.intraday_monitor.service import run_all_checks, run_check, run_e2e_test
 from services.intraday_monitor.rules import (
+    STAR50_BELOW_MA60_20261130,
     NANJIGUANG_BELOW_MA5_20261130_1204,
     BANK_BELOW_DAILY_MA20_20261130_1202,
     GRINM_MATERIALS_BELOW_MA5,
@@ -969,6 +970,7 @@ def test_default_sse_rule_pushes_only_after_observed_below_to_3955(tmp_path):
         GRINM_MATERIALS_BELOW_MA5,
         BANK_BELOW_DAILY_MA20_20261130_1202,
         NANJIGUANG_BELOW_MA5_20261130_1204,
+        STAR50_BELOW_MA60_20261130,
     )
     assert initial_above["events"] == []
     assert below["events"] == []

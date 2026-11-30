@@ -13,18 +13,18 @@ from services.intraday_monitor import (
     STAR50_BELOW_MA20_20261112_1209 as STAR50_MA20,
 )
 from services.intraday_monitor.guards import previous_open_dates
-from services.intraday_monitor.rules import DEFAULT_RULES
+from services.intraday_monitor.rules import DEFAULT_RULES, STAR50_BELOW_MA60_20261130 as STAR50_MA60
 from services.intraday_monitor.service import run_check
 from tests.test_intraday_monitor_service import _Pusher, _calendar, TZ
 
 
 # 生产窗口另由真实SSE日历核实；这里是隔离的测试日历。
-DAYS = tuple(date(2026, 10, 12) + timedelta(days=i) for i in range(63))
+DAYS = tuple(date(2026, 8, 1) + timedelta(days=i) for i in range(136))
 OPEN = tuple(d.isoformat() for d in DAYS if d.weekday() < 5)
 CLOSED = tuple(d.isoformat() for d in DAYS if d.weekday() >= 5)
 
 
-@pytest.fixture(params=[STAR50, CHINEXT, STAR50_MA20], ids=["star50-ma5", "chinext-ma5", "star50-ma20"])
+@pytest.fixture(params=[STAR50, CHINEXT, STAR50_MA20, STAR50_MA60], ids=["star50-ma5", "chinext-ma5", "star50-ma20", "star50-ma60"])
 def rule(request):
     return request.param
 
@@ -89,6 +89,7 @@ def test_registered_index_rule_and_open_day_window(rule):
         STAR50: ("000688.SH", "科创50", date(2026, 11, 10), date(2026, 12, 7), 20, 5),
         CHINEXT: ("399006.SZ", "创业板指", date(2026, 11, 10), date(2026, 11, 16), 5, 5),
         STAR50_MA20: ("000688.SH", "科创50", date(2026, 11, 12), date(2026, 12, 9), 20, 20),
+        STAR50_MA60: ("000688.SH", "科创50", date(2026, 11, 30), date(2026, 11, 30), 1, 60),
     }[rule]
     assert rule in DEFAULT_RULES
     assert (rule.code, rule.instrument_name, rule.direction) == (code, name, "below")
@@ -119,15 +120,16 @@ def test_first_below_alert_uses_prior_raw_closes_and_current_point(tmp_path, rul
         assert (dates[0], dates[-1]) == ("2026-10-16", "2026-11-11")
 
 
-def test_star50_ma5_and_ma20_coexist_with_separate_history_and_alerts(tmp_path):
-    s = setup(tmp_path, STAR50_MA20)
+def test_star50_ma5_ma20_ma60_coexist_with_separate_history_and_alerts(tmp_path):
+    s = setup(tmp_path, STAR50_MA60)
     r, p, _ = s
-    r.rules = (STAR50, STAR50_MA20)
+    r.rules = (STAR50, STAR50_MA20, STAR50_MA60)
     out = run(s)
     assert out["status"] == "complete" and out["pushed"]
     assert {e["rule_id"]: e["threshold"] for e in out["events"]} == {
         STAR50.rule_id: pytest.approx(99.8),
         STAR50_MA20.rule_id: pytest.approx(99.95),
+        STAR50_MA60.rule_id: pytest.approx((5900+99)/60),
     }
     assert sum(cap == "get_realtime_quotes" for _, cap, _ in r.calls) == 1
     assert len(p.messages) == 1 and all(rule.threshold_label in p.messages[0][1] for rule in r.rules)
@@ -149,6 +151,10 @@ def test_equality_dedup_reentry_cache_and_next_day_refresh(tmp_path, rule):
     assert counts == [0, 1, 0, 0, 1]
     assert sum(cap == "get_index_daily_range" for _, cap, _ in r.calls) == 1
     r.now = datetime.combine(rule.valid_from + timedelta(days=1), r.now.time(), tzinfo=TZ)
+    if rule == STAR50_MA60:
+        r.calls.clear()
+        assert run(s)["status"] == "no_active_rules" and not r.calls and len(p.messages) == 2
+        return
     assert run(s)["pushed"]
     assert sum(cap == "get_index_daily_range" for _, cap, _ in r.calls) == 2
 

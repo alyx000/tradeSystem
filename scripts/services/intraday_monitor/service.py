@@ -21,7 +21,7 @@ from .guards import (
 )
 from .monthly import monthly_history_dates
 from .rules import (BANK_BELOW_DAILY_MA20_20261130_1202, DEFAULT_RULES, GRINM_MATERIALS_BELOW_MA5,
-                    NANJIGUANG_BELOW_MA5_20261130_1204, MonitorRule, should_emit)
+                    NANJIGUANG_BELOW_MA5_20261130_1204, STAR50_BELOW_MA60_20261130, MonitorRule, should_emit)
 from .weekly import weekly_history_dates
 from .state import DEFAULT_STATE_PATH, load_state, locked_state, save_state, state_lock
 from utils.qfq import apply_qfq
@@ -526,7 +526,7 @@ def _run_locked(
         previous = rule_states.get(rule.rule_id) or {}
         same_trade_date = previous.get("trade_date") == now.date().isoformat()
         if rule.rule_id in (GRINM_MATERIALS_BELOW_MA5.rule_id, BANK_BELOW_DAILY_MA20_20261130_1202.rule_id,
-                            NANJIGUANG_BELOW_MA5_20261130_1204.rule_id):
+                            NANJIGUANG_BELOW_MA5_20261130_1204.rule_id, STAR50_BELOW_MA60_20261130.rule_id):
             prior = _parse_iso_datetime(previous.get("last_quote_at")) if same_trade_date else None
             if (quote.get("_ambiguous") or isinstance(quote.get("price"), bool)
                     or (prior and (prior.tzinfo is None or quoted_at < prior or
