@@ -5,9 +5,11 @@ import pytest
 
 from services.intraday_monitor.rules import (
     DEFAULT_RULES, GRINM_MATERIALS_BELOW_MA5 as MA,
+    NANJIGUANG_BELOW_MA5_20261130_1204 as NANJI,
     SHANGHAI_BREADTH_DIVERGENCE as DIV, MonitorRule,
 )
 from services.intraday_monitor.service import rule_status, run_check, run_e2e_test
+from services.intraday_monitor.formatter import render_alert
 from services.intraday_monitor import service
 from tests.test_intraday_monitor_service import TZ, _DynamicRegistry, _Registry, _Pusher, _calendar
 
@@ -98,6 +100,15 @@ def test_both_peers_recover_without_anchor(tmp_path):
     assert [len(r["events"]) for r in out] == [1, 0, 1] and len(push.messages) == 2
 
 
+def test_nanjiguang_adjusted_line_near_cent_still_reads_as_below():
+    line = NANJI.resolve_threshold({"price": 10}, historical_closes=[10.01/1.0009,10,10,10])
+    assert NANJI.is_active(10,threshold=line)
+    text = render_alert([dict(rule_id=NANJI.rule_id, code=NANJI.code, instrument_name=NANJI.instrument_name,
+                              price=10, threshold=line, threshold_mode="intraday_ma", action_text="跌破",
+                              value_unit="元", quote_at="10:00", source="sina")])
+    assert "**10.00000**元" in text and "**10.00020**元" in text
+
+
 def test_live_read_uses_receipt_time(tmp_path, monkeypatch):
     reg, push = _Registry(), _Pusher()
     reg.now = DAY + timedelta(seconds=2)
@@ -117,9 +128,10 @@ def test_expired_failed_push_is_not_retried(tmp_path):
     assert len(push.messages) == 1
 
 
-def test_stock_strict_qfq_and_dates(tmp_path):
-    assert MA in DEFAULT_RULES and DIV in DEFAULT_RULES and MA.code == "600206.SH"
-    assert [DAY.date()+timedelta(days=i) for i in range(-1, 8) if MA.is_effective_on(DAY.date()+timedelta(days=i))] == [
+@pytest.mark.parametrize(("rule","code","name"), [(MA,"600206.SH","有研新材"), (NANJI,"300940.SZ","南极光")])
+def test_stock_strict_qfq_and_dates(tmp_path,rule,code,name):
+    assert rule in DEFAULT_RULES and DIV in DEFAULT_RULES and (rule.code,rule.instrument_name)==(code,name)
+    assert [DAY.date()+timedelta(days=i) for i in range(-1, 8) if rule.is_effective_on(DAY.date()+timedelta(days=i))] == [
         date(2026, 11, 30), *(date(2026, 12, i) for i in range(1, 5))]
     reg, push = _DynamicRegistry(), _Pusher()
     reg.history_dates = ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"]
@@ -130,18 +142,19 @@ def test_stock_strict_qfq_and_dates(tmp_path):
     reg.pre_close = 10
     for i, price in enumerate([10, 9.9, 9.8, 10, 9.99]):
         reg.now, reg.price = DAY+timedelta(minutes=i*3), price
-        out = run_check(reg, rules=(MA,), now=reg.now, db_path=db,
+        out = run_check(reg, rules=(rule,), now=reg.now, db_path=db,
                         state_path=tmp_path/"state.json", pusher_factory=lambda: push)
         assert out["status"] == "complete" and len(out["events"]) == int(i in (1,4))
         if out["events"]:
             assert out["events"][0]["threshold"] == pytest.approx((40+price)/5)
             assert out["events"][0]["threshold_basis_dates"] == reg.history_dates
+            assert reg.requested_codes[-1] == [code] and name in push.messages[-1][1]
     assert len(push.messages) == 2
     for offset, price, quote_time, status in [
         (15, 10.1, "10:15:00", "complete"), (18, 9.95, "10:11:00", "source_failed"),
         (19, 9.95, "10:15:00", "source_failed"), (21, 9.95, "10:21:00", "complete")]:
         reg.now, reg.price = DAY+timedelta(minutes=offset), price
-        reg.quote_overrides[MA.code] = {"quote_time": quote_time}
-        out = run_check(reg, rules=(MA,), now=reg.now, db_path=db, state_path=tmp_path/"state.json",
+        reg.quote_overrides[rule.code] = {"quote_time": quote_time}
+        out = run_check(reg, rules=(rule,), now=reg.now, db_path=db, state_path=tmp_path/"state.json",
                         pusher_factory=lambda: push)
         assert out["status"] == status and len(out["events"]) == int(offset == 21)
