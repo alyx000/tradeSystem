@@ -66,6 +66,7 @@ def display(rows):
         if row.get("direction") == "near":
             condition += f"±{row['proximity_pct']:g}%"
         lifecycle = "已下线；" if row.get("disabled") else ""
-        print(f"{row['name']} / {row['code']}｜{row.get('action', '')}{condition}（{row['rule_id']}）｜{outcome}｜{delivery}｜"
+        description = row.get("condition_text") or f"{row.get('action', '')}{condition}"
+        print(f"{row['name']} / {row['code']}｜{description}（{row['rule_id']}）｜{outcome}｜{delivery}｜"
               f"{row['last_success_at'] or '未核验'} / {last_quote or '未核验'}｜"
               f"{lifecycle}{row['valid_until'] or '长期'}")

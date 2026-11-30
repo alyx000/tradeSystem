@@ -13,6 +13,7 @@ from pathlib import Path
 
 from db.connection import get_readonly_connection
 from .guards import shanghai_now
+from . import divergence
 from .rules import DEFAULT_RULES, MonitorRule
 from .state import DEFAULT_STATE_PATH, save_state, state_lock
 
@@ -145,6 +146,8 @@ class RuleBook:
             if key not in self.rules or key in self.disabled:
                 raise ValueError("规则不存在或已经下线")
             previous = self.rules[key]
+            if divergence.applies(previous):
+                raise ValueError("一次性分歧条件绑定指定交易日，不能直接续期")
             if previous.valid_until is None or end <= previous.valid_until:
                 raise ValueError("不能续期长期规则或缩短有效期")
             rule = replace(previous, valid_from=previous.valid_from if item.get("keep_start") is True else start,
@@ -152,6 +155,7 @@ class RuleBook:
         # 不引入同标的、同条件、有效期重叠的第二条提醒。
         for other in self.enabled():
             if (other.rule_id != key and other.code == rule.code and other.threshold_mode == rule.threshold_mode
+                    and divergence.applies(other) == divergence.applies(rule)
                     and other.value_mode == rule.value_mode and other.direction == rule.direction
                     and other.threshold == rule.threshold and other.inclusive == rule.inclusive
                     and other.proximity_pct == rule.proximity_pct

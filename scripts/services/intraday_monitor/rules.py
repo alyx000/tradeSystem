@@ -210,6 +210,23 @@ SSE_COMPOSITE_RECLAIM_3955 = MonitorRule(
 )
 
 
+# 上证为组合条件的必要项；两条或条件、同批证据及去重见 divergence.py。
+SHANGHAI_BREADTH_DIVERGENCE = MonitorRule(
+    rule_id="shanghai-breadth-divergence-20261130", instrument_name="上证指数",
+    code="000001.SH", threshold=3544.431, direction="above", inclusive=True,
+    action_label="守住", valid_from=date(2026, 11, 30), valid_until=date(2026, 11, 30),
+    threshold_label="11月27日阳线实体中点", value_unit="点",
+)
+
+GRINM_MATERIALS_BELOW_MA5 = MonitorRule(
+    rule_id="grinm-materials-below-ma5-20261130-1204", instrument_name="有研新材",
+    code="600206.SH", threshold=None, direction="below",
+    valid_from=date(2026, 11, 30), valid_until=date(2026, 12, 4),
+    value_label="价格", value_unit="元", threshold_mode="intraday_ma",
+    threshold_window=5, threshold_provider="tushare", threshold_label="动态前复权MA5",
+)
+
+
 LITONG_ELECTRONICS_BELOW_123_92_20260811 = MonitorRule(
     rule_id="litong-electronics-below-123-92-20260811",
     instrument_name="利通电子",
@@ -1368,6 +1385,8 @@ SHUNNA_BOARD_BREAK_20261117 = MonitorRule(
 # 开放交易日；周末自然日仍由只读交易日历门禁拦截，不请求行情。
 DEFAULT_RULES: tuple[MonitorRule, ...] = (
     SSE_COMPOSITE_RECLAIM_3955,
+    SHANGHAI_BREADTH_DIVERGENCE,
+    GRINM_MATERIALS_BELOW_MA5,
     LITONG_ELECTRONICS_BELOW_123_92_20260811,
     STAR50_BREAKOUT_1700_20260821_24,
     KAILAIYING_BREAKOUT_172_26_20260821_24,

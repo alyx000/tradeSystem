@@ -10,7 +10,7 @@ from typing import Callable, Iterable
 
 from .formatter import render_alert, render_e2e_test_alert
 from .catalog import catalog_path, read_book
-from . import health
+from . import divergence, health
 from .guards import (
     confirmed_trade_day,
     is_close_finalization_window,
@@ -79,6 +79,7 @@ def rule_status(*, rules=None, now=None, state_path=DEFAULT_STATE_PATH, include_
                      "action": rule.action_text, "unit": rule.value_unit,
                      "threshold_mode": rule.threshold_mode, "threshold_label": rule.threshold_label,
                      "inclusive": rule.inclusive, "proximity_pct": rule.proximity_pct,
+                     **({"condition_text": divergence.CONDITION} if divergence.applies(rule) else {}),
                      "disabled": disabled, "today": today,
                      "last_valid_quote_at": shanghai_now(valid_quote).isoformat() if valid_quote else None,
                      "valid_from": str(rule.valid_from) if rule.valid_from else None,
@@ -366,10 +367,13 @@ def _resolve_rule_threshold(
 def _fetch_quotes(registry, rules: Iterable[MonitorRule]) -> tuple[dict[str, dict], list[str]]:
     quotes: dict[str, dict] = {}
     errors: list[str] = []
-    grouped: dict[str, list[MonitorRule]] = {}
+    grouped: dict[str, list[str]] = {}
     for rule in rules:
-        grouped.setdefault(rule.provider, []).append(rule)
-    for provider_name, provider_rules in grouped.items():
+        grouped.setdefault(rule.provider, []).append(rule.code)
+        if divergence.applies(rule):
+            grouped.setdefault("tdx", []).extend(code for code, _, _ in divergence.PEERS)
+    for provider_name, provider_codes in grouped.items():
+        codes = list(dict.fromkeys(provider_codes))
         provider = registry.get_provider(provider_name)
         if provider is None:
             errors.append(f"{provider_name}: provider 未注册")
@@ -381,7 +385,7 @@ def _fetch_quotes(registry, rules: Iterable[MonitorRule]) -> tuple[dict[str, dic
             result = registry.call_specific(
                 provider_name,
                 "get_realtime_quotes",
-                list(dict.fromkeys(rule.code for rule in provider_rules)),
+                codes,
             )
         except Exception as exc:
             errors.append(f"{provider_name}: 实时行情异常 {type(exc).__name__}: {exc}")
@@ -390,10 +394,14 @@ def _fetch_quotes(registry, rules: Iterable[MonitorRule]) -> tuple[dict[str, dic
             errors.append(f"{provider_name}: {result.error or '实时行情返回非法'}")
             continue
         for quote in result.data:
+            if not isinstance(quote, dict):
+                continue
             code = str(quote.get("code") or "").upper()
-            if code:
+            if code in codes:
                 item = dict(quote)
                 item["_source"] = result.source
+                if code in quotes:
+                    item["_ambiguous"] = True
                 quotes[code] = item
     return quotes, errors
 
@@ -481,6 +489,15 @@ def _run_locked(
                        reason=str(reason), quote_at=valid_quote)
 
     for rule in rules:
+        evidence = None
+        if divergence.applies(rule):
+            # 未知时只推进已验证行情的时间水位，不覆盖此前的真假/成功时间。
+            record = rule_states.setdefault(rule.rule_id, {})
+            seen = record.setdefault("divergence_seen", {})
+            composite_active, evidence, missing = divergence.evaluate(rule, quotes, now, seen)
+            if composite_active is None:
+                gap(rule, "组合条件未判定：" + "；".join(missing))
+                continue
         quote = quotes.get(rule.code.upper())
         if quote is None:
             gap(rule, "实时行情缺失")
@@ -524,7 +541,7 @@ def _run_locked(
             if same_trade_date
             else None
         )
-        active = rule.is_active(value, threshold=threshold)
+        active = composite_active if evidence is not None else rule.is_active(value, threshold=threshold)
         is_board_break = rule.threshold_mode == "daily_up_limit_break"
         if is_board_break:
             # 当日最高价能证明检查间隔内成交触板；不能把全天未触板误报为炸板。
@@ -591,6 +608,12 @@ def _run_locked(
             )
             if is_board_break:
                 event["session_high"] = session_high
+            if evidence is not None:
+                event["divergence_evidence"] = list(evidence.values())
+                event["divergence_gaps"] = missing
+                # 主指数同一笔报价仍可能遇到对照指数先恢复、再跌破。
+                key = (event["event_id"], [(c, e["quote_at"], e["value"]) for c, e in evidence.items()])
+                event["event_id"] = hashlib.sha256(repr(key).encode()).hexdigest()[:24]
             if event["event_id"] not in sent_ids and event["event_id"] not in pending_ids:
                 events.append(event)
                 check_result = "triggered"
@@ -614,6 +637,8 @@ def _run_locked(
         }
         if is_board_break:
             rule_states[rule.rule_id]["last_session_high"] = session_high
+        if evidence is not None:
+            rule_states[rule.rule_id]["divergence_seen"] = seen
 
     if not valid_quote_codes:
         if dry_run:
@@ -936,6 +961,9 @@ def run_e2e_test(
             "errors": [f"规则 {rule.rule_id} 在 {local_now.date().isoformat()} 不生效"],
             "pushed": False,
         }
+    if divergence.applies(rule):
+        return {"status": "invalid_input", "events": [], "pushed": False,
+                "errors": ["单标的临时阈值测试不适用于组合条件"]}
     if not is_intraday_session(local_now):
         return {"status": "outside_session", "events": [], "errors": []}
     trade_day = confirmed_trade_day(local_now.date().isoformat(), db_path=db_path)

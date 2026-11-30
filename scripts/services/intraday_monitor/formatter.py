@@ -25,6 +25,15 @@ def _display_digits(event: dict, *, threshold_mode: str | None = None) -> int:
 def render_alert(events: list[dict]) -> str:
     lines = ["### ⚠️ 盘中阈值监控告警", ""]
     for event in events:
+        if event.get("divergence_evidence"):
+            lines.append("- [事实] **指数微妙分歧**：上证指数守住11月27日阳线实体中点，至少一个对照指数跌破其各自中点。")
+            for leg in event["divergence_evidence"]:
+                relation = "跌破" if leg["value"] < leg["threshold"] else "守住"
+                lines.append(f"  - {leg['name']}（{leg['code']}）：{leg['value']}，"
+                             f"{relation} {leg['threshold']}；{leg['quote_at']}，{leg['source']}")
+            for reason in event.get("divergence_gaps", []):
+                lines.append(f"  - 未参与判定：{reason}")
+            continue
         value_label = str(event.get("value_label") or "点位")
         value_unit = str(event.get("value_unit") or "")
         threshold_label = str(event.get("threshold_label") or "监控线")
