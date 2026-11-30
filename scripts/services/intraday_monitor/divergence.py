@@ -2,7 +2,7 @@
 from datetime import time, timedelta
 import math
 
-from .guards import is_intraday_session, quote_is_fresh
+from .guards import is_close_finalization_window, is_intraday_session, quote_is_fresh
 from .rules import SHANGHAI_BREADTH_DIVERGENCE
 
 
@@ -19,6 +19,8 @@ def evaluate(rule, quotes, now, seen):
     """返回三值结果、当轮有效证据和缺口；seen 只用于拒绝倒序/同刻冲突。"""
     legs = ((rule.code, rule.instrument_name, rule.threshold), *PEERS)
     evidence, gaps = {}, []
+    if not rule.is_effective_on(now.date()) or not (is_intraday_session(now) or is_close_finalization_window(now)):
+        return None, {}, ["行情收齐时已过检查时段"]
     for code, name, line in legs:
         quote = quotes.get(code) or {}
         fresh, reason, stamp = quote_is_fresh(quote, now)
@@ -42,10 +44,12 @@ def evaluate(rule, quotes, now, seen):
         evidence[code] = dict(code=code, name=name, value=price, threshold=line,
                               quote_at=tick[0], source=quote["_source"])
     anchor = evidence.get(rule.code)
+    if anchor and anchor["value"] < anchor["threshold"]:
+        return False, evidence, gaps
+    if all(c in evidence and evidence[c]["value"] >= line for c, _, line in PEERS):
+        return False, evidence, gaps
     if not anchor:
         return None, evidence, gaps
-    if anchor["value"] < anchor["threshold"]:
-        return False, evidence, gaps
     if any(evidence[c]["value"] < line for c, _, line in PEERS if c in evidence):
         return True, evidence, gaps
-    return (False if len(evidence) == len(legs) else None), evidence, gaps
+    return None, evidence, gaps

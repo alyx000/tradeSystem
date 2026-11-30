@@ -20,7 +20,7 @@ from .guards import (
     shanghai_now,
 )
 from .monthly import monthly_history_dates
-from .rules import DEFAULT_RULES, MonitorRule, should_emit
+from .rules import DEFAULT_RULES, GRINM_MATERIALS_BELOW_MA5, MonitorRule, should_emit
 from .weekly import weekly_history_dates
 from .state import DEFAULT_STATE_PATH, load_state, locked_state, save_state, state_lock
 from utils.qfq import apply_qfq
@@ -452,6 +452,7 @@ def _run_locked(
     db_path,
     dry_run: bool,
     pusher_factory: Callable[[], object],
+    live_clock: bool = False,
 ) -> dict:
     last_fetch = _parse_iso_datetime(state.get("last_fetch_at"))
     if last_fetch is not None and last_fetch.tzinfo is not None:
@@ -463,6 +464,7 @@ def _run_locked(
         save_state(state_path, state)
 
     quotes, errors = _fetch_quotes(registry, rules)
+    received_at = shanghai_now() if live_clock else now
     events: list[dict] = []
     valid_quote_codes: set[str] = set()
     rule_states = state.setdefault("rules", {})
@@ -483,26 +485,34 @@ def _run_locked(
     state["pending_events"] = current_pending
     pending_ids = {event.get("event_id") for event in current_pending}
 
-    def gap(rule, reason, *, calculation=False, valid_quote=None):
+    def gap(rule, reason, *, calculation=False, valid_quote=None, observed_at=now):
         errors.append(f"{rule.rule_id}: {reason}")
-        health.observe(state, rule.rule_id, now, "calculation_gap" if calculation else "quote_gap",
+        health.observe(state, rule.rule_id, observed_at, "calculation_gap" if calculation else "quote_gap",
                        reason=str(reason), quote_at=valid_quote)
 
     for rule in rules:
         evidence = None
+        observed_at = now
         if divergence.applies(rule):
             # 未知时只推进已验证行情的时间水位，不覆盖此前的真假/成功时间。
             record = rule_states.setdefault(rule.rule_id, {})
             seen = record.setdefault("divergence_seen", {})
-            composite_active, evidence, missing = divergence.evaluate(rule, quotes, now, seen)
+            observed_at = received_at
+            composite_active, evidence, missing = divergence.evaluate(rule, quotes, observed_at, seen)
             if composite_active is None:
-                gap(rule, "组合条件未判定：" + "；".join(missing))
+                gap(rule, "组合条件未判定：" + "；".join(missing), observed_at=observed_at)
+                continue
+            valid_quote_codes.update(evidence)
+            if rule.code not in evidence:
+                # 两个对照都守住，足以确认组合解除；不要编造上证的价位或行情时间。
+                record.update(active=False, trade_date=today, updated_at=observed_at.isoformat())
+                health.observe(state, rule.rule_id, observed_at, "not_triggered", reason="两个对照指数均未跌破")
                 continue
         quote = quotes.get(rule.code.upper())
         if quote is None:
             gap(rule, "实时行情缺失")
             continue
-        fresh, reason, quoted_at = quote_is_fresh(quote, now)
+        fresh, reason, quoted_at = quote_is_fresh(quote, observed_at)
         if not fresh or quoted_at is None:
             gap(rule, reason)
             continue
@@ -514,6 +524,13 @@ def _run_locked(
             continue
         previous = rule_states.get(rule.rule_id) or {}
         same_trade_date = previous.get("trade_date") == now.date().isoformat()
+        if rule.rule_id == GRINM_MATERIALS_BELOW_MA5.rule_id:
+            prior = _parse_iso_datetime(previous.get("last_quote_at")) if same_trade_date else None
+            if (quote.get("_ambiguous") or isinstance(quote.get("price"), bool)
+                    or (prior and (prior.tzinfo is None or quoted_at < prior or
+                                   (quoted_at == prior and price != previous.get("last_price"))))):
+                gap(rule, "MA5行情重复冲突或早于已处理快照")
+                continue
         try:
             (
                 threshold,
@@ -572,7 +589,7 @@ def _run_locked(
                     gap(rule, "同时间戳行情字段冲突")
                     continue
             active = active and session_high == threshold
-        local_time = now.time().replace(tzinfo=None)
+        local_time = observed_at.time().replace(tzinfo=None)
         quote_time = quoted_at.time().replace(tzinfo=None)
         close_phase = local_time >= time(15, 0)
         if close_phase and quote_time < CLOSING_SNAPSHOT_MIN_QUOTE_TIME:
@@ -621,7 +638,7 @@ def _run_locked(
                 close_event_recorded = closing_snapshot
             elif closing_snapshot:
                 close_event_recorded = True
-        health.observe(state, rule.rule_id, now, check_result, quote_at=quoted_at)
+        health.observe(state, rule.rule_id, observed_at, check_result, quote_at=quoted_at)
         rule_states[rule.rule_id] = {
             "trade_date": today,
             "active": active,
@@ -632,7 +649,7 @@ def _run_locked(
             "threshold_basis_dates": threshold_basis_dates,
             "threshold_anchor_pre_close": threshold_anchor_pre_close,
             "last_quote_at": quoted_at.isoformat(),
-            "updated_at": now.isoformat(),
+            "updated_at": observed_at.isoformat(),
             "close_confirmed": close_confirmed_before or close_event_recorded,
         }
         if is_board_break:
@@ -649,7 +666,7 @@ def _run_locked(
         to_send = list(state.get("pending_events") or [])
         pending_before_send = len(to_send)
         push_ok, push_error = _send_pending(state, pusher_factory)
-        health.record_delivery(state, to_send, now, push_ok)
+        health.record_delivery(state, to_send, shanghai_now() if live_clock else now, push_ok)
         save_state(state_path, state)
         status = "source_failed"
         if not push_ok:
@@ -678,7 +695,7 @@ def _run_locked(
     to_send = list(state.get("pending_events") or [])
     pending_before_send = len(to_send)
     push_ok, push_error = _send_pending(state, pusher_factory)
-    health.record_delivery(state, to_send, now, push_ok)
+    health.record_delivery(state, to_send, shanghai_now() if live_clock else now, push_ok)
     save_state(state_path, state)
     status = "partial" if errors else "complete"
     if not push_ok:
@@ -696,7 +713,7 @@ def _run_locked(
 
 def run_check(registry, *, rules=None, now=None, state_path=DEFAULT_STATE_PATH, db_path=None,
               dry_run=False, pusher_factory=None) -> dict:
-    args = dict(now=now, state_path=state_path, db_path=db_path, dry_run=dry_run,
+    args = dict(now=now, state_path=state_path, db_path=db_path, dry_run=dry_run, live_clock=now is None,
                 pusher_factory=pusher_factory)
     if rules is not None:  # 显式注入的规则（如隔离演练）不消费正式登记簿。
         return _check_rules(registry, rules=rules, **args)
@@ -720,6 +737,7 @@ def _check_rules(
     rules: tuple[MonitorRule, ...] = DEFAULT_RULES,
     now: datetime | None = None,
     state_path: str | Path = DEFAULT_STATE_PATH,
+    live_clock: bool = False,
     db_path=None,
     dry_run: bool = False,
     pusher_factory: Callable[[], object] | None = None,
@@ -808,6 +826,7 @@ def _check_rules(
             state_path=path,
             db_path=db_path,
             dry_run=True,
+            live_clock=live_clock,
             pusher_factory=pusher_factory,
         )
 
@@ -821,6 +840,7 @@ def _check_rules(
                 state_path=path,
                 db_path=db_path,
                 dry_run=False,
+                live_clock=live_clock,
                 pusher_factory=pusher_factory,
             )
     except (OSError, ValueError) as exc:

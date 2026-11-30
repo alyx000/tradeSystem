@@ -10,6 +10,8 @@ import pytest
 import services.intraday_monitor.service as intraday_service
 from services.intraday_monitor.service import run_all_checks, run_check, run_e2e_test
 from services.intraday_monitor.rules import (
+    GRINM_MATERIALS_BELOW_MA5,
+    SHANGHAI_BREADTH_DIVERGENCE,
     CHANGCHUN_GAS_NEAR_MA20_20260914_22,
     CHANGCHUN_GAS_RECLAIM_MA5_20260914_22,
     FULONGMA_BREAKOUT_14_36_20260916_24,
@@ -904,6 +906,8 @@ def test_default_sse_rule_pushes_only_after_observed_below_to_3955(tmp_path):
 
     assert DEFAULT_RULES == (
         SSE_COMPOSITE_RECLAIM_3955,
+        SHANGHAI_BREADTH_DIVERGENCE,
+        GRINM_MATERIALS_BELOW_MA5,
         LITONG_ELECTRONICS_BELOW_123_92_20260811,
         STAR50_BREAKOUT_1700_20260821_24,
         KAILAIYING_BREAKOUT_172_26_20260821_24,

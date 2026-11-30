@@ -8,6 +8,8 @@ from services.intraday_monitor.guards import (
     is_intraday_session,
 )
 from services.intraday_monitor.rules import (
+    GRINM_MATERIALS_BELOW_MA5,
+    SHANGHAI_BREADTH_DIVERGENCE,
     CHANGCHUN_GAS_NEAR_MA20_20260914_22,
     CHANGCHUN_GAS_RECLAIM_MA5_20260914_22,
     DAJIN_HEAVY_BREAKOUT_35_95_20260912_18,
@@ -135,6 +137,8 @@ def test_reclaim_is_inclusive_and_does_not_emit_on_initial_match():
 def test_fixed_and_ma_temporary_rules_are_registered():
     assert DEFAULT_RULES == (
         SSE_COMPOSITE_RECLAIM_3955,
+        SHANGHAI_BREADTH_DIVERGENCE,
+        GRINM_MATERIALS_BELOW_MA5,
         LITONG_ELECTRONICS_BELOW_123_92_20260811,
         STAR50_BREAKOUT_1700_20260821_24,
         KAILAIYING_BREAKOUT_172_26_20260821_24,

@@ -8,6 +8,7 @@ from services.intraday_monitor.rules import (
     SHANGHAI_BREADTH_DIVERGENCE as DIV, MonitorRule,
 )
 from services.intraday_monitor.service import rule_status, run_check, run_e2e_test
+from services.intraday_monitor import service
 from tests.test_intraday_monitor_service import TZ, _DynamicRegistry, _Registry, _Pusher, _calendar
 
 
@@ -34,6 +35,7 @@ def setup_combo(tmp_path):
     (3544.431, 21.17, 5580.56, False, "complete"),
     (3544.4309, 21, 5500, False, "complete"),
     (None, 21, 5500, False, "source_failed"),
+    (None, 21.17, 5580.56, False, "complete"),
     (3544.431, None, 5580.56, False, "source_failed"),
     (3544.431, True, 5580.56, False, "source_failed"),
 ])
@@ -88,6 +90,33 @@ def test_shared_fetches_and_same_anchor_second_cross(tmp_path):
     assert "微盘股" in rows[0]["condition_text"] and rows[1]["valid_until"] == "2026-12-04"
 
 
+def test_both_peers_recover_without_anchor(tmp_path):
+    check, _, push = setup_combo(tmp_path)
+    out = [check(anchor, avg, 5600, now=DAY+timedelta(minutes=3*i))
+           for i, (anchor, avg) in enumerate([(3550, 21), (None, 22), (3550, 21)])]
+    assert [r["status"] for r in out] == ["complete"] * 3
+    assert [len(r["events"]) for r in out] == [1, 0, 1] and len(push.messages) == 2
+
+
+def test_live_read_uses_receipt_time(tmp_path, monkeypatch):
+    reg, push = _Registry(), _Pusher()
+    reg.now = DAY + timedelta(seconds=2)
+    reg.quote_overrides = {DIV.code: {"price": 3550}, AVG: {"price": 21}, MICRO: {"price": 5600}}
+    monkeypatch.setattr(service, "shanghai_now", lambda v=None: v or (DAY+timedelta(seconds=3) if reg.call_count else DAY))
+    result = run_check(reg, rules=(DIV,), db_path=_calendar(tmp_path, dates=("2026-11-30",)),
+                       state_path=tmp_path/"state.json", pusher_factory=lambda: push)
+    assert result["pushed"] and result["events"][0]["quote_at"] == reg.now.isoformat()
+
+
+def test_expired_failed_push_is_not_retried(tmp_path):
+    check, _, push = setup_combo(tmp_path)
+    push.succeed = False
+    assert check(3550, 21, 5600)["status"] == "push_failed"
+    push.succeed = True
+    assert check(3550, 21, 5600, now=DAY+timedelta(days=1))["status"] == "no_active_rules"
+    assert len(push.messages) == 1
+
+
 def test_stock_strict_qfq_and_dates(tmp_path):
     assert MA in DEFAULT_RULES and DIV in DEFAULT_RULES and MA.code == "600206.SH"
     assert [DAY.date()+timedelta(days=i) for i in range(-1, 8) if MA.is_effective_on(DAY.date()+timedelta(days=i))] == [
@@ -108,3 +137,11 @@ def test_stock_strict_qfq_and_dates(tmp_path):
             assert out["events"][0]["threshold"] == pytest.approx((40+price)/5)
             assert out["events"][0]["threshold_basis_dates"] == reg.history_dates
     assert len(push.messages) == 2
+    for offset, price, quote_time, status in [
+        (15, 10.1, "10:15:00", "complete"), (18, 9.95, "10:11:00", "source_failed"),
+        (19, 9.95, "10:15:00", "source_failed"), (21, 9.95, "10:21:00", "complete")]:
+        reg.now, reg.price = DAY+timedelta(minutes=offset), price
+        reg.quote_overrides[MA.code] = {"quote_time": quote_time}
+        out = run_check(reg, rules=(MA,), now=reg.now, db_path=db, state_path=tmp_path/"state.json",
+                        pusher_factory=lambda: push)
+        assert out["status"] == status and len(out["events"]) == int(offset == 21)
