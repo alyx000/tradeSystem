@@ -9,6 +9,7 @@ from services.intraday_monitor.rules import (
     SHANGHAI_BREADTH_DIVERGENCE as DIV, MonitorRule,
 )
 from services.intraday_monitor.service import rule_status, run_check, run_e2e_test
+from services.intraday_monitor.formatter import render_alert
 from services.intraday_monitor import service
 from tests.test_intraday_monitor_service import TZ, _DynamicRegistry, _Registry, _Pusher, _calendar
 
@@ -97,6 +98,15 @@ def test_both_peers_recover_without_anchor(tmp_path):
            for i, (anchor, avg) in enumerate([(3550, 21), (None, 22), (3550, 21)])]
     assert [r["status"] for r in out] == ["complete"] * 3
     assert [len(r["events"]) for r in out] == [1, 0, 1] and len(push.messages) == 2
+
+
+def test_nanjiguang_adjusted_line_near_cent_still_reads_as_below():
+    line = NANJI.resolve_threshold({"price": 10}, historical_closes=[10.01/1.0009,10,10,10])
+    assert NANJI.is_active(10,threshold=line)
+    text = render_alert([dict(rule_id=NANJI.rule_id, code=NANJI.code, instrument_name=NANJI.instrument_name,
+                              price=10, threshold=line, threshold_mode="intraday_ma", action_text="跌破",
+                              value_unit="元", quote_at="10:00", source="sina")])
+    assert "**10.00000**元" in text and "**10.00020**元" in text
 
 
 def test_live_read_uses_receipt_time(tmp_path, monkeypatch):
