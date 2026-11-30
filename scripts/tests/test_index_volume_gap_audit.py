@@ -8,7 +8,8 @@ import pytest
 from services.index_volume_monitor import gap_audit as audit
 from services.index_volume_monitor.core import compare_window
 from services.index_volume_monitor.opening_environment import opening_observation
-from services.index_volume_monitor.rules import INDEX_NAMES, INDEX_VOLUME_GROWTH
+from services.index_volume_monitor.fallback_coverage import fallback_observation
+from services.index_volume_monitor.rules import INDEX_NAMES, INDEX_VOLUME_GROWTH, LEGACY_INDEX_VOLUME_GROWTH
 from services.intraday_monitor.state import save_state
 
 
@@ -22,7 +23,7 @@ def clock(day, hm):
     return datetime.fromisoformat(f"{day}T{hm}").replace(tzinfo=TZ)
 
 
-def write(root, day, amounts=None, minute=2, hm="13:05"):
+def write(root, day, amounts=None, minute=2, hm="13:05", *, rule=LEGACY_INDEX_VOLUME_GROWTH):
     previous = str(OPEN[OPEN.index(day) - 1])
     end = clock(day, hm)
     started = end + timedelta(minutes=minute)
@@ -30,14 +31,17 @@ def write(root, day, amounts=None, minute=2, hm="13:05"):
     if amounts is not None:
         rows = [{"ts_code": CODE, "trade_time": f"{d} {hm}", "amount_unit": "CNY",
                  "period_minutes": 5, "amount": v} for d, v in zip((str(day), previous), amounts)]
-        checked.append({**compare_window(CODE, 5, end, previous, rows), "captured_at": started.isoformat()})
+        checked.append({**compare_window(CODE, 5, end, previous, rows, rule=rule), "captured_at": started.isoformat()})
     periods = (5, 15) if end.minute % 15 == 0 else (5,)
     errors = [f"{c}/{period}分钟: timeout" for c in INDEX_NAMES for period in periods
               if not checked or c != CODE or period != 5]
     path = root / str(day) / f"{end:%H%M}-{uuid4().hex}.json"
-    save_state(path, {"captured_at": started.isoformat(), "observed_at": started.isoformat(),
-                      "status": "partial" if checked else "source_failed", "evaluations": checked,
-                      "errors": errors, "previous_trade_date": previous})
+    receipt = {"captured_at": started.isoformat(), "observed_at": started.isoformat(),
+               "status": "partial" if checked else "source_failed", "evaluations": checked,
+               "errors": errors, "previous_trade_date": previous}
+    if rule == INDEX_VOLUME_GROWTH:
+        receipt["archive_fallback_observation"] = fallback_observation(rule, [(p, end) for p in periods])
+    save_state(path, receipt)
     return path
 
 
@@ -50,9 +54,9 @@ def write_opening(root, day, current="130", base="100", minute=2):
             for d, labels, amount in [(previous, (*morning, "15:00"), base), (str(day), morning, current)] for hm in labels]
     path = write(root, day, (current, base), minute=minute, hm="10:00")
     receipt = json.loads(path.read_bytes())
-    receipt["opening_environment"] = opening_observation({CODE: (rows, None)}, INDEX_VOLUME_GROWTH.codes,
-        end, previous, rule=INDEX_VOLUME_GROWTH, input_by="pytest", captured_at=receipt["captured_at"])
-    receipt["evaluations"].append({**compare_window(CODE, 15, end, previous, rows), "captured_at": receipt["captured_at"]})
+    receipt["opening_environment"] = opening_observation({CODE: (rows, None)}, LEGACY_INDEX_VOLUME_GROWTH.codes,
+        end, previous, rule=LEGACY_INDEX_VOLUME_GROWTH, input_by="pytest", captured_at=receipt["captured_at"])
+    receipt["evaluations"].append({**compare_window(CODE, 15, end, previous, rows, rule=LEGACY_INDEX_VOLUME_GROWTH), "captured_at": receipt["captured_at"]})
     receipt["errors"].remove(f"{CODE}/15分钟: timeout")
     save_state(path, receipt)
     return path
@@ -81,6 +85,17 @@ def test_later_receipt_confirms_historical_miss_without_rewriting_or_double_coun
     assert hit["code"] == CODE and float(hit["growth_pct"]) == 30
     assert all((sample / hit[k]).is_file() for k in ("baseline_receipt", "failure_receipt", "next_day_receipt"))
     assert saved == {p: p.read_bytes() for p in sample.rglob("*.json")}
+
+
+@pytest.mark.parametrize("amount,hits", [("130", 0), ("150", 1)])
+def test_new_failed_window_uses_its_own_threshold_with_old_amount_witnesses(sample, amount, hits):
+    for day in (DAY, NEXT):
+        path, = (sample / str(day)).glob("*.json")
+        path.unlink()
+    write(sample, DAY, rule=INDEX_VOLUME_GROWTH)
+    write(sample, NEXT, ("90", amount), rule=INDEX_VOLUME_GROWTH)
+    day = audit.gap_audit(sample, DAY, DAY, now=clock(NEXT, "15:06"))["days"][0]
+    assert day["reconstructed_checks"] == 1 and day["confirmed_missed_checks"] == hits
 
 
 def test_opening_native_bars_supply_both_dates_and_keep_real_source_paths(sample):

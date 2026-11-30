@@ -10,8 +10,9 @@ import pytest
 
 from services.index_volume_monitor.archive_fallback import ArchiveFallback
 from services.index_volume_monitor.bar_archive import archive_fetched
-from services.index_volume_monitor.core import compare_window
-from services.index_volume_monitor.fallback_coverage import slot_observation
+from services.index_volume_monitor.core import compare_window, windows_at
+from services.index_volume_monitor.fallback_coverage import fallback_observation, slot_observation
+from services.index_volume_monitor.rules import INDEX_VOLUME_GROWTH, LEGACY_INDEX_VOLUME_GROWTH
 from services.index_volume_monitor.service import run_index_volume
 from services.intraday_monitor.state import save_state
 from .test_index_volume_monitor import CODE, bars, calendar, moment, setup
@@ -21,19 +22,22 @@ DAY = "2026-11-03"
 OLDER = "2026-11-02"
 
 
-def baseline_receipt(options, hm="10:00", amount="100", period=5, modify=None):
+def baseline_receipt(options, hm="10:00", amount="100", period=5, modify=None, *,
+                     rule=INDEX_VOLUME_GROWTH, older_amount="91", marked=False):
     end = moment(hm, DAY)
     started = end + timedelta(minutes=2)
     rows = []
-    for day, value in ((DAY, amount), (OLDER, "91")):
+    for day, value in ((DAY, amount), (OLDER, older_amount)):
         for minutes in range(0, period, 5):
             label = (end - timedelta(minutes=minutes)).strftime("%H:%M")
             rows.append({"ts_code": CODE, "trade_time": f"{day} {label}", "period_minutes": 5,
                          "amount": value, "amount_unit": "CNY"})
-    item = compare_window(CODE, period, end, OLDER, rows)
+    item = compare_window(CODE, period, end, OLDER, rows, rule=rule)
     item.update(captured_at=started.isoformat(), input_by="pytest")
     receipt = {"captured_at": started.isoformat(), "previous_trade_date": OLDER, "status": "partial",
                "evaluations": [item], "errors": [], "input_by": "pytest"}
+    if marked:
+        receipt["archive_fallback_observation"] = fallback_observation(rule, windows_at(started, periods=rule.periods))
     if modify:
         modify(receipt, item)
     path = options["report_root"] / DAY / f"{end:%H%M}-{uuid4().hex}.json"
@@ -85,7 +89,7 @@ def test_previous_fifteen_receipt_completes_only_the_whole_window(setup):
     result = run_index_volume(registry, **options)
     assert set(own(result)) == {15}
     event = own(result)[15]
-    assert event["matched"] and event["previous_amount"] == "300" and event["current_amount"] == "390.00"
+    assert event["matched"] and event["previous_amount"] == "300" and event["current_amount"] == "450.00"
     evidence = event["data_origin"]["previous_window_receipt"]
     assert evidence["archive"].endswith(path.name) and evidence["receipt_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert "last_5m_amounts" not in event and "volume_split" not in event
@@ -97,6 +101,28 @@ def test_previous_fifteen_receipt_completes_only_the_whole_window(setup):
     assert evidence["status"] == "verified" and evidence["whole_window_baselines"] == [f"{CODE}/15分钟"]
     stats = checker(options).baseline_coverage(DAY)
     assert (stats["available_5m"], stats["available_15m"], stats["receipt_15m"], stats["expected_15m"]) == (0, 1, 1, 64)
+
+
+@pytest.mark.parametrize("period,marked", [(5, True), (5, False), (15, True), (15, False)])
+def test_old_receipt_supplies_only_verified_raw_amount_for_new_rule(setup, period, marked):
+    registry, _, options = setup
+    registry.dirty[CODE] = [row for row in bars(current="149.9") if row["trade_time"].startswith("2026-11-04")]
+    path = baseline_receipt(options, period=period, rule=LEGACY_INDEX_VOLUME_GROWTH,
+                            older_amount="60", marked=marked)
+    source = json.loads(path.read_bytes())["evaluations"][0]
+    assert source["matched"] and source["threshold_pct"] == 30
+    result = run_index_volume(registry, **options)
+    event, = own(result).values()
+    assert event["period_minutes"] == period and event["rule_id"] == INDEX_VOLUME_GROWTH.rule_id
+    assert event["threshold_pct"] == 50 and not event["matched"]
+    assert event["previous_amount"] == source["current_amount"]
+    origin = event["data_origin"]
+    proof = origin["archive_rows"][0] if period == 5 else origin["previous_window_receipt"]
+    assert proof["event_id"] == source["event_id"]
+    assert proof["receipt_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    report = json.loads(Path(result["report_path"]).read_bytes())
+    assert slot_observation([(moment(), report["status"], report)], report["status"],
+                            moment("10:00"), DAY)["status"] == "verified"
 
 
 @pytest.mark.parametrize("field,value", [

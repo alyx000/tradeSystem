@@ -47,14 +47,14 @@ def test_alert_labels_current_period_price_separately_from_volume_growth(setup):
 def test_adjacent_windows_compare_verified_values_for_each_period(setup, rendered):
     registry, pusher, options = setup
     for code in INDEX_NAMES:
-        rows = bars(code, current="160")
+        rows = bars(code, current="170")
         for row in rows:
             day, stamp = row["trade_time"].split()
             if day == "2026-11-04":
                 if stamp <= "09:45":
                     row["amount"] = "180"
                 elif stamp == "09:55":
-                    row["amount"] = "120" if code == CODE else "140"
+                    row["amount"] = "120" if code == CODE else "155"
         registry.dirty[code] = rows
 
     for hm in ("09:48", "09:58", "10:03"):
@@ -68,7 +68,7 @@ def test_adjacent_windows_compare_verified_values_for_each_period(setup, rendere
             assert prior["end_time"] == "09:45" and float(prior["growth_pct"]) == 80
         else:
             assert prior["end_time"] == "09:55"
-            assert float(prior["growth_pct"]) == (20 if event["code"] == CODE else 40)
+            assert float(prior["growth_pct"]) == (20 if event["code"] == CODE else 55)
             assert prior["matched"] == (event["code"] != CODE)
     message = pusher.messages[-1]
     assert "同比" not in message["title"] + message["content"]
@@ -102,28 +102,28 @@ def test_subsequent_delivery_is_a_supplement_only_after_prior_success(setup):
 def test_first_message_distinguishes_relative_and_absolute_volume_leaders(setup):
     registry, pusher, options = setup
     registry.dirty[CODE] = bars(CODE, current="170000000", previous="100000000")
-    registry.dirty["399001.SZ"] = bars("399001.SZ", current="1350000000", previous="1000000000")
-    registry.dirty["399006.SZ"] = bars("399006.SZ", current="131000000", previous="100000000")
+    registry.dirty["399001.SZ"] = bars("399001.SZ", current="1550000000", previous="1000000000")
+    registry.dirty["399006.SZ"] = bars("399006.SZ", current="151000000", previous="100000000")
     registry.dirty["000688.SH"] = bars("000688.SH", current="110")
     assert run_at(registry, options, "09:38")["pushed"]
     text = pusher.messages[-1]["content"]
     assert "3/4" in text and "待核" not in text
     assert "增幅最大" in text and "增额最多" in text
     assert "上证指数" in text and "深证成指" in text
-    assert "+70.0%" in text and "3.5" in text
+    assert "+70.0%" in text and "5.5" in text
 
 
 def test_full_continuation_quotes_both_widening_and_narrowing(setup):
     registry, pusher, options = setup
-    for code, amount in zip(INDEX_NAMES, ("155", "170", "145", "135")):
-        rows = bars(code, current="150")
+    for code, amount in zip(INDEX_NAMES, ("165", "180", "155", "150")):
+        rows = bars(code, current="160")
         next(row for row in rows if row["trade_time"] == "2026-11-04 09:40")["amount"] = amount
         registry.dirty[code] = rows
     assert run_at(registry, options, "09:38")["pushed"]
     assert run_at(registry, options, "09:43")["pushed"]
     text = pusher.messages[-1]["content"]
     assert "继续达标" in text and text.count("→") >= 2
-    assert "+70.0%" in text and "+35.0%" in text and "+50.0%" in text
+    assert "+80.0%" in text and "+50.0%" in text and "+60.0%" in text
 
 
 def set_two_windows(registry, first, second):
@@ -131,7 +131,7 @@ def set_two_windows(registry, first, second):
         rows = bars(code, current="100")
         for row in rows:
             if row["trade_time"] == "2026-11-04 09:35" and code in first:
-                row["amount"] = "140"
+                row["amount"] = "155"
             if row["trade_time"] == "2026-11-04 09:40" and code in second:
                 row["amount"] = "150"
         registry.dirty[code] = rows

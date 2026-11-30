@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import re
 
 from .core import MAX_DELAY, MIN_DELAY, event_id, meets_growth, money, windows_at
-from .rules import INDEX_NAMES, INDEX_VOLUME_GROWTH, IndexVolumeRule
+from .rules import INDEX_NAMES, LEGACY_INDEX_VOLUME_GROWTH, IndexVolumeRule, baseline_receipt_rules
 
 
 def fallback_observation(rule, slots):
@@ -38,7 +38,8 @@ def _bar_source(bar, closed, previous, code, rule, *, whole=False):
                 and bar["source"] == "eastmoney:index_5min" and saved.utcoffset() == timedelta(hours=8)
                 and MIN_DELAY <= saved - closed <= MAX_DELAY
                 and (not whole or (type(bar.get("period_minutes")) is int and bar["period_minutes"] == 15))
-                and bar["event_id"] == event_id(code, 15 if whole else 5, closed, rule.rule_id)):
+                and any(bar["event_id"] == event_id(code, 15 if whole else 5, closed, rule_id)
+                        for rule_id in baseline_receipt_rules(rule))):
             return kind
     raise ValueError("归档根来源或前日回执身份不符")
 
@@ -122,8 +123,8 @@ def slot_observation(attempts, status, end, previous):
             if any(other != marked[0] for other in marked):
                 raise ValueError("同窗观测范围冲突")
         else:
-            slots = windows_at(end + MIN_DELAY, periods=INDEX_VOLUME_GROWTH.periods)
-            rule = checked_scope(fallback_observation(INDEX_VOLUME_GROWTH, slots), end)
+            slots = windows_at(end + MIN_DELAY, periods=LEGACY_INDEX_VOLUME_GROWTH.periods)
+            rule = checked_scope(fallback_observation(LEGACY_INDEX_VOLUME_GROWTH, slots), end)
         expected = {f"{code}/{p}分钟" for code in rule.codes for p in rule.periods}
         checks = {}
         latest = max(stamp for stamp, _, _ in attempts)

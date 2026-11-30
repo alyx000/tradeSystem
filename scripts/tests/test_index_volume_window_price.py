@@ -15,7 +15,7 @@ from .test_index_volume_monitor import CODE, bars, calendar, moment, setup
 
 def quotes():
     result = []
-    for row in bars(CODE, current="140"):
+    for row in bars(CODE, current="150"):
         stamp = row["trade_time"]
         opening = {"2026-11-04 09:35": "110", "2026-11-04 09:50": "90"}.get(stamp, "100")
         result.append({**row, "open": opening, "high": "115", "low": "88", "close": "99", "volume": "50"})

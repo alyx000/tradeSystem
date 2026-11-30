@@ -27,8 +27,8 @@ def single(registry, head, tail, **kwargs):
 
 @pytest.mark.parametrize("front,last,periods,label", [
     ("95", "170", [5], "-5.0% → +70.0%"),
-    ("155", "90", [15], "+55.0% → -10.0%"),
-    ("100", "200", [5, 15], "+0.0% → +100.0%"),
+    ("185", "90", [15], "+85.0% → -10.0%"),
+    ("100", "250", [5, 15], "+0.0% → +150.0%"),
 ])
 def test_either_period_can_trigger_both_segments_once(setup, front, last, periods, label):
     registry, pusher, options = setup
@@ -58,11 +58,11 @@ def test_three_roots_from_new_attempt_can_explain_a_late_15m_hit(setup):
     result = run_index_volume(registry, **options)
     assert [e["period_minutes"] for e in result["events"]] == [5]
     assert "前10分" not in pusher.messages[0]["content"]
-    registry.dirty[CODE] = amounts(CODE, "115", "160")
+    registry.dirty[CODE] = amounts(CODE, "115", "230")
     options["clock"] = lambda: moment("10:04")
     result = run_index_volume(registry, **options)
     assert [e["period_minutes"] for e in result["events"]] == [15]
-    assert "+15.0% → +60.0%" in pusher.messages[-1]["content"]
+    assert "+15.0% → +130.0%" in pusher.messages[-1]["content"]
     assert len(registry.calls) == 5
 
 
@@ -74,7 +74,7 @@ def test_split_omitted_when_new_15m_last_bar_conflicts_with_still_pending_5m(set
     pusher.ok = False
     assert run_index_volume(registry, **options)["status"] == "push_failed"
     pusher.ok = True
-    registry.dirty[CODE] = amounts(CODE, "115", "160")
+    registry.dirty[CODE] = amounts(CODE, "115", "230")
     options["clock"] = lambda: moment("10:04")
     result = run_index_volume(registry, **options)
     text = pusher.messages[-1]["content"]
@@ -108,7 +108,7 @@ def test_failed_delivery_reuses_frozen_split_and_legacy_amounts_need_same_attemp
 
 def test_two_disagreements_precede_larger_already_high_growth(setup):
     registry, pusher, options = setup
-    for code, (head, tail) in zip(INDEX_NAMES, (("130", "900"), ("95", "200"), ("155", "90"), ("140", "150"))):
+    for code, (head, tail) in zip(INDEX_NAMES, (("155", "900"), ("95", "300"), ("185", "90"), ("160", "160"))):
         registry.dirty[code] = amounts(code, head, tail)
     assert run_index_volume(registry, **options)["pushed"]
     line = next(s for s in pusher.messages[0]["content"].splitlines() if "前10分" in s)

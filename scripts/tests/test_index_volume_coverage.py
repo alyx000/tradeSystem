@@ -114,15 +114,17 @@ def test_legacy_frequency_rejected_and_closed_day_excluded(tmp_path, monkeypatch
     assert sum(result["counts"].values()) == 0
 
 
-def fallback_example(code, hm="09:35", period=5, kind="live", stamp="09:37"):
+def fallback_example(code, hm="09:35", period=5, kind="live", stamp="09:37", *, legacy=False):
     from datetime import timedelta
     from services.index_volume_monitor.core import compare_window
+    from services.index_volume_monitor.rules import INDEX_VOLUME_GROWTH, LEGACY_INDEX_VOLUME_GROWTH
 
     end = moment(hm)
     rows = [{"ts_code": code, "trade_time": f"{day} {(end-timedelta(minutes=i)):%H:%M}",
              "period_minutes": 5, "amount": "100", "amount_unit": "CNY"}
             for day in (PREVIOUS, str(DAY)) for i in range(0, period, 5)]
-    event = compare_window(code, period, end, PREVIOUS, rows)
+    rule = LEGACY_INDEX_VOLUME_GROWTH if legacy else INDEX_VOLUME_GROWTH
+    event = compare_window(code, period, end, PREVIOUS, rows, rule=rule)
     event["captured_at"] = moment(stamp).isoformat()
     if kind != "live":
         archived = rows if kind == "archive_only" else rows[:1]
@@ -209,7 +211,7 @@ def test_conflicting_or_false_fallback_claim_never_counts(tmp_path, read_day, co
 
 def test_partial_old_evidence_supplies_only_a_verified_lower_bound(tmp_path, read_day):
     code = "000001.SH"
-    rows = [fallback_example(code, "09:45", p, kind="live_and_archive", stamp="09:48") for p in (5, 15)]
+    rows = [fallback_example(code, "09:45", p, kind="live_and_archive", stamp="09:48", legacy=True) for p in (5, 15)]
     receipt(tmp_path, "0945", "09:48", "complete", 1, evaluations=rows)
     result = read_day("09:50")["archive_fallback"]
     assert result["recovered_slots"] == 1 and result["recovered_checks"] == 2

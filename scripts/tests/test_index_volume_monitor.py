@@ -3,6 +3,7 @@ import argparse
 import json
 import sqlite3
 from datetime import datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -24,7 +25,7 @@ def moment(hm="10:03", day="2026-11-04"):
     return datetime.fromisoformat(f"{day}T{hm}:00").replace(tzinfo=TZ)
 
 
-def bars(code=CODE, current="130.00", previous="100.00"):
+def bars(code=CODE, current="150.00", previous="100.00"):
     return [{"ts_code": code, "trade_time": f"{day} {hm}", "period_minutes": 5,
              "amount": amount, "amount_unit": "CNY"}
             for day, amount in (("2026-11-03", previous), ("2026-11-04", current))
@@ -131,11 +132,11 @@ def test_completed_fixed_slot_grid(hm, periods):
 
 
 @pytest.mark.parametrize("minutes", [5, 15])
-@pytest.mark.parametrize("current,matched", [("130", True), ("129.99999999", False), ("0", False), ("131", True), ("149", True)])
-def test_exact_thirty_boundary_and_15min_sum(minutes, current, matched):
+@pytest.mark.parametrize("current,matched", [("149.9", False), ("149.99999999", False), ("150", True), ("150.1", True), ("0", False)])
+def test_exact_fifty_boundary_and_15min_sum(minutes, current, matched):
     result = compare_window(CODE, minutes, moment("10:00"), "2026-11-03", bars(current=current))
     assert result["matched"] is matched
-    assert float(result["current_amount"]) == float(current)*(minutes//5)
+    assert Decimal(result["current_amount"]) == Decimal(current) * (minutes // 5)
     assert "2026-11-03" in render_alert([result])
 
 
@@ -156,7 +157,7 @@ def test_native_five_minute_source_session_grid(stamp, valid):
 
 def test_fifteen_minutes_uses_exactly_three_adjacent_bars():
     rows = bars()
-    amounts = {"2026-11-03": ("10", "20", "70"), "2026-11-04": ("20", "40", "70")}
+    amounts = {"2026-11-03": ("10", "20", "70"), "2026-11-04": ("20", "60", "70")}
     labels = ("09:50", "09:55", "10:00")
     for row in rows:
         day, hm = row["trade_time"].split()
@@ -164,7 +165,7 @@ def test_fifteen_minutes_uses_exactly_three_adjacent_bars():
             row["amount"] = amounts[day][labels.index(hm)]
     fifteen = compare_window(CODE, 15, moment("10:00"), "2026-11-03", rows)
     five = compare_window(CODE, 5, moment("10:00"), "2026-11-03", rows)
-    assert fifteen["current_amount"] == "130" and fifteen["previous_amount"] == "100"
+    assert fifteen["current_amount"] == "150" and fifteen["previous_amount"] == "100"
     assert fifteen["matched"] and not five["matched"]
     for label in labels:
         incomplete = [r for r in rows if r["trade_time"] != f"2026-11-03 {label}"]
@@ -268,9 +269,9 @@ def test_full_four_index_eight_events_single_delivery_and_dedup(setup):
     result = run_index_volume(registry, **kw)
     assert result["status"] == "complete" and result["pushed"]
     assert len(result["events"]) == 8 and len(pusher.messages) == 1
-    assert all(e["threshold_pct"] == 30 for e in result["events"])
+    assert all(e["threshold_pct"] == 50 for e in result["events"])
     assert {e["period_minutes"] for e in result["events"]} == {5, 15}
-    assert "触发条件≥30%" in pusher.messages[0]["content"]
+    assert "触发条件≥50%" in pusher.messages[0]["content"]
     assert len(registry.calls) == 4 and all(c[3:] == ("2026-11-03", "2026-11-04") for c in registry.calls)
     state = json.loads(kw["state_path"].read_text())
     assert len(state["sent_event_ids"]) == 8 and not state["pending_events"]
@@ -589,11 +590,21 @@ def test_actual_rule_codes_periods_threshold_consumed(setup, monkeypatch, curren
 
 def test_rule_identity_change_does_not_inherit_checked_baseline(setup, monkeypatch):
     registry, pusher, kw = setup
-    run_index_volume(registry, **kw)
-    rule = rule_config.IndexVolumeRule("replacement-rule")
-    monkeypatch.setattr(rule_config, "DEFAULT_INDEX_VOLUME_RULES", (rule,))
+    old_rule = rule_config.LEGACY_INDEX_VOLUME_GROWTH
+    new_rule = rule_config.INDEX_VOLUME_GROWTH
+    with monkeypatch.context() as previous:
+        previous.setattr(rule_config, "DEFAULT_INDEX_VOLUME_RULES", (old_rule,))
+        previous_slot = {**kw, "clock": lambda: moment("09:58")}
+        assert run_index_volume(registry, **previous_slot)["pushed"]
+        assert run_index_volume(registry, **kw)["pushed"]
+    state_before = json.loads(kw["state_path"].read_bytes())
     result = run_index_volume(registry, **kw)
-    assert result["pushed"] and len(result["events"]) == 8 and len(registry.calls) == 8
+    assert result["pushed"] and len(result["events"]) == 8 and len(registry.calls) == 12
+    assert all(item["rule_id"] == new_rule.rule_id for item in result["events"])
+    assert "补充" not in pusher.messages[-1]["content"] and "继续达标" not in pusher.messages[-1]["content"]
+    state_after = json.loads(kw["state_path"].read_bytes())
+    for key in ("checked_event_ids", "sent_event_ids"):
+        assert state_after[key] == state_before[key] + [item["event_id"] for item in result["events"]]
 
 
 @pytest.mark.parametrize("changes", [{"growth_pct": True}, {"growth_pct": 0}, {"periods": (60,)},

@@ -6,12 +6,14 @@ from datetime import datetime, timedelta
 
 from .core import MAX_DELAY, MIN_DELAY, windows_at
 from .fallback_coverage import checked_evaluation, checked_scope
+from .rules import baseline_receipt_rules
 
 
 def read_slot(folder, day, label, previous, as_of, rule, period=5):
     """返回同一收盘时点各指数已核验的金额证据及有冲突的代码。"""
     end = datetime.fromisoformat(f"{day}T{label}").replace(tzinfo=as_of.tzinfo)
     found, amounts, conflicts = {}, {}, set()
+    receipt_rules = baseline_receipt_rules(rule)
     if period not in (5, 15) or (period, end) not in windows_at(end + MIN_DELAY, periods=(period,)):
         return found, conflicts
     try:
@@ -34,21 +36,26 @@ def read_slot(folder, day, label, previous, as_of, rule, period=5):
             # 旧回执只有请求起点。在同日按历史时刻查询时，须等它的整个有效窗口已过。
             if "observed_at" not in report and as_of < end + MAX_DELAY:
                 continue
-            scope = rule
+            scope = None
             if "archive_fallback_observation" in report:
                 scope = checked_scope(report["archive_fallback_observation"], end)
-                if scope.rule_id != rule.rule_id or scope.growth_pct != rule.growth_pct:
+                known_rule = receipt_rules.get(scope.rule_id)
+                if known_rule is None or scope.growth_pct != known_rule.growth_pct:
                     continue
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
         for row in report["evaluations"]:
-            if not isinstance(row, dict) or row.get("period_minutes") != period or row.get("rule_id") != rule.rule_id:
+            if not isinstance(row, dict) or row.get("period_minutes") != period:
                 continue
             code = row.get("code")
-            if code not in rule.codes:
+            rule_id = row.get("rule_id")
+            if code not in rule.codes or not isinstance(rule_id, str):
+                continue
+            row_rule = scope if scope is not None else receipt_rules.get(rule_id)
+            if row_rule is None or row_rule.rule_id != rule_id:
                 continue
             try:
-                _, (amount, _, _) = checked_evaluation(row, started, end, previous, scope)
+                _, (amount, _, _) = checked_evaluation(row, started, end, previous, row_rule)
             except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
                 continue
             if code in amounts and amount != amounts[code]:

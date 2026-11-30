@@ -10,7 +10,7 @@ from .core import MAX_DELAY, MIN_DELAY, calendar_basis, meets_growth, money, win
 from .coverage import FIRST_5M_DAY, read_attempts
 from .fallback_coverage import checked_evaluation, fallback_observation
 from .opening_environment import RULE_VERSION, evaluate_opening
-from .rules import INDEX_VOLUME_GROWTH as RULE, INDEX_NAMES
+from .rules import INDEX_VOLUME_GROWTH as RULE, INDEX_NAMES, LEGACY_INDEX_VOLUME_GROWTH, baseline_receipt_rules
 
 
 OPENING_FIELD = "opening_environment.items.source_bars"
@@ -114,18 +114,23 @@ def _parts_disagree(key, fact_day, adjacent, field, opening):
 def _slot_records(end, attempts, previous, *, disputed_keys=None):
     periods = windows_at(end + MIN_DELAY, periods=RULE.periods)
     expected = {f"{code}/{p}分钟": (end.strftime("%H:%M"), code, p) for p, _ in periods for code in RULE.codes}
-    marker = fallback_observation(RULE, periods)
+    legacy_marker = fallback_observation(LEGACY_INDEX_VOLUME_GROWTH, periods)
+    marker = attempts[0][2].get("archive_fallback_observation", legacy_marker)
+    rule = next((candidate for candidate in baseline_receipt_rules(RULE).values()
+                 if fallback_observation(candidate, periods) == marker), None)
+    if rule is None or any(receipt.get("archive_fallback_observation", legacy_marker) != marker
+                           for _, _, receipt in attempts):
+        raise ValueError("同窗回执规则未知或冲突")
     checked = {}
     disputed = set()
     last = max(start for start, _, _ in attempts)
     finals = []
     for stamp, status, receipt in attempts:
-        if (status == "invalid_receipt" or receipt.get("archive_fallback_observation", marker) != marker
-                or (status == "source_failed" and receipt["evaluations"])):
+        if status == "invalid_receipt" or (status == "source_failed" and receipt["evaluations"]):
             raise ValueError("来源或检查范围无法核验")
         path = f"{end.date()}/{receipt['_filename']}"
         for row in receipt["evaluations"]:
-            key, (amount, base, proof) = checked_evaluation(row, stamp, end, previous, RULE)
+            key, (amount, base, proof) = checked_evaluation(row, stamp, end, previous, rule)
             if key not in expected or (key in checked and checked[key][:2] != (amount, base)):
                 raise ValueError("同窗金额或周期冲突")
             archived_days = {label[:10] for label, _ in proof[1]}
@@ -151,7 +156,7 @@ def _slot_records(end, attempts, previous, *, disputed_keys=None):
     if disputed_keys is not None:
         disputed_keys.update(expected[k] for k in disputed)
     return ({expected[k]: row for k, row in checked.items() if k not in disputed},
-            {expected[k]: (failed_path, k not in disputed) for k in missing})
+            {expected[k]: (failed_path, k not in disputed, rule.growth_pct) for k in missing})
 
 
 def gap_audit(root, start, end, *, now=None, db_path=None):
@@ -205,7 +210,7 @@ def gap_audit(root, start, end, *, now=None, db_path=None):
             gaps, unavailable, unknown = target.failures, target.unverified_slots, target.unrecognized_files
             item.update(failed_checks=len(gaps), unverified_slots=unavailable, unrecognized_files=unknown,
                         previous_trade_date=previous, confirmed_hits=[],
-                        disputed_checks=sum(not eligible for _, eligible in gaps.values()))
+                        disputed_checks=sum(not eligible for _, eligible, _ in gaps.values()))
             following = day + timedelta(days=1)
             while following <= now.date() and basis(following)[0] == "non_trade_day":
                 following += timedelta(days=1)
@@ -224,7 +229,7 @@ def gap_audit(root, start, end, *, now=None, db_path=None):
             continue
         reconstructed = opening_checks = opening_hits = conflicts = 0
         sources = (before.opening, target.opening, after.opening)
-        for key, (failed_path, eligible) in sorted(gaps.items()):
+        for key, (failed_path, eligible, threshold) in sorted(gaps.items()):
             if not eligible or key in before.disputed or key in after.disputed:
                 continue
             bases = _witnesses(key, previous, before.comparisons.get(key), "current_amount", sources)
@@ -243,7 +248,7 @@ def gap_audit(root, start, end, *, now=None, db_path=None):
             reconstructed += 1
             uses_opening = OPENING_FIELD in (base_field, cur_field)
             opening_checks += uses_opening
-            if meets_growth(current, base, RULE.growth_pct):
+            if meets_growth(current, base, threshold):
                 label, code, period = key
                 opening_hits += uses_opening
                 item["confirmed_hits"].append({"end_time": label, "code": code, "name": INDEX_NAMES[code],

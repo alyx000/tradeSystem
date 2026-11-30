@@ -24,5 +24,13 @@ class IndexVolumeRule:
             raise ValueError("指数成交额规则配置非法")
 
 
-INDEX_VOLUME_GROWTH = IndexVolumeRule(rule_id="index-volume-growth-30pct-5m-15m")
+LEGACY_INDEX_VOLUME_GROWTH = IndexVolumeRule(rule_id="index-volume-growth-30pct-5m-15m", growth_pct=30)
+INDEX_VOLUME_GROWTH = IndexVolumeRule(rule_id="index-volume-growth-50pct-5m-15m", growth_pct=50)
 DEFAULT_INDEX_VOLUME_RULES = (INDEX_VOLUME_GROWTH,)
+
+
+def baseline_receipt_rules(rule):
+    """旧规则的同源金额仍可用作前日分母，命中和发送状态按规则 ID 隔离。"""
+    if (rule.rule_id, rule.growth_pct) == (INDEX_VOLUME_GROWTH.rule_id, INDEX_VOLUME_GROWTH.growth_pct):
+        return {rule.rule_id: rule, LEGACY_INDEX_VOLUME_GROWTH.rule_id: LEGACY_INDEX_VOLUME_GROWTH}
+    return {rule.rule_id: rule}
