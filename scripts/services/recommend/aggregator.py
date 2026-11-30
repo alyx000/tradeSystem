@@ -1,79 +1,51 @@
-"""行业热度聚合服务（三列表重构）。
-
-把三种本质不同的数据拆成三个独立列表，避免「大盘观点冒充行业逻辑」：
-
-- market_views ← teacher_notes.core_view（note 级大盘观点，去重、按 date desc）
-- sectors      ← teacher_notes.sectors 提及次数（热度榜，score = mentions × recency_decay）
-- catalysts    ← industry_info（行业催化，按 confidence → date 倒序）
-
-关键语义：
-- core_view 是 note 级大盘观点，**不再贴到任何板块当摘要**（旧实现的 bug 根源）。
-- industry_info 不并入热度榜，单独成段；它才是真正的「行业逻辑」。
-- 热度榜评分去掉了 confidence 因子：teacher_notes 无 confidence，旧公式里的
-  信心系数对每个板块恒为常数 0.85，对排序零贡献，纯噪音。
-"""
+"""按署名老师覆盖、同名产业资料和提及日期生成行业关注榜。"""
 from __future__ import annotations
 
 import json
 import math
 import sqlite3
-from dataclasses import dataclass
-from datetime import date, timedelta
-
-# ─────────────────────────────────────────────────────────────
-# 评分 / 截断常量
-# ─────────────────────────────────────────────────────────────
-DECAY_FLOOR = 0.3          # 时间衰减下限，避免窗口边缘归零
-SNIPPET_TRUNC = 120        # 单条文本（core_view / content）超长截断字符数
-
-# industry_info.confidence 字段实为 TEXT（高/中/低），需映射到 0-1 供排序
-CONFIDENCE_LABEL_MAP = {
-    "高": 0.9,
-    "中": 0.5,
-    "低": 0.3,
-}
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 
-def _parse_confidence(value) -> float | None:
-    """把 industry_info.confidence 的多形态值（文本标签 / 数值字符串 / None）归一到 0-1。"""
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        if value in CONFIDENCE_LABEL_MAP:
-            return CONFIDENCE_LABEL_MAP[value]
-        try:
-            return float(value)
-        except ValueError:
-            return None  # 无法识别的标签
-    return None
+CONFIDENCE_LABEL_MAP = {"高": 0.9, "中": 0.5, "低": 0.3}
 
 
 @dataclass(frozen=True)
 class MarketView:
-    """大盘判断条目（来自 teacher_notes.core_view）。"""
+    note_id: int
     date: str
+    teacher: str | None
     text: str
 
 
 @dataclass(frozen=True)
-class SectorHeat:
-    """热度榜条目（来自 teacher_notes.sectors 提及）。"""
-    sector_name: str
-    mentions: int
-    recency_decay: float
-    score: float
-    latest_date: str
-
-
-@dataclass(frozen=True)
 class Catalyst:
-    """行业催化条目（来自 industry_info）。confidence 保留原始标签供展示。"""
+    record_id: int
     date: str
     sector_name: str
     content: str
     confidence: str | None
+    source: str | None
+
+
+@dataclass(frozen=True)
+class SectorHeat:
+    sector_name: str
+    mentions: int
+    teacher_count: int
+    previous_teachers: int
+    latest_date: str
+    age_days: int
+    catalyst: Catalyst | None
+    example_notes: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def priority(self) -> tuple[int, bool, int]:
+        # 同人数才比日期，总天数排序等价于按每位老师最近一次提及的平均年龄排序。
+        return self.teacher_count, self.catalyst is not None, -self.age_days
 
 
 @dataclass(frozen=True)
@@ -84,130 +56,148 @@ class AggregateResult:
     window_start: str
     window_end: str
     lookback_days: int
+    previous_start: str
+    previous_end: str
+    note_count: int
+    teacher_count: int
+    previous_teacher_count: int
+    cutoff_ties: int
+    incomplete_tags: int
+    previous_incomplete_tags: int
 
 
-def aggregate(conn: sqlite3.Connection, *, lookback_days: int, top_k: int) -> AggregateResult:
-    """跨 teacher_notes + industry_info 聚合，返回三列表。
+@dataclass
+class _Mentions:
+    latest_date: str
+    count: int = 0
+    teacher_latest: dict[str, tuple[str, int]] = field(default_factory=dict)
 
-    窗口语义：`date >= window_start AND date <= window_end` SQL 层直接过滤。
 
-    空集 / 去重约定（占位由 formatter 负责，本层只产出干净数据）：
-    - market_views：core_view 为空（_trim → None）则跳过；trimmed text 完全相同
-      只保留首次出现（按 date DESC，即保留最新一条）；不截断条数，全量返回供降级取用。
-    - sectors：同一 note 内重复行业去重；按 score 倒序后 top_k 截断。
-    - catalysts：按 (confidence 降序, date 降序) 排序；不截断（industry_info 覆盖稀疏）。
-    """
-    today = date.today()
-    window_start = (today - timedelta(days=lookback_days)).isoformat()
-    window_end = today.isoformat()
+def _sector_names(raw: str | None) -> tuple[set[str], bool]:
+    """返回可用板块名与是否有标签无法解析，兼容旧笔记的 {name, view}。"""
+    if raw is None or raw == "":
+        return set(), False
+    try:
+        items = json.loads(raw)
+    except (ValueError, TypeError):
+        return set(), True
+    if not isinstance(items, list):
+        return set(), True
+    names = set()
+    incomplete = False
+    for item in items:
+        name = item.get("name") if isinstance(item, dict) else item
+        if isinstance(name, str) and name.strip():
+            names.add(name.strip())
+        else:
+            incomplete = True
+    return names, incomplete
 
-    # ── 一路：teacher_notes → market_views（去重）+ sectors 热度（mentions） ──
-    # sector → {mentions, latest_date}
-    heat: dict[str, dict] = {}
+
+def _confidence(value: str | None) -> float:
+    if value in CONFIDENCE_LABEL_MAP:
+        return CONFIDENCE_LABEL_MAP[value]
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return -1.0
+    return number if math.isfinite(number) else -1.0
+
+
+def _industry_records(conn: sqlite3.Connection, start: str, end: str) -> list[Catalyst]:
+    records = []
+    for row in conn.execute(
+        "SELECT id, date, sector_name, content, confidence, source FROM industry_info "
+        "WHERE date BETWEEN ? AND ?", (start, end),
+    ):
+        name = (row["sector_name"] or "").strip()
+        content = (row["content"] or "").strip()
+        if name and content:
+            source = (row["source"] or "").strip()
+            if source in {"-", "—", "无", "未知", "不详", "未注明", "待核", "暂无"}:
+                source = ""
+            records.append(Catalyst(record_id=row["id"], date=row["date"], sector_name=name,
+                                    content=content, confidence=row["confidence"], source=source or None))
+    return sorted(records, key=lambda c: (_confidence(c.confidence), c.date, c.record_id), reverse=True)
+
+
+def aggregate(conn: sqlite3.Connection, *, lookback_days: int, top_k: int,
+              report_date: date | None = None) -> AggregateResult:
+    """按资料标注日期取含报告日在内的 N 个上海自然日，对照紧邻的前 N 日。"""
+    if lookback_days < 1 or top_k < 1:
+        raise ValueError("回溯天数和展示行业数均须大于零")
+    end = report_date or datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    start = end - timedelta(days=lookback_days - 1)
+    start_iso = start.isoformat()
+    previous_start = (start - timedelta(days=lookback_days)).isoformat()
+    previous_end = (start - timedelta(days=1)).isoformat()
+
+    records = _industry_records(conn, start_iso, end.isoformat())
+    sourced: dict[str, Catalyst] = {}
+    for record in records:
+        if record.source:
+            sourced.setdefault(record.sector_name, record)
+
+    heat: dict[str, _Mentions] = {}
+    previous: dict[str, set[str]] = defaultdict(set)
+    current_authors: set[str] = set()
+    previous_authors: set[str] = set()
     market_views: list[MarketView] = []
     seen_views: set[str] = set()
-
-    # 注意：不加 `sectors IS NOT NULL` —— 只写了大盘观点、没标板块的笔记
-    # 仍要进 market_views（其 core_view 是纯大盘判断）；sectors 为空时跳过热度计数即可。
+    note_count = 0
+    incomplete_tags = 0
+    previous_incomplete_tags = 0
     for row in conn.execute(
-        "SELECT date, sectors, core_view FROM teacher_notes "
-        "WHERE date >= ? AND date <= ? "
-        "ORDER BY date DESC",
-        (window_start, window_end),
-    ).fetchall():
-        the_date = row["date"]
-
-        # core_view → market_views（去重，按 date DESC 保留最新一条）
-        view_text = _trim(row["core_view"])
-        if view_text and view_text not in seen_views:
-            seen_views.add(view_text)
-            market_views.append(MarketView(date=the_date, text=view_text))
-
-        # sectors → 热度计数（同 note 内去重）
-        try:
-            sectors_list = json.loads(row["sectors"]) if row["sectors"] else []
-        except (json.JSONDecodeError, TypeError):
+        "SELECT n.id, n.date, t.name AS teacher, n.sectors, n.core_view FROM teacher_notes n "
+        "LEFT JOIN teachers t ON t.id = n.teacher_id WHERE n.date BETWEEN ? AND ? "
+        "ORDER BY n.date DESC, n.id DESC", (previous_start, end.isoformat()),
+    ):
+        day = row["date"]
+        teacher = (row["teacher"] or "").strip() or None
+        names, incomplete = _sector_names(row["sectors"])
+        if day < start_iso:
+            previous_incomplete_tags += incomplete
+            if names and teacher:
+                previous_authors.add(teacher)
+                for name in names:
+                    previous[name].add(teacher)
             continue
-        seen: set[str] = set()
-        for sector in sectors_list:
-            if not sector or not isinstance(sector, str):
-                continue
-            normalized = sector.strip()
-            if not normalized or normalized in seen:
-                continue
-            seen.add(normalized)
-            slot = heat.setdefault(normalized, {"mentions": 0, "latest_date": the_date})
-            slot["mentions"] += 1
-            if the_date > slot["latest_date"]:
-                slot["latest_date"] = the_date
 
-    # ── 二路：industry_info → catalysts（不进热度榜） ──
-    catalysts: list[Catalyst] = []
-    for row in conn.execute(
-        "SELECT date, sector_name, confidence, content FROM industry_info "
-        "WHERE date >= ? AND date <= ? AND sector_name IS NOT NULL "
-        "ORDER BY date DESC",
-        (window_start, window_end),
-    ).fetchall():
-        content = _trim(row["content"])
-        if not content:
-            continue
-        catalysts.append(Catalyst(
-            date=row["date"],
-            sector_name=row["sector_name"],
-            content=content,
-            confidence=row["confidence"],
+        note_count += 1
+        incomplete_tags += incomplete
+        view = (row["core_view"] or "").strip()
+        if view and view not in seen_views:
+            seen_views.add(view)
+            market_views.append(MarketView(row["id"], day, teacher, view))
+        if names and teacher:
+            current_authors.add(teacher)
+        for name in names:
+            if name not in heat:
+                heat[name] = _Mentions(latest_date=day)
+            counts = heat[name]
+            counts.count += 1
+            if teacher:
+                counts.teacher_latest.setdefault(teacher, (day, row["id"]))
+
+    ranked = []
+    # 名字只确定完全同档时的展示顺序；cutoff_ties 保留展示上限处的并列情况。
+    for name, counts in sorted(heat.items()):
+        latest_dates = [day for day, _ in counts.teacher_latest.values()] or [counts.latest_date]
+        age_days = sum((end - date.fromisoformat(day)).days for day in latest_dates)
+        ranked.append(SectorHeat(
+            sector_name=name, mentions=counts.count, teacher_count=len(counts.teacher_latest),
+            previous_teachers=len(previous.get(name, ())), latest_date=counts.latest_date,
+            age_days=age_days, catalyst=sourced.get(name),
+            example_notes=tuple((teacher, note_id) for teacher, (_, note_id)
+                                in list(counts.teacher_latest.items())[:2]),
         ))
-    # confidence 降序 → date 降序（None 信心排最后）
-    catalysts.sort(key=_catalyst_sort_key, reverse=True)
-
-    # ── 热度榜评分：score = mentions × recency_decay ──
-    scores: list[SectorHeat] = []
-    for sector_name, slot in heat.items():
-        mentions = slot["mentions"]
-        latest = slot["latest_date"]
-        # delta 钳为非负，防 latest > today（SQL 上界已挡，再加一层防御）
-        delta_days = max((today - date.fromisoformat(latest)).days, 0)
-        recency = max(math.exp(-delta_days / lookback_days), DECAY_FLOOR)
-        scores.append(SectorHeat(
-            sector_name=sector_name,
-            mentions=mentions,
-            recency_decay=recency,
-            score=mentions * recency,
-            latest_date=latest,
-        ))
-    scores.sort(key=lambda s: s.score, reverse=True)
-
+    ranked.sort(key=lambda sector: sector.priority, reverse=True)
+    shown = ranked[:top_k]
+    cutoff_ties = sum(s.priority == shown[-1].priority for s in ranked[top_k:]) if shown else 0
     return AggregateResult(
-        market_views=market_views,
-        sectors=scores[:top_k],
-        catalysts=catalysts,
-        window_start=window_start,
-        window_end=window_end,
-        lookback_days=lookback_days,
+        market_views=market_views, sectors=shown, catalysts=records, window_start=start_iso,
+        window_end=end.isoformat(), lookback_days=lookback_days, previous_start=previous_start,
+        previous_end=previous_end, note_count=note_count, teacher_count=len(current_authors),
+        previous_teacher_count=len(previous_authors), cutoff_ties=cutoff_ties,
+        incomplete_tags=incomplete_tags, previous_incomplete_tags=previous_incomplete_tags,
     )
-
-
-def _catalyst_sort_key(c: Catalyst) -> tuple[float, str]:
-    """catalysts 排序键：confidence 降序（None 视为 -1.0 排最后）→ date 降序。
-
-    单独成函数（而非 lambda 内联）以避免 _parse_confidence 被调两次。
-    """
-    conf = _parse_confidence(c.confidence)
-    return (conf if conf is not None else -1.0, c.date)
-
-
-def _trim(text: str | None) -> str | None:
-    """裁剪长文本以便钉钉单卡可读。
-
-    SNIPPET_TRUNC 是「内容字数」预算；省略号 "…" 是有意额外附加的 1 字标记
-    （即超长结果为 121 字），不计入内容预算。钉钉单卡容限远大于此，无需精确到 120。
-    """
-    if not text:
-        return None
-    text = text.strip()
-    if not text:
-        return None
-    if len(text) > SNIPPET_TRUNC:
-        return text[:SNIPPET_TRUNC] + "…"
-    return text

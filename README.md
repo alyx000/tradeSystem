@@ -429,12 +429,14 @@ cp templates/trade-log.yaml daily/$(date +%Y-%m-%d)/trades.yaml
 | 时间       | 频率      | 命令                                          | 说明                                                             |
 | -------- | ------- | ------------------------------------------- | -------------------------------------------------------------- |
 | 07:00    | 工作日     | `python3 scripts/main.py pre`               | 盘前简报                                                           |
-| **07:10**| **工作日** | `python3 scripts/main.py recommend daily`   | **行业推荐日报**（聚合最近 3 日 teacher_notes + industry_info，可选 Antigravity 点评，钉钉推送） |
+| **07:10**| **工作日** | `python3 scripts/main.py recommend daily`   | **行业推荐日报**（含当日 3 个自然日，按老师覆盖排序，带前期对照与产业资料） |
 | 20:00    | 工作日     | `bash scripts/sync_data.sh`                 | `git pull` → `main.py post`（含晚间任务）→ 提交并推送 `daily/`、`tracking/` |
-| **20:00**| **周日**  | `python3 scripts/main.py recommend weekly`  | **行业推荐周报**（覆盖近 7 日 Top 8 行业） |
+| **20:00**| **周日**  | `python3 scripts/main.py recommend weekly`  | **行业推荐周报**（含当日 7 个自然日，最多展示 8 个方向） |
 
 
 也可在 `scripts/` 下长期运行 `python3 main.py schedule`，由 APScheduler 执行上述四个时刻（`post` 已内含原 `evening` 流程，无需再配 18:00）。
+
+行业推荐首屏列出每个方向的署名老师人数、样本总人数、笔记篇数，以及前一等长窗口的覆盖。同人数时先看有来源的同名同期产业资料，再比较各老师最近一次提及的平均日期。模型从笔记原句中选取最多两条，正文附日期和编号。
 
 **行业推荐定时推送** 需额外环境变量（不入 git）：
 

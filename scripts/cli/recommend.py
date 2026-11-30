@@ -27,9 +27,9 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     rec_parser = subparsers.add_parser("recommend", help="行业推荐定时推送（日报 / 周报）")
     rec_sub = rec_parser.add_subparsers(dest="recommend_command")
 
-    daily = rec_sub.add_parser("daily", help="生成日报（大盘判断 + 热度榜 + 催化行业三段）")
+    daily = rec_sub.add_parser("daily", help="生成日报（行业关注榜、产业资料、老师观点摘录）")
     daily.add_argument("--lookback-days", type=int, default=DAILY_DEFAULTS["lookback_days"],
-                       help=f"回溯天数（默认 {DAILY_DEFAULTS['lookback_days']}）")
+                       help=f"含报告日在内的自然日数（默认 {DAILY_DEFAULTS['lookback_days']}）")
     daily.add_argument("--top-k", type=int, default=DAILY_DEFAULTS["top_k"],
                        help=f"Top K 截断（默认 {DAILY_DEFAULTS['top_k']}）")
     daily.add_argument("--dry-run", action="store_true",
@@ -37,7 +37,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
 
     weekly = rec_sub.add_parser("weekly", help="生成周报（近 N 日深度版）")
     weekly.add_argument("--lookback-days", type=int, default=WEEKLY_DEFAULTS["lookback_days"],
-                        help=f"回溯天数（默认 {WEEKLY_DEFAULTS['lookback_days']}）")
+                        help=f"含报告日在内的自然日数（默认 {WEEKLY_DEFAULTS['lookback_days']}）")
     weekly.add_argument("--top-k", type=int, default=WEEKLY_DEFAULTS["top_k"],
                         help=f"Top K 截断（默认 {WEEKLY_DEFAULTS['top_k']}）")
     weekly.add_argument("--dry-run", action="store_true",

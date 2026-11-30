@@ -7,7 +7,8 @@ mock comment() 隔离 Antigravity subprocess。
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from unittest.mock import patch
 
 import pytest
@@ -26,12 +27,13 @@ def conn(tmp_path):
 
 
 def _note(conn, the_date, sectors_json, core_view):
-    conn.execute(
+    cur = conn.execute(
         "INSERT INTO teacher_notes (title, date, sectors, core_view, input_by) "
         "VALUES (?, ?, ?, ?, ?)",
         ("观点", the_date, sectors_json, core_view, "tdd-test"),
     )
     conn.commit()
+    return cur.lastrowid
 
 
 def _industry(conn, the_date, sector_name, content):
@@ -47,23 +49,25 @@ def _industry(conn, the_date, sector_name, content):
 # S1: 有 market_views → 调用 comment()，LLM 文本进推送
 # ─────────────────────────────────────────────────────────────
 def test_s1_llm_called_when_market_views_present(conn):
-    today = date.today().isoformat()
-    _note(conn, today, '["半导体"]', "今日大盘观点")
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    note_id = _note(conn, today, '["半导体"]', "今日大盘观点。须看量能。")
 
     from services.recommend import service
 
-    with patch.object(service, "comment", return_value="- 提炼后的大盘要点") as m:
+    with patch.object(service, "comment", return_value=f'["{note_id}.2"]') as m:
         rec = service.run_recommend(conn, lookback_days=3, top_k=5, skip_llm=False)
 
     m.assert_called_once()
-    assert "提炼后的大盘要点" in rec.markdown
+    assert "须看量能。" in rec.markdown and "今日大盘观点。" not in rec.markdown
+    assert "半导体" not in m.call_args.args[0]
+    assert f"笔记 #{note_id}" in rec.markdown
 
 
 # ─────────────────────────────────────────────────────────────
 # S2: 无 market_views（只有 industry_info）→ 不调 comment()，催化段照常
 # ─────────────────────────────────────────────────────────────
 def test_s2_llm_not_called_when_no_market_views(conn):
-    today = date.today().isoformat()
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
     _industry(conn, today, "六氟化钨", "日企停产催化")  # 仅 catalysts，无 market_views/sectors
 
     from services.recommend import service
@@ -79,7 +83,7 @@ def test_s2_llm_not_called_when_no_market_views(conn):
 # S3: skip_llm=True → 永不调 comment()，大盘判断降级展示原文
 # ─────────────────────────────────────────────────────────────
 def test_s3_llm_never_called_when_skip_llm(conn):
-    today = date.today().isoformat()
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
     _note(conn, today, '["半导体"]', "今日大盘观点")
 
     from services.recommend import service
