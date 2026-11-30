@@ -137,8 +137,6 @@ def test_reclaim_is_inclusive_and_does_not_emit_on_initial_match():
 def test_fixed_and_ma_temporary_rules_are_registered():
     assert DEFAULT_RULES == (
         SSE_COMPOSITE_RECLAIM_3955,
-        SHANGHAI_BREADTH_DIVERGENCE,
-        GRINM_MATERIALS_BELOW_MA5,
         LITONG_ELECTRONICS_BELOW_123_92_20260811,
         STAR50_BREAKOUT_1700_20260821_24,
         KAILAIYING_BREAKOUT_172_26_20260821_24,
@@ -196,6 +194,8 @@ def test_fixed_and_ma_temporary_rules_are_registered():
         ANTU_BIO_NEAR_MONTHLY_MA5_20261123_1218,
         AVG_PRICE_BELOW_20_40_20261125_26,
         ICBC_BELOW_8_88_20261125_1201,
+        SHANGHAI_BREADTH_DIVERGENCE,
+        GRINM_MATERIALS_BELOW_MA5,
     )
     assert ROCKCHIP_BELOW_209_47_20261109_13 not in DEFAULT_RULES
     assert all(rule not in DEFAULT_RULES for rule in (

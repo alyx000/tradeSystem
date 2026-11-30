@@ -50,7 +50,8 @@ def test_identity_and_strict_boundary(case, delta):
     assert rule.value_label == "价格" and rule.value_unit == "元"
     assert rule.is_active(round(threshold + delta, 2)) is (delta > 0 if direction == "above" else delta < 0)
     assert rule.valid_from == date(2026, 10, 14) and rule.valid_until == date(2026, 10, 16)
-    assert tuple(r for r in DEFAULT_RULES if r.code == code) == (rule,)
+    assert tuple(r for r in DEFAULT_RULES
+                 if r.code == code and r.is_effective_on(date(2026, 10, 14))) == (rule,)
 
 
 @pytest.mark.parametrize("day", OPEN_DAYS)
