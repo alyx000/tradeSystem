@@ -54,7 +54,8 @@ def test_no_formal_observations_still_send_all_ranks_and_reasons(tmp_path):
     for row in r['pk']['rows']:
         assert f"并列第1名　{row['name']}（{row['code']}）" in body
         assert row['reason'] in body
-    assert '正式观察 0 只' in body and '14:46:36' in body and '观察判断：不纳入' in body
+    assert '环境评估「谨慎」 · 数值候选 2 只 · 正式观察 0 只' in body
+    assert '14:46:36' in body and '观察｜不纳入。缺少前排证据' in body
 
 
 def test_morning_distinguishes_intersection_from_current_verdict():
@@ -64,8 +65,29 @@ def test_morning_distinguishes_intersection_from_current_verdict():
     r['selected_codes'] = [r['candidates'][0]['code']]
     body, = push_report.messages(r)
     assert '09:40 开盘十分钟复核' in body and '09:38:12' in body
-    assert '正式观察 1 只' in body and '观察判断：观察。' in body
+    assert '正式观察 1 只' in body and '观察｜纳入正式观察。' in body
     assert '前一交易日未列入正式观察' in body
+
+
+def test_structured_match_reasons_are_condensed_in_rank_order():
+    r = report(3, 'open-review')
+    a, b, c = [row['code'] for row in r['candidates']]
+    r['evaluation']['response']['candidates'][0]['reason'] = 'handwritten.raw缺少前排依据；分时尚未修复。'
+    r['pk']['evidence']['sector']['by_code'] = {a: dict(industry='渔业')}
+    r['pk']['matches'] = [
+        dict(a=a, b=b, state='valid', winner=a, decision='sector_dominance'),
+        dict(a=a, b=c, state='valid', winner=a, decision='corroborated'),
+        dict(a=b, b=c, state='valid', winner=b, decision='trend_precedence'),
+    ]
+    body, = push_report.messages(r)
+    assert body.index('正式观察 0 只') < body.index('申万二级行业快照 09:38:12') < body.index('第1名')
+    assert '第1名　候选0（600000.SH） · 2 胜 0 负' in body
+    assert 'PK｜胜候选1（渔业中位涨幅与上涨占比均领先）' in body
+    assert 'PK｜胜候选2（承接与走势分歧，按截止走势判胜），负于候选0（渔业中位涨幅与上涨占比均领先）' in body
+    assert 'PK｜负于候选1（承接与走势分歧，按截止走势判胜）' in body
+    assert all(row['reason'] not in body for row in r['pk']['rows'])
+    assert body.count('观察｜不纳入。') == 3
+    assert '手写复盘原文缺少前排依据。分时尚未修复。' in body
 
 
 def test_empty_coverage_sends_one_brief_and_deduplicates(tmp_path):
