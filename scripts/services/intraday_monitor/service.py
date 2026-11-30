@@ -20,7 +20,8 @@ from .guards import (
     shanghai_now,
 )
 from .monthly import monthly_history_dates
-from .rules import DEFAULT_RULES, GRINM_MATERIALS_BELOW_MA5, MonitorRule, should_emit
+from .rules import (BANK_BELOW_DAILY_MA20_20261130_1202, DEFAULT_RULES, GRINM_MATERIALS_BELOW_MA5,
+                    MonitorRule, should_emit)
 from .weekly import weekly_history_dates
 from .state import DEFAULT_STATE_PATH, load_state, locked_state, save_state, state_lock
 from utils.qfq import apply_qfq
@@ -524,12 +525,12 @@ def _run_locked(
             continue
         previous = rule_states.get(rule.rule_id) or {}
         same_trade_date = previous.get("trade_date") == now.date().isoformat()
-        if rule.rule_id == GRINM_MATERIALS_BELOW_MA5.rule_id:
+        if rule.rule_id in (GRINM_MATERIALS_BELOW_MA5.rule_id, BANK_BELOW_DAILY_MA20_20261130_1202.rule_id):
             prior = _parse_iso_datetime(previous.get("last_quote_at")) if same_trade_date else None
             if (quote.get("_ambiguous") or isinstance(quote.get("price"), bool)
                     or (prior and (prior.tzinfo is None or quoted_at < prior or
                                    (quoted_at == prior and price != previous.get("last_price"))))):
-                gap(rule, "MA5行情重复冲突或早于已处理快照")
+                gap(rule, f"{rule.threshold_label}行情重复冲突或早于已处理快照")
                 continue
         try:
             (

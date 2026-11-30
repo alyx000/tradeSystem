@@ -227,6 +227,16 @@ GRINM_MATERIALS_BELOW_MA5 = MonitorRule(
 )
 
 
+BANK_BELOW_DAILY_MA20_20261130_1202 = MonitorRule(
+    rule_id="bank-below-daily-ma20-20261130-1202", instrument_name="银行（通达信研究行业）",
+    code="881385.TDX", threshold=None, direction="below", inclusive=False,
+    emit_on_initial_match=True, provider="tdx", threshold_mode="intraday_ma",
+    threshold_window=20, threshold_period="day", threshold_history_mode="index",
+    threshold_provider="tdx", threshold_label="动态20日均线", value_unit="点",
+    valid_from=date(2026, 11, 30), valid_until=date(2026, 12, 2),
+)
+
+
 LITONG_ELECTRONICS_BELOW_123_92_20260811 = MonitorRule(
     rule_id="litong-electronics-below-123-92-20260811",
     instrument_name="利通电子",
@@ -1444,6 +1454,7 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     ICBC_BELOW_8_88_20261125_1201,
     SHANGHAI_BREADTH_DIVERGENCE,
     GRINM_MATERIALS_BELOW_MA5,
+    BANK_BELOW_DAILY_MA20_20261130_1202,
 )
 
 
