@@ -2,12 +2,20 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from .rules import BANK_BELOW_DAILY_MA20_20261130_1202
 
 
 def _display_digits(event: dict, *, threshold_mode: str | None = None) -> int:
     """百分比严格边界保留计算精度，避免触发值与阈值显示成相等。"""
     if event.get("value_mode") == "daily_pct_change":
         return 8
+    if event.get("rule_id") == BANK_BELOW_DAILY_MA20_20261130_1202.rule_id:
+        # 同一精度显示点位与均线；即使极小的真实穿线也不能显示为相等或反向。
+        price, line = float(event["price"]), float(event["threshold"])
+        for digits in range(5, 10):
+            if price == line or f"{price:.{digits}f}" != f"{line:.{digits}f}":
+                return digits
+        return 10
     if (event.get("threshold_mode") == "fixed" and event.get("code") in
             {"000001.SH", "399001.SZ", "399006.SZ", "000688.SH"}):
         digits = -Decimal(str(event["threshold"])).normalize().as_tuple().exponent
