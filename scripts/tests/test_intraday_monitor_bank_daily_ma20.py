@@ -6,7 +6,19 @@ from providers.base import DataResult
 from providers.tdx_provider import BANK_CODE
 from services.intraday_monitor.rules import BANK_BELOW_DAILY_MA20_20261130_1202 as RULE, DEFAULT_RULES
 from services.intraday_monitor.service import run_check
+from services.intraday_monitor.formatter import render_alert
 from tests.test_intraday_monitor_service import TZ, _Pusher, _calendar
+
+
+@pytest.mark.parametrize(("price","line","left","right"), [
+    (1994.626,1994.6268,"1994.62600","1994.62680"),
+    (1994.626,1994.62600009,"1994.6260000","1994.6260001"),
+])
+def test_close_to_line_message_keeps_strict_direction(price,line,left,right):
+    text = render_alert([dict(rule_id=RULE.rule_id, code=RULE.code, instrument_name=RULE.instrument_name,
+                              price=price, threshold=line, threshold_mode="intraday_ma", action_text="跌破",
+                              value_unit="点", quote_at="10:00", source="tdx")])
+    assert f"**{left}**点" in text and f"**{right}**点" in text and float(left)<float(right)
 
 
 @pytest.mark.parametrize("day", [date(2026,11,30), date(2026,12,1), date(2026,12,2), date(2026,12,3)])
