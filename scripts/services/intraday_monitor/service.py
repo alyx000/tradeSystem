@@ -493,7 +493,8 @@ def _run_locked(
 
     for rule in rules:
         evidence = None
-        observed_at = now
+        strict_session = rule.rule_id == STAR50_BELOW_MA60_20261130.rule_id
+        observed_at = received_at if strict_session else now
         if divergence.applies(rule):
             # 未知时只推进已验证行情的时间水位，不覆盖此前的真假/成功时间。
             record = rule_states.setdefault(rule.rule_id, {})
@@ -515,7 +516,12 @@ def _run_locked(
             continue
         fresh, reason, quoted_at = quote_is_fresh(quote, observed_at)
         if not fresh or quoted_at is None:
-            gap(rule, reason)
+            gap(rule, reason, observed_at=observed_at)
+            continue
+        if strict_session and (quoted_at > observed_at or not is_intraday_session(quoted_at)
+                               or not rule.is_effective_on(observed_at.date())
+                               or not (is_intraday_session(observed_at) or is_close_finalization_window(observed_at))):
+            gap(rule, "未取得不晚于接收时刻的当日交易时段报价", observed_at=observed_at)
             continue
         try:
             price = float(quote.get("price"))

@@ -15,6 +15,7 @@ from services.intraday_monitor import (
 from services.intraday_monitor.guards import previous_open_dates
 from services.intraday_monitor.rules import DEFAULT_RULES, STAR50_BELOW_MA60_20261130 as STAR50_MA60
 from services.intraday_monitor.service import run_check
+from services.intraday_monitor import service
 from tests.test_intraday_monitor_service import _Pusher, _calendar, TZ
 
 
@@ -50,7 +51,7 @@ class Registry:
             return DataResult([{
                 "code": self.rule.code, "price": self.price, "pre_close": 999,
                 "quote_date": ("2026-11-09" if self.bad == "stale" else self.now.date().isoformat()),
-                "quote_time": self.now.time().isoformat(),
+                "quote_time": getattr(self, "quote_time", self.now.time().isoformat()),
             }], "sina")
         assert cap == "get_index_daily_range", "不得请求股票日线或复权因子"
         for rule in self.rules:
@@ -133,6 +134,28 @@ def test_star50_ma5_ma20_ma60_coexist_with_separate_history_and_alerts(tmp_path)
     }
     assert sum(cap == "get_realtime_quotes" for _, cap, _ in r.calls) == 1
     assert len(p.messages) == 1 and all(rule.threshold_label in p.messages[0][1] for rule in r.rules)
+
+
+@pytest.mark.parametrize("quote_time", ["12:59:59", "13:01:00"])
+def test_single_session_ma60_rejects_lunch_and_future_quotes(tmp_path, quote_time):
+    s = setup(tmp_path, STAR50_MA60)
+    r, p, state = s
+    r.now = r.now.replace(hour=13, minute=0, second=2)
+    r.quote_time = quote_time
+    out = run(s)
+    assert out["status"] == "source_failed" and not out["events"] and not p.messages
+    assert STAR50_MA60.rule_id not in json.loads(state.read_text())["rules"]
+
+
+def test_single_session_ma60_checks_receipt_clock_and_near_line_precision(tmp_path, monkeypatch):
+    s = setup(tmp_path, STAR50_MA60)
+    r, p, state = s
+    r.now = r.now.replace(hour=13, second=2)
+    r.price, r.quote_time = 99.9999, "13:00:03"
+    monkeypatch.setattr(service,"shanghai_now",lambda n=None: n or (r.now+timedelta(seconds=2) if r.calls else r.now))
+    out = run_check(r, rules=r.rules, db_path=r.db, state_path=state, pusher_factory=lambda:p)
+    assert out["status"] == "complete" and out["pushed"]
+    assert "**99.99990**点" in p.messages[0][1] and "**100.00000**点" in p.messages[0][1]
 
 
 def test_equality_dedup_reentry_cache_and_next_day_refresh(tmp_path, rule):
