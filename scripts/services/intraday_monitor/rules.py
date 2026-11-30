@@ -237,6 +237,15 @@ BANK_BELOW_DAILY_MA20_20261130_1202 = MonitorRule(
 )
 
 
+NANJIGUANG_BELOW_MA5_20261130_1204 = MonitorRule(
+    rule_id="nanjiguang-below-ma5-20261130-1204", instrument_name="南极光",
+    code="300940.SZ", threshold=None, direction="below", inclusive=False,
+    emit_on_initial_match=True, valid_from=date(2026, 11, 30), valid_until=date(2026, 12, 4),
+    value_label="价格", value_unit="元", threshold_mode="intraday_ma",
+    threshold_window=5, threshold_provider="tushare", threshold_label="动态前复权MA5",
+)
+
+
 LITONG_ELECTRONICS_BELOW_123_92_20260811 = MonitorRule(
     rule_id="litong-electronics-below-123-92-20260811",
     instrument_name="利通电子",
@@ -1455,6 +1464,7 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     SHANGHAI_BREADTH_DIVERGENCE,
     GRINM_MATERIALS_BELOW_MA5,
     BANK_BELOW_DAILY_MA20_20261130_1202,
+    NANJIGUANG_BELOW_MA5_20261130_1204,
 )
 
 
