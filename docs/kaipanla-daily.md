@@ -54,7 +54,7 @@ python3 scripts/automations/kaipanla_checkpoint.py materialize --date "$date_to_
   --input-by codex_automation
 ```
 
-可启动 `kaipanla_capture_bridge.py --date "$date_to_check" --day-dir "$stage" --input-by codex_automation`。Computer Use 在本机临时表单提交管道分隔文本，每行首列为证据类型，后续列按 `kaipanla_checkpoint.py` 的 `FIELDS` 顺序，事实日由批次写入。JSON 模式接受文件基本名到原始行数组的映射。单批重试用原编号和原证据，后续复核用新编号。明确更正时通过 `record --supersedes OLD_ID --reason "同日原页复核依据"` 追加完整替代批次，保留旧批次证据和哈希。采完关闭表单与进程。
+可启动 `kaipanla_capture_bridge.py --date "$date_to_check" --day-dir "$stage" --input-by codex_automation`。Computer Use 在本机临时表单提交管道分隔文本。表单保留同源提交所需的来源标头，批次由本机地址和令牌校验保护。每行首列为证据类型，后续列按 `kaipanla_checkpoint.py` 的 `FIELDS` 顺序，事实日由批次写入。JSON 模式接受文件基本名到原始行数组的映射。单批重试用原编号和原证据，后续复核用新编号。明确更正时通过 `record --supersedes OLD_ID --reason "同日原页复核依据"` 追加完整替代批次，保留旧批次证据和哈希。采完关闭表单与进程。
 
 ETF 涨幅榜及当天申赎列的验收凭证保存实际范围和表头日期。短榜在元数据边界写 `分页条数:高/低` 或 `分页条数:方向净申购/方向净赎回/个基净申购/个基净赎回` 的数字实值，说明核对到尾页、空榜或来源未披露的依据。同日已核实未显示的单个字段在相应边界备注 `源缺字段 证券代码或方向名称/字段名` 及证据。动向保存更新时间、两个榜单的源公布条数及页尾证据。商品分类及精选也保留各自尾页和独立计数。
 
