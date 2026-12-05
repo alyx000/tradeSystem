@@ -277,7 +277,7 @@ def test_full_industry_map_ignores_audited_non_stock_rows(context_env):
     assert not result['gaps']
 
 
-def test_industry_95_percent_is_disclosed_and_blocks_candidates(context_env):
+def test_incomplete_industry_keeps_verified_members_separate_from_full_map(context_env):
     conn,reg,cal=context_env
     codes=[f'6000{i:02d}.SH' for i in range(20)]
     reg.payloads['get_stock_basic_list']=[dict(ts_code=c,name='样本') for c in codes]
@@ -286,6 +286,7 @@ def test_industry_95_percent_is_disclosed_and_blocks_candidates(context_env):
     assert result['industry_coverage_pct']==95
     assert result['unmapped_codes']==codes[19:]
     assert result['industry_map']=={}
+    assert set(result['known_industry_map']) == set(codes[:19])
 
 
 @pytest.fixture

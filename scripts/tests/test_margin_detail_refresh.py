@@ -132,7 +132,23 @@ def test_prepare_keeps_verified_partial_if_storage_does_not_admit_new_response(s
     assert service.registry.calls == [FRIDAY]
 
 
-def test_prepare_reads_again_after_request_commit(service, monkeypatch):
+@pytest.fixture
+def commit_recheck_at_fixture_time(monkeypatch):
+    # 来源于模拟的 09:01 披露，SQLite 入库时间按 UTC 记录在同一观察日。
+    execute = IngestService.execute_interface
+
+    def commit(self, name, day, *args, **kwargs):
+        result = execute(self, name, day, *args, **kwargs)
+        if name == "margin_detail" and kwargs.get("input_by") == "cmd_post":
+            with get_db(self.db_path) as conn:
+                conn.execute("UPDATE raw_interface_payloads SET inserted_at='2026-11-30 01:02:00' "
+                             "WHERE interface_name=? AND biz_date=?", (name, day))
+        return result
+
+    monkeypatch.setattr(IngestService, "execute_interface", commit)
+
+
+def test_prepare_reads_again_after_request_commit(service, monkeypatch, commit_recheck_at_fixture_time):
     original(service)
     service.registry.rows = three_exchanges()
     # 模拟读取/发请求期间跨过一秒。数据库以秒存UTC，只有第二个时刻可见新记录。
@@ -143,16 +159,7 @@ def test_prepare_reads_again_after_request_commit(service, monkeypatch):
         def now(cls, tz):
             return next(clocks).astimezone(tz)
 
-    observed = IngestService.execute_interface
-
-    def commit_at_noon(self, *args, **kwargs):
-        result = observed(self, *args, **kwargs)
-        with get_db(self.db_path) as conn:
-            conn.execute("UPDATE raw_interface_payloads SET inserted_at='2026-11-30 01:02:00'")
-        return result
-
     monkeypatch.setattr("services.margin_detail_refresh.datetime", Clock)
-    monkeypatch.setattr(IngestService, "execute_interface", commit_at_noon)
     report = prepare_margin_detail_for_post(service.registry, MONDAY, db_path=service.db_path)
     assert report["trade_date"] == FRIDAY and report["status"] == "published"
 
@@ -198,7 +205,7 @@ def failed_original(service):
         conn.execute("UPDATE ingest_errors SET created_at='2026-11-27 18:46:06'")
 
 
-def test_verified_failed_attempt_even_without_raw_is_retried_for_its_fact_day(service):
+def test_verified_failed_attempt_even_without_raw_is_retried_for_its_fact_day(service, commit_recheck_at_fixture_time):
     failed_original(service)
     service.registry.rows = three_exchanges()[:1]
     result = prepare_margin_detail_for_post(service.registry, MONDAY, db_path=service.db_path, now=EVENING)

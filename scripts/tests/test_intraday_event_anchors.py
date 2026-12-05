@@ -146,11 +146,11 @@ def test_new_object_tables_check_code_and_ignore_adjacent_sector_table(archive):
     assert [(row['original_name'], row['reason']) for row in result['unresolved']] == [('样本丙股', '名称代码不一致')]
 
 
-@pytest.mark.parametrize('quote', ['', '`'])
-def test_same_review_confirmed_target_is_traceable_without_original_mention(archive, quote):
+@pytest.mark.parametrize('quote,line_id', [('', 'F0815-01'), ('`', '01')])
+def test_same_review_confirmed_target_is_traceable_without_original_mention(archive, quote, line_id):
     root, add = archive
     add('2025-08-15', '根据配图生成复盘', f'| 核心 | 样本甲股{quote}009971.SZ{quote}、样本乙股309971.SZ | 跟踪 |',
-        conditions=f'| ID／对象 | 盘中 |\n| --- | --- |\n| F0815-01 样本甲股 {quote}009971.SZ{quote} | 同看样本乙股309971.SZ |')
+        conditions=f'| ID／对象 | 盘中 |\n| --- | --- |\n| {line_id} 样本甲股 {quote}009971.SZ{quote} | 同看样本乙股309971.SZ |')
     result = load_anchors(basic(), '2025-08-18', '2025-08-15', root=root)
     assert [s['name'] for s in result['stocks']] == ['样本甲股']
     stock = result['stocks'][0]
@@ -190,3 +190,43 @@ def test_only_explicit_next_session_levels_bind_to_their_object(archive):
         ('000852.SH', 5190), ('399006.SZ', 2130)}
     assert all(r['source_date']=='2025-08-15' and r['supplement_sha256']==result['sources'][0]['supplement_sha256']
                and r['quotes'] for r in levels)
+
+
+@pytest.mark.parametrize('observed,expected', [('：**2025-08-18**', ['样本甲股']), ('为2025/08/19', []),
+                                              ('：2025年8月19日', []), ('为2025-08-19', [])])
+def test_focus_table_confirms_primary_objects_and_local_index_levels(archive, observed, expected):
+    root, add = archive
+    rows = """
+| 序号 | 股票 | 角色 | 今日事实 | 明日核心观察点 |
+| --- | --- | --- | --- | --- |
+| 01 | **样本甲股** `009971.SZ` | 核心 | 事实 | 承接 |
+| 02 | **样本乙股** `309971.SZ` | 对照 | 事实 | 承接 |
+| 03 | **样本丙股** `309972.SZ` | 观察 | 事实 | 承接 |
+"""
+    conditions = f"""> 观察日期{observed}
+#### 明日四大观察锚
+上证 3640／MA5(3616)、科创50 1353–1411 箱体，创业板 2400（条件）。
+上证 3,640 点，科创50 1,353。中证500 5,12 点。
+上证 900 亿元、中证500 2.5%、海外的平均股价 18（历史）和创业板 12/04 均非点位。
+#### 重点 3 股分时／收盘条件
+| ID / 标的 | 09:25 竞价锚 | 盘中核心观察 |
+| --- | --- | --- |
+| H0815-01 **样本甲股** | 锚 **12.60**；同看样本乙股(85) | 盘中承接 |
+| H0815-02 **样本丙股** 009971.SZ | 锚 100 | 代码冲突 |
+#### 未来一周
+创业板站稳 2800 点。
+##### 重点个股
+| ID / 标的 | 09:25 竞价锚 | 盘中核心观察 |
+| --- | --- | --- |
+| H0815-03 **样本乙股** | 锚 85 | 未来观察 |
+"""
+    add('2025-08-15', '样本甲股、样本乙股、样本丙股', rows, conditions=conditions)
+    result = load_anchors(basic(), '2025-08-18', '2025-08-15', root=root)
+    assert [row['name'] for row in result['stocks']] == expected
+    levels = {(row['code'], row['level']) for row in result['key_levels']}
+    if expected:
+        assert levels == {('000001.SH', 3640), ('000001.SH', 3616), ('000688.SH', 1353),
+                          ('000688.SH', 1411), ('399006.SZ', 2400), ('009971.SZ', 12.6)}
+        assert {row['original_name'] for row in result['unresolved']} == {'样本乙股', '样本丙股'}
+    else:
+        assert not levels and result['errors']

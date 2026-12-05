@@ -3,6 +3,7 @@ from datetime import datetime
 from statistics import median
 
 from .alerts import select_alerts
+from .sector_coverage import membership_cases
 
 RULE_VERSION = 'intraday-events-shadow-v1'
 # 工程起点，尚未校准；只记录候选，不用于推送或交易。
@@ -44,30 +45,40 @@ def analyze(previous, current, context, pending=None, active=None, sector_state=
     events, sectors, feedback, following, next_pending, anchor_watch = [], [], [], [], [], []
     current_active = []
     mapping = context.get('industry_map', {})
+    sector_map = mapping or context.get('known_industry_map', {})
+    unclassified = context.get('unmapped_codes', []) if not mapping else []
+    optional = [intervals.get(code) for code in unclassified]
     groups = {}
     for code in context['universe']:
-        if mapping.get(code):
-            groups.setdefault(mapping[code], []).append(code)
+        if sector_map.get(code):
+            groups.setdefault(sector_map[code], []).append(code)
     for sector, members in sorted(groups.items()):
         valid = [c for c in members if c in intervals]
         values = [intervals[c] for c in valid]
         stat = metrics(values)
-        complete = linked and len(valid) == len(members)
+        quoted = linked and len(valid) == len(members)
+        complete = quoted and not unclassified
         row = dict(sector=sector, expected=len(members), valid=len(valid),
                    status='complete' if complete else 'partial', metrics=stat,
                    members=members, amount_delta_yuan=None)
         if complete and all(quotes[c]['amount'] >= old[c]['amount'] for c in members):
             row['amount_delta_yuan'] = sum(quotes[c]['amount']-old[c]['amount'] for c in members)
-        if complete and len(valid) >= RULES['sector_min_members']:
-            direction = ('up' if stat['median_pct'] >= .6 and stat['up_ratio_pct'] >= 70
-                         else 'down' if stat['median_pct'] <= -.6 and
-                         100*sum(v < 0 for v in values)/len(values) >= 70 else None)
-            if direction:
+        if unclassified:
+            row.update(unmapped_count=len(unclassified), membership_cases={})
+        if quoted:
+            cases = membership_cases(values, optional, RULES)
+            if unclassified:
+                row['membership_cases'] = cases
+            for direction in ('up', 'down'):
+                if not all(case.get(direction, {}).get('certain') for case in cases.values()):
+                    continue
                 key = f'sector:{sector}:{direction}'
                 current_active.append(key)
                 if key not in active:
                     events.append(dict(kind='sector_cluster', key=key, direction=direction,
                                        sector=sector, metrics=stat, members=valid))
+                    if unclassified:
+                        events[-1]['unmapped_count'] = len(unclassified)
         sectors.append(row)
 
     for label, cohort in context.get('cohorts', {}).items():

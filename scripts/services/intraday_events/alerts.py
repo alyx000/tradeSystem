@@ -4,6 +4,7 @@ from math import isclose, isfinite
 from statistics import median
 
 from services.intraday_monitor.guards import shanghai_now
+from .sector_coverage import select_sectors
 
 ANCHOR_ALERT_PCT = 2.0
 ANCHOR_COOLDOWN_SECONDS = 30 * 60
@@ -64,9 +65,7 @@ def _repeat_reason(key, row, last_pct, ranges):
 
 def select_alerts(analysis, intervals, context, previous_state, *,
                   previous_anchor_watch=(), anchor_history=None):
-    sectors = []
-    state = {}
-    result = dict(anchors=[], sectors=sectors, sector_state=state,
+    result = dict(anchors=[], sectors=[], sector_state={},
                   anchor_rules=dict(min_move_pct=ANCHOR_ALERT_PCT,
                                     cooldown_seconds=ANCHOR_COOLDOWN_SECONDS,
                                     cooldown_override_pct=ANCHOR_COOLDOWN_OVERRIDE_PCT,
@@ -95,29 +94,11 @@ def select_alerts(analysis, intervals, context, previous_state, *,
             if previous_accepted:
                 row['previous_accepted'] = previous_accepted
             result['anchors'].append(row)
-    focused = {context['industry_map'].get(code) for code in anchored}
+    mapping = context['industry_map'] or context.get('known_industry_map', {})
+    focused = {mapping.get(code) for code in anchored}
     market = median(intervals.values())
     result['market_median_pct'] = market
-    by_name = {r['sector']: r['metrics'] for r in analysis['sectors']}
-    for key in analysis['active']:
-        if not key.startswith('sector:'):
-            continue
-        _, name, direction = key.split(':')
-        sign = 1 if direction == 'up' else -1
-        metrics = by_name[name]
-        change = metrics['median_pct']
-        gap = sign * (change - market)
-        last = previous_state.get(key, {})
-        streak = last.get('streak', 0) + 1
-        opposite = sign * market < 0 and gap >= 1.0
-        widened = (name in focused and streak == 2 and gap >= .6
-                   and gap - last['gap'] >= .3)
-        state[key] = dict(streak=streak, gap=gap, opposite=opposite)
-        if (opposite and not last.get('opposite')) or widened:
-            sectors.append(dict(name=name, median_pct=change, gap=gap, count=metrics['count'],
-                                up_ratio_pct=metrics['up_ratio_pct'], streak=streak,
-                                reason='逆市' if opposite else '连续两窗分化扩大'))
-    sectors.sort(key=lambda item: (-item['gap'], item['name']))
+    result['sectors'], result['sector_state'] = select_sectors(analysis, market, focused, previous_state)
     return result
 
 
@@ -178,8 +159,8 @@ def format_alert(captured_at, alert):
     if len(sectors) == 1:
         sector = sectors[0]
         change = '走强' if sector['median_pct'] > 0 else '走弱'
-        headlines.append(f"{sector['name']}逆市{change}" if sector['reason'] == '逆市'
-                         else f"{sector['name']}分化扩大")
+        description = {'逆市': '逆市' + change, '连续两窗分化扩大': '分化扩大'}.get(sector['reason'], change)
+        headlines.append(sector['name'] + description)
     elif sectors:
         headlines.append(f'{len(sectors)} 个行业异动')
     separator = '｜' if len(anchors) > 1 else '，'
@@ -203,8 +184,13 @@ def format_alert(captured_at, alert):
             text = f'{detail}{interval}，{position}'
         lines.append(f"**{row['name']}（{row['code']}）**　{text}" + _previous_price_text(row, local))
     for row in sectors[:3]:
-        lines.append(f"**{row['name']}**　{row['reason']}，区间涨跌幅中位数 {row['median_pct']:+.2f}%，"
-                     f"同期市场 {alert['market_median_pct']:+.2f}%（{row['count']} 只，"
+        sample = '已归类样本' if row.get('unmapped_count') else ''
+        reason = row['reason']
+        if reason == '两种归属均达标':
+            reasons = row['membership_reasons']
+            reason = f"排除待核股时{reasons['excluded']}，计入时{reasons['included']}"
+        lines.append(f"**{row['name']}**　{reason}，区间涨跌幅中位数 {row['median_pct']:+.2f}%，"
+                     f"同期市场 {alert['market_median_pct']:+.2f}%（{sample}{row['count']} 只，"
                      f"上涨占比 {row['up_ratio_pct']:.0f}%）")
     if len(sectors) > 3:
         lines.append(f"另有 {len(sectors)-3} 个行业达标，详见本地报告。")

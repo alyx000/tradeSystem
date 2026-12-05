@@ -22,8 +22,9 @@ LIVE_INDEX_CODES = frozenset(code for code in INDEX_ALIASES.values() if not code
 PRICE = r'[1-9]\d{0,5}(?:\.\d{1,4})?|0\.\d{1,4}'
 LEVEL_KIND = r'缺口|颈线|前低|前高|关口|风险区'
 DATE_PATTERN = re.compile(r'(?<![\d.:])(?:(\d{4})[-/年])?(\d{1,2})(?:月|[-/])(\d{1,2})(?:日)?(?![\d.:])')
-INDEX_SECTIONS = ('明日锚点', '次日锚点', '次日宽基关键位', '宽基指数关键位', '市场与延续条件')
-LEVEL_PARSER_VERSION = 3
+INDEX_SECTIONS = ('明日锚点', '次日锚点', '次日宽基关键位', '宽基指数关键位', '市场与延续条件',
+                  '明日四大观察锚', '市场级条件')
+LEVEL_PARSER_VERSION = 4
 REFERENCE_DATE = re.compile(DATE_PATTERN.pattern + r'(?=\s*前[低高])')
 CONFIRMATION_DISTANCE_PCT = Decimal('0.2')
 
@@ -32,7 +33,47 @@ def _plain(text):
     return unicodedata.normalize('NFKC', text).replace('**', '').replace('`', '')
 
 
+def session_conditions(section, day):
+    """保留本次观察日的正文。未来日期小节的子表也不参与当日身份或点位核验。"""
+    lines, blocked_depth = [], None
+    for line in section.splitlines():
+        plain = _plain(line)
+        heading = re.match(r'^\s*(#{1,6})\s+(.+)', plain)
+        if heading:
+            depth, title = len(heading[1]), heading[2]
+            if blocked_depth is not None and depth <= blocked_depth:
+                blocked_depth = None
+            if blocked_depth is None and (re.match(r'未来|下周|下星期|历史回看', title)
+                                          or not _target_date(title, day)):
+                blocked_depth = depth
+                lines.append('')
+        if blocked_depth is not None:
+            continue
+        declaration = re.match(r'^\s*>?\s*(?:[-*]\s+)?观察日期\s*(?:为|是|:)\s*:?\s*(.*)', plain)
+        if declaration:
+            stamp = DATE_PATTERN.match(declaration[1])
+            if not stamp or not _target_date(stamp[0], day):
+                return None
+        lines.append(line)
+    return '\n'.join(lines)
+
+
 def _index_values(tail):
+    # 只折叠合法千位分组。剩下的“逗号+数字”不能作为前一个点位的结束符。
+    tail = re.sub(r'(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d|,\s*\d)',
+                  lambda token: token[0].replace(',', ''), tail)
+    # 数字紧随指数名的简写限于明示点位、箱体和具名均线。金额、百分数和日期不能充当点位。
+    box = re.match(rf'\s*({PRICE})\s*[-–—~至]\s*({PRICE})\s*箱体', tail)
+    if box and float(box[1]) < float(box[2]):
+        yield '箱体下沿', float(box[1])
+        yield '箱体上沿', float(box[2])
+        return
+    spot = re.match(rf'\s+({PRICE})(?=\s*(?:点(?:位)?(?:[、,。;()|]|$)|[、。;()|]|,(?!\s*\d)|/MA\d|$))', tail)
+    if spot:
+        yield '明示观察位', float(spot[1])
+        ma = re.match(rf'\s*/\s*(MA\d{{1,2}})\s*\(\s*({PRICE})\s*\)', tail[spot.end():])
+        if ma:
+            yield ma[1], float(ma[2])
     group = re.match(r'\s*\(([^()]+)\)', tail)
     if group:
         for token in re.split(r'[/、,]', group[1]):
@@ -47,14 +88,14 @@ def _index_values(tail):
         rf'(?:守住?|站稳|站上|跌破|收复|突破|失守|重返)\s*'
         rf'(?:(?P<ma>MA\d{{1,2}})\s*\(\s*(?P<ma_price>{PRICE})\s*\)|'
         rf'(?:(?P<kind>前低|前高)\s*)?(?P<price>{PRICE})'
-        rf'(?=\s*(?:点|{LEVEL_KIND}|之上|之下|后|[、,;。()|]|$)))', tail)
+        rf'(?=\s*(?:点|{LEVEL_KIND}|之上|之下|后|[、;。()|]|,(?!\s*\d)|$)))', tail)
     if line:
         if line['ma']:
             yield line['ma'], float(line['ma_price'])
         else:
             yield line['kind'] or '明示观察位', float(line['price'])
         follow = re.match(rf'\s*(?:并|再)(?:试探|挑战)\s*({PRICE})'
-                          rf'(?=\s*(?:点|{LEVEL_KIND}|[、,;。)|]|$))', tail[line.end():])
+                          rf'(?=\s*(?:点|{LEVEL_KIND}|[、;。)|]|,(?!\s*\d)|$))', tail[line.end():])
         if follow:
             yield '明示观察位', float(follow[1])
 
@@ -122,6 +163,9 @@ def extract_levels(section, stocks, targets, metadata, day):
         reference_price = re.match(rf'\s*对比\s*({PRICE})\s*元', comparison)
         if reference_price and _target_date(comparison, day):
             add('stock', stock['name'], stock['code'], '复盘对比价', float(reference_price[1]), line)
+        auction = re.fullmatch(rf'\s*锚\s*({PRICE})\s*(?:元)?\s*', comparison)
+        if auction and _target_date(comparison, day):
+            add('stock', stock['name'], stock['code'], '复盘竞价锚', float(auction[1]), line)
         name = re.escape(stock['name'])
         level = re.match(
             rf'\s*(?:(?:\d{{1,2}}:\d{{2}}(?:/\d{{1,2}}:\d{{2}})?)\s*)?'

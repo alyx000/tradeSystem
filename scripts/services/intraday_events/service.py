@@ -47,8 +47,9 @@ def render(payload, *, level_link=True):
         for event in analysis['events']:
             if event['kind'] == 'sector_cluster':
                 m = event['metrics']
+                sample = '已归类样本' if event.get('unmapped_count') else ''
                 lines.append(f"- {event['sector']}集体{'走强' if event['direction']=='up' else '走弱'}："
-                             f"{m['count']}只，区间中位数{m['median_pct']:.2f}%，上涨占比{m['up_ratio_pct']:.1f}%。")
+                             f"{sample}{m['count']}只，区间中位数{m['median_pct']:.2f}%，上涨占比{m['up_ratio_pct']:.1f}%。")
             elif event['kind'] == 'strong_feedback_change':
                 lines.append(f"- {event['group']}反馈变化：涨幅中位数变化{event['median_change_pp']:+.2f}个百分点，"
                              f"上涨率变化{event['up_ratio_change_pp']:+.1f}个百分点。")
@@ -68,6 +69,8 @@ def render(payload, *, level_link=True):
             lines.append(f"- {row['code']}：{row['conclusion']}（{row['status']}）")
         anchors = (payload.get('context') or {}).get('anchors') or {}
         lines.extend(['', '## 手写固定锚点', anchors.get('scope', '手写锚点来源未提供'),
+                      f"识别个股 {len(anchors.get('stocks', []))} 只，"
+                      f"待核 {len(anchors.get('unresolved', []))} 只。来源状态 {anchors.get('status', '未核验')}。",
                       '|对象|复盘来源日|当日涨跌|区间涨跌|状态|', '|---|---|---|---|---|'])
         fmt = lambda x: '未计算' if x is None else f'{x:+.2f}%'
         for row in analysis.get('anchor_watch', []):
@@ -124,6 +127,14 @@ def persist(root, payload):
     atomic_write_text(folder/'report.json', content)
     receipt = dict(batch=batch, sha256=hashlib.sha256(content.encode()).hexdigest(),
                    input_by=payload['input_by'], trade_date=payload['trade_date'])
+    anchors = (payload.get('context') or {}).get('anchors')
+    if anchors:
+        receipt['anchor_coverage'] = dict(
+            expected_source_date=anchors.get('expected_source_date'), source_date=anchors.get('latest_source_date'),
+            status=anchors.get('status'), stocks=[row['code'] for row in anchors.get('stocks', [])],
+            unresolved=[row['original_name'] for row in anchors.get('unresolved', [])],
+            index_levels=[{'code': row['code'], 'level': row['level']} for row in anchors.get('key_levels', [])
+                          if row['kind'] == 'index'])
     if 'scheduled_at' in payload:
         receipt.update(scheduled_at=payload['scheduled_at'], started_at=payload['started_at'],
                        captured_at=(payload.get('snapshot') or {}).get('captured_at'))

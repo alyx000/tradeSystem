@@ -99,7 +99,7 @@ def load_context(registry, conn, day, cal, now):
                 canonical = _code(code)
             except ValueError:
                 # 成分全集可能含T00018.SH等非普通股票记录。只服务已校验证券宇宙，
-                # 原值仍留在来源，未知身份不转成某个现有成员；缺成员仍由100%门拦截。
+                # 原值仍留在来源，未知身份不转成某个现有成员。
                 outside_universe.append(str(code))
                 continue
             if canonical not in universe:
@@ -116,9 +116,12 @@ def load_context(registry, conn, day, cal, now):
         context['industry_coverage_pct'] = 100*len(covered)/len(context['universe'])
         context['unmapped_codes'] = sorted(set(context['universe'])-covered)
         if context['unmapped_codes']:
-            # 不知道缺失证券属于哪个组，不能证明任一组的全量分母。
-            raise ValueError(f"申万二级映射不完整（{len(covered)}/{len(context['universe'])}），暂停板块及跟随候选")
-        context['industry_map'] = normalized
+            # 同业跟随仍使用完整分母。板块异动独立核验未归类成员对结论的影响。
+            context['known_industry_map'] = normalized
+            context['gaps'].append(f"申万二级已归类 {len(covered)}/{len(universe)} 只，"
+                                   "板块按归属不确定性核验，同业跟随未计算")
+        else:
+            context['industry_map'] = normalized
     except Exception as exc:
         context['industry_map'] = {}
         context['gaps'].append(f'行业: {type(exc).__name__}: {exc}')

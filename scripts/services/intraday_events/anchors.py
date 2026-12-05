@@ -5,14 +5,20 @@ import re
 
 from analyzers.strong_stock_feedback import _code
 from services.handwritten_review import DEFAULT_ARCHIVE, load_entry_before
-from .levels import LEVEL_PARSER_VERSION, extract_levels
+from .levels import LEVEL_PARSER_VERSION, extract_levels, session_conditions
 
 
-def _plain_code(cell):
-    return re.sub(r'`(\d{6}\.(?:SH|SZ|BJ))`$', r'\1', cell)
+def _focus_table(header):
+    return all(header.count(column) == 1 for column in ('股票', '角色', '明日核心观察点'))
+
+
+def _plain_cell(cell):
+    return cell.replace('**', '').replace('`', '').strip()
 
 
 def _fixed_columns(header):
+    if _focus_table(header):
+        return header.index('股票'), header.index('角色')
     if len(header) >= 2 and header[1] in ('固定对象', '固定对象／原称'):
         return 1, 0
     if len(header) >= 2 and header[0] in ('对象（名称＋已核验代码）', '对象（名称及已核验代码）'):
@@ -25,17 +31,24 @@ def _fixed_columns(header):
 def _next_session_targets(section):
     targets = {}
     in_table = False
-    for line in section.splitlines():
+    lines = section.splitlines()
+    for i, line in enumerate(lines):
         if not line.lstrip().startswith('|'):
             in_table = False
             continue
-        first = line.strip().strip('|').split('|', 1)[0].strip()
-        if first == 'ID／对象':
-            in_table = True
+        first = _plain_cell(line.strip().strip('|').split('|', 1)[0])
+        if i + 1 < len(lines) and re.fullmatch(r'\s*\|[-: |]+\|\s*', lines[i + 1]):
+            header = re.sub(r'\s+', '', first.replace('／', '/'))
+            in_table = header if header in ('ID/对象', 'ID/标的') else None
         elif in_table:
-            match = re.fullmatch(r'(?:\S+\s+)?([^\s|]+)\s+(\d{6}\.(?:SH|SZ|BJ))', _plain_code(first))
-            if match:
-                targets[match.groups()] = line
+            explicit = re.fullmatch(r'(?:\S+\s+)?([^\s|]+)\s+(\d{6}\.(?:SH|SZ|BJ))', first)
+            if explicit:
+                name, code = explicit.groups()
+                targets.setdefault(name, []).append((code, line))
+            elif in_table == 'ID/标的':
+                named = re.fullmatch(r'(?:[\w-]+\s+)?([^\s|]+)', first)
+                if named and not re.fullmatch(r'[-: ]+', named[1]):
+                    targets.setdefault(named[1], []).append((None, line))
     return targets
 
 
@@ -72,22 +85,29 @@ def load_anchors(basic_rows, day, previous_date, *, root=DEFAULT_ARCHIVE):
     by_code, unresolved = {}, {}
     table_seen = False
     lines = entry['sections']['固定对象跨日反馈'].splitlines()
-    targets = _next_session_targets(entry['sections']['次日具体条件'])
+    conditions = session_conditions(entry['sections']['次日具体条件'], day)
+    if conditions is None:
+        result['errors'].append('次日条件的观察日期与本次交易日不符')
+        conditions = ''
+    primary_targets = _next_session_targets(conditions)
+    targets = {}
     columns = None
+    focus_table = False
     for i, line in enumerate(lines):
         if not line.strip().startswith('|'):
             columns = None
             continue
-        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        cells = [_plain_cell(c) for c in line.strip().strip('|').split('|')]
         if i+1 < len(lines) and re.fullmatch(r'\s*\|[-: |]+\|\s*', lines[i+1]):
             columns = _fixed_columns(cells)
+            focus_table = _focus_table(cells)
             table_seen = table_seen or columns is not None
             continue
         if not columns or len(cells) <= max(columns) or re.fullmatch(r'[-: ]+', cells[0]):
             continue
         role = cells[columns[1]]
         for original_name in re.split(r'[、／/；;]', cells[columns[0]]):
-            token = _plain_code(original_name.strip())
+            token = original_name.strip()
             token = re.sub(r'（代码均?待核）$', '', token).strip()
             code_match = re.search(r'(\d{6}\.(?:SH|SZ|BJ))$', token)
             name = token[:code_match.start()].strip() if code_match else token
@@ -103,15 +123,24 @@ def load_anchors(basic_rows, day, previous_date, *, root=DEFAULT_ARCHIVE):
                 if names.get(name[:-2]) == {code_match.group(1)}:
                     matching = {code_match.group(1)}
             conflict = code_match and matching != {code_match.group(1)}
-            target_row = targets.get((name, code_match.group(1))) if code_match else None
-            if len(matching) != 1 or not (evidence or target_row) or conflict:
+            primary = primary_targets.get(name, [])
+            target_row = None
+            if len(primary) == 1 and len(matching) == 1:
+                target_code, line_ref = primary[0]
+                if target_code == next(iter(matching)) or (target_code is None and evidence and code_match):
+                    target_row = line_ref
+            if (len(matching) != 1 or conflict or not (evidence or (target_row and code_match))
+                    or (focus_table and not (code_match and target_row))):
                 key = (name, previous_date)
                 unresolved[key] = dict(original_name=name, source_date=previous_date,
                     role=role, status='identity_unverified',
-                    reason='名称代码不一致' if conflict else '名称未精确唯一匹配证券宇宙' if len(matching)!=1 else '上一交易日手写原文未点名',
+                    reason='名称代码不一致' if conflict else '名称未精确唯一匹配证券宇宙' if len(matching)!=1
+                    else '次日重点股主对象未能交叉核验' if focus_table else '上一交易日手写原文未点名',
                     table_row=line, evidence=evidence)
                 continue
             code = next(iter(matching))
+            if target_row:
+                targets[name, code] = target_row
             item = by_code.setdefault(code, dict(code=code, name=name,
                 source='user_handwritten' if evidence else 'handwritten_review_supplement',
                 source_date=previous_date, roles=[], references=[]))
@@ -123,7 +152,7 @@ def load_anchors(basic_rows, day, previous_date, *, root=DEFAULT_ARCHIVE):
     if not table_seen:
         result['errors'].append(previous_date+'固定对象表头未识别，保留缺口')
     result['stocks'] = sorted(by_code.values(), key=lambda row:row['code'])
-    result['key_levels'] = extract_levels(entry['sections']['次日具体条件'],
+    result['key_levels'] = extract_levels(conditions,
                                           result['stocks'], targets, result['sources'][0], day)
     result['unresolved'] = list(unresolved.values())
     result['status'] = 'partial' if result['errors'] or unresolved else 'complete'
