@@ -53,6 +53,9 @@ KW_EXCLUDE = ("中标候选人",)   # 未定标不算利好
 
 # —— PK（方式二）——
 PK_BUDGET_SECONDS = 1200       # 熔断硬上限
+PK_BATCH_MIN_CANDIDATES = 13   # 小赛场继续使用逐场模型裁决
+PK_BATCH_SIZE = 12
+PK_BATCH_WORKERS = 8
 PK_INVALID_RATIO_MAX = 0.30    # 无效场占比熔断
 PK_VALID_RATIO_MIN = 0.70      # 有效场占比 >= 0.70 才渲染 PK 排名
 PK_REASON_MAX_CHARS = 240      # 留出板块、涨停路径及个股取舍依据

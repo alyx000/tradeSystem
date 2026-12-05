@@ -1,5 +1,6 @@
 """scripts/tests/test_board_break_pk.py"""
 import itertools
+import json
 import pytest
 from services.board_break import constants as C, pk
 
@@ -214,6 +215,87 @@ class TestRunPk:
         assert high["pct_chg"] == -4.55
         assert high["gain10"] == 64.7
         assert "total" not in high and "evidences" not in high
+
+
+class TestBatchedPk:
+    @staticmethod
+    def _runner(call):
+        def runner(*_):
+            pytest.fail("大赛场应使用批量模型入口")
+        runner.batch_call = call
+        return runner
+
+    @staticmethod
+    def _reply(rows):
+        return json.dumps({"matches": [dict(id=row["id"], winner="A", reason="依据可核验证据")
+                                       for row in rows]})
+
+    def test_program_and_model_cover_all_pairs_without_duplicates(self, monkeypatch):
+        cards = _cards(16)
+        calls = []
+
+        def sector_rule(a, b):
+            if a["code"] == cards[0]["code"]:
+                return {"winner": "B", "reason": "板块规则"}
+
+        def call(prompt, payload, timeout):
+            rows = payload["matches"]
+            assert 0 < timeout <= C.PK_BUDGET_SECONDS
+            assert 1 <= len(rows) <= C.PK_BATCH_SIZE
+            assert set(payload["cards"]) == {row[side] for row in rows for side in ("A", "B")}
+            assert all("total" not in card for card in payload["cards"].values())
+            calls.extend((row["A"], row["B"]) for row in rows)
+            return self._reply(rows), None
+
+        monkeypatch.setattr(pk, "sector_decision", sector_rule)
+        result = pk.run_pk(cards, _scored(cards), self._runner(call=call))
+        pairs = list(itertools.combinations(sorted(card["code"] for card in cards), 2))
+        assert result["status"] == "ok" and len(result["ranks"]) == 16
+        assert result["total"] == result["attempted"] == 120
+        assert result["program_matches"] == 15 and result["model_valid"] == result["model_total"] == 105
+        assert sorted(calls) == [pair for pair in pairs if pair[0] != cards[0]["code"]]
+        assert [(m["a"], m["b"]) for m in result["matches"]] == pairs
+
+    def test_retries_only_omitted_or_duplicate_ids(self):
+        batch = [("a", "b"), ("a", "c"), ("b", "c")]
+
+        def call(prompt, payload, timeout):
+            rows = payload["matches"]
+            ids = [row["id"] for row in rows]
+            if ids == [1, 2, 3]:
+                return self._reply([rows[0], rows[0], rows[2], {"id": True}, {"id": 999}]), None
+            assert ids == [1, 2]
+            return self._reply(rows), None
+
+        verdicts = pk._play_batch(batch, dict.fromkeys("abc", {}), call, lambda: 100)
+        assert {pair: winner for pair, (winner, _) in verdicts.items()} == {
+            ("a", "b"): "a", ("a", "c"): "a", ("b", "c"): "b"}
+
+    def test_does_not_rank_when_program_coverage_hides_model_failures(self, monkeypatch):
+        cards = _cards(13)
+        model_pair = sorted(card["code"] for card in cards)[:2]
+
+        def sector_rule(a, b):
+            if [a["code"], b["code"]] != model_pair:
+                return {"winner": "A", "reason": "板块规则"}
+
+        calls = []
+        monkeypatch.setattr(pk, "sector_decision", sector_rule)
+        result = pk.run_pk(cards, _scored(cards), self._runner(
+            call=lambda *args: (calls.append(1), "timeout")))
+        assert len(calls) == 1
+        assert result["attempted"] == result["total"] == 78 and result["invalid"] == 1
+        assert result["status"] == "melted" and result["melt_reason"] == "model_invalid_ratio"
+        assert result["ranks"] is None
+
+    def test_deadline_stops_incomplete_batch(self):
+        times = iter([1.5, 0, 0])
+
+        def call(prompt, payload, timeout):
+            assert timeout == 1.5
+            return self._reply(payload["matches"]), None
+
+        assert pk._play_batch([("a", "b")], dict.fromkeys("ab", {}), call, lambda: next(times)) == {}
 
 
 class TestUnifiedPkPolicy:

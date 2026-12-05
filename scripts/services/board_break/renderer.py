@@ -116,6 +116,13 @@ def _pk_stats_phrase(attempted: int, total: int, invalid: int, valid_ratio: floa
     return f"已打 {attempted}/{total} 场，无效 {invalid} 场，有效率 {valid_ratio:.0%}"
 
 
+_PK_MELT_REASONS = {
+    "budget": "超过运行时限",
+    "invalid_ratio": "全场无效比例过高",
+    "model_invalid_ratio": "模型裁决无效比例过高",
+}
+
+
 def _pk_summary_lines(pk_result: dict | None) -> list[str]:
     """④ PK 理由段：区分未运行/熔断/未打/正常四态，正常态列每场有效理由。"""
     version = (pk_result or {}).get("policy_version", "")
@@ -133,12 +140,16 @@ def _pk_summary_lines(pk_result: dict | None) -> list[str]:
     total = pk_result.get("total", 0)
     invalid = pk_result.get("invalid", 0)
     valid_ratio = pk_result.get("valid_ratio", 0.0)
+    if "model_total" in pk_result:
+        lines += [f"板块规则裁决 {pk_result['program_matches']} 场，"
+                  f"模型有效裁决 {pk_result['model_valid']}/{pk_result['model_total']} 场。", ""]
     if status == "skipped":
         lines.append("候选不足 2 只，PK 未运行。")
         return lines
     if status == "melted":
+        cause = _PK_MELT_REASONS.get(pk_result.get("melt_reason"), "预算超时或无效场占比过高")
         lines.append(
-            f"PK 因预算超时或无效场占比过高熔断，未完赛（"
+            f"PK 因{cause}熔断，未完赛（"
             f"{_pk_stats_phrase(attempted, total, invalid, valid_ratio)}）；"
             "本报告无正式排名，加权分仅作参考。"
         )
@@ -396,7 +407,12 @@ def render_push(result: dict, scored: list[dict], pk_result: dict | None) -> str
            for key in ("board_path", "sector_context")):
         notes.append("PK 板块或涨停路径证据不全")
     if scored and not ranks:
-        notes.append({"skipped": "候选不足 2 只，PK 跳过", "melted": "PK 未完赛"}.get(status, "PK 未出名次"))
+        if status == "melted":
+            cause = _PK_MELT_REASONS.get(pk.get("melt_reason"))
+            reason = f"（{cause}）" if cause else ""
+            notes.append(f"PK 未完赛{reason}，已打 {pk.get('attempted', 0)}/{pk.get('total', 0)} 场")
+        else:
+            notes.append("候选不足 2 只，PK 跳过" if status == "skipped" else "PK 未出名次")
     elif ranks and pk.get("invalid"):
         notes.append(f"PK 有 {pk['invalid']} 场无效")
     if notes:

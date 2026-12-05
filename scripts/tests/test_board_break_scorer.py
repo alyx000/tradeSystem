@@ -595,4 +595,35 @@ class TestBuildFactCardsWindowParams:
         calls = {name: args for name, args in registry.calls}
         assert calls["get_stock_announcements"] == ("600002", expected_ann_start, "2026-07-04")
         assert calls["get_holder_trade"] == ("600002", expected_ann_start, "2026-07-04")
-        assert calls["get_stock_adj_factor_range"] == ("600002", expected_adj_start, "2026-07-04")
+        factor_calls = [args for name, args in registry.calls if name == "get_stock_adj_factor_range"]
+        assert factor_calls[0] == ("600002", expected_adj_start, "2026-07-04")
+
+    @pytest.mark.parametrize("missing_recent_factor", [False, True])
+    def test_long_factor_conflict_only_recovers_verified_recent_gain(self, missing_recent_factor):
+        from datetime import date, timedelta
+
+        day = date(2026, 12, 1)
+        bars = [dict(trade_date=(day - timedelta(days=offset)).isoformat(), close=10)
+                for offset in range(15, -1, -1)]
+        factors = [dict(trade_date=bar["trade_date"], adj_factor=1 if i < 10 else 2)
+                   for i, bar in enumerate(bars[5:])]
+        if missing_recent_factor:
+            factors.pop(1)
+
+        class Registry(_RecordingRegistry):
+            def call(self, name, *args):
+                result = super().call(name, *args)
+                if name != "get_stock_adj_factor_range":
+                    return result
+                if args[1] == bars[5]["trade_date"]:
+                    return _OrchestrationFakeResult(data=factors)
+                return _OrchestrationFakeResult(data=None, error="较早日期同日记录冲突")
+
+        registry = Registry()
+        result = _orch_result(date=day.isoformat(), candidates=[dict(code="600002", bars=bars)])
+        card, = scorer.build_fact_cards(conn=None, registry=registry, result=result)
+        factor_calls = [args for name, args in registry.calls if name == "get_stock_adj_factor_range"]
+        assert len(factor_calls) == 2 and factor_calls[1] == ("600002", bars[5]["trade_date"], day.isoformat())
+        assert card["gain10"] == (None if missing_recent_factor else 100.0)
+        assert card["gain10_status"] == ("missing" if missing_recent_factor else "ok")
+        assert card["dif_status"] == card["position_state"] == "missing"

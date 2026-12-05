@@ -19,6 +19,7 @@ import os
 
 from services.board_break import constants as C
 from services.board_break.indicators import apply_qfq, gain_10d, ma_bias, macd_dif, position_250d
+from utils.qfq import apply_qfq as adjust_prices
 from services.board_break.scanner import bare_code, window_start
 from services.earnings_digest.normalize import (
     NEGATIVE_TYPES,
@@ -334,6 +335,18 @@ def build_fact_cards(conn, registry, result: dict) -> list[dict]:
             adj_factors=adj_factors,
             main_sector_degraded=main_sector_degraded,
         )
+        bars = cand.get("bars") or []
+        if card["gain10_status"] == "missing" and len(bars) >= 11 and bars[-1]["trade_date"] == date:
+            # 近10日涨幅只依赖最后11根。较早日期的因子冲突不影响这个独立窗口。
+            recent = bars[-11:]
+            adjusted = adjust_prices(recent, adj_factors, keys=("close",))
+            if adjusted is None and recent[0]["trade_date"] != adj_window_start:
+                narrow = registry.call("get_stock_adj_factor_range", code, recent[0]["trade_date"], date)
+                if getattr(narrow, "success", False):
+                    adjusted = adjust_prices(recent, narrow.data, keys=("close",))
+            gain = gain_10d([bar["close"] for bar in adjusted]) if adjusted else None
+            if gain is not None:
+                card.update(gain10=gain, gain10_status="ok", gain10_recent_window=True)
         card.update(contexts.get(code, {}))
         cards.append(card)
     return cards
@@ -534,7 +547,8 @@ def score_candidate(fact_card: dict) -> dict:
             score = 0.0
         evidences.append(_evidence(
             "gain10", score, "ok", "daily_bar", "近10日", gain10,
-            f"近10日累计涨幅{gain10:.1f}%"))
+            f"近10日累计涨幅{gain10:.1f}%"
+            + ("（独立核验最近11根前复权日线）" if card.get("gain10_recent_window") else "")))
 
     # —— MACD 零轴 ——
     dif = card.get("dif")
