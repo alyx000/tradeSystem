@@ -205,13 +205,13 @@ def test_focus_table_confirms_primary_objects_and_local_index_levels(archive, ob
 """
     conditions = f"""> 观察日期{observed}
 #### 明日四大观察锚
-上证 3640／MA5(3616)、科创50 1353–1411 箱体，创业板 2400（条件）。
-上证 3,640 点，科创50 1,353。中证500 5,12 点。
-上证 900 亿元、中证500 2.5%、海外的平均股价 18（历史）和创业板 12/04 均非点位。
+上证 4321／MA5(4298)、科创50 1099–1157 箱体，创业板 2513（条件）。
+上证 4,321 点，科创50 1,099。中证500 5,12 点。
+上证 900 亿元、中证500 2.5%、海外的平均股价 18（历史）和创业板 08/20 均非点位。
 #### 重点 3 股分时／收盘条件
 | ID / 标的 | 09:25 竞价锚 | 盘中核心观察 |
 | --- | --- | --- |
-| H0815-01 **样本甲股** | 锚 **12.60**；同看样本乙股(85) | 盘中承接 |
+| H0815-01 **样本甲股** | 锚 **37.42**；同看样本乙股(85) | 盘中承接 |
 | H0815-02 **样本丙股** 009971.SZ | 锚 100 | 代码冲突 |
 #### 未来一周
 创业板站稳 2800 点。
@@ -225,8 +225,8 @@ def test_focus_table_confirms_primary_objects_and_local_index_levels(archive, ob
     assert [row['name'] for row in result['stocks']] == expected
     levels = {(row['code'], row['level']) for row in result['key_levels']}
     if expected:
-        assert levels == {('000001.SH', 3640), ('000001.SH', 3616), ('000688.SH', 1353),
-                          ('000688.SH', 1411), ('399006.SZ', 2400), ('009971.SZ', 12.6)}
+        assert levels == {('000001.SH', 4321), ('000001.SH', 4298), ('000688.SH', 1099),
+                          ('000688.SH', 1157), ('399006.SZ', 2513), ('009971.SZ', 37.42)}
         assert {row['original_name'] for row in result['unresolved']} == {'样本乙股', '样本丙股'}
     else:
         assert not levels and result['errors']
