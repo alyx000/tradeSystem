@@ -2,7 +2,24 @@
 
 2026-11-17 用户确认回看最近 5 个交易日，并允许 A 阶段第三根为高低点同时上移的阴线。规则版本：`recent-five-raised-range-hs-no-limit-down-2026-11-17`。
 
-## 筛选与展示
+## 2026-12-06 手机短卡与完整报告
+
+钉钉消息开头列当日持续堆量和涨停后缩量的数量，近五日仅历史命中以数量呈现。最多点名三只。A 组分别展示可比候选中 5 日均量放大倍数相对其申万二级中位数最高者，以及连续单日成交量达到各自此前 20 日均量 2 倍最久者。同股合并，并列时显示数量。B 组有命中时展示最近涨停事件的回调量。样本不足、资格待核和旧 B 结构变化按实际覆盖披露。
+
+完整报告保留两个阶段的逐股名单、五日历史、同板块量能持续性对照，以及可核验的首次命中后 1／3／5 个开放日的同业相对涨幅和最大回撤。筛选口径沿用下节，阈值尚未回测。
+
+仓库中的 `tools.volume_buildup` 使用已经采集和验证的研究底稿。当天的严格版底稿与验证须由同一版代码生成。以下命令从仓库根目录运行，`DAY` 为北京时间今天的开放日，且当日行情已归档。
+
+```sh
+RUN="data/reports/volume-buildup/runs/${DAY}"
+PYTHONPATH=scripts python3 -m tools.volume_buildup.enrich --run-dir "$RUN" --input-by codex_automation
+PYTHONPATH=scripts python3 -m tools.volume_buildup.verify_enriched --run-dir "$RUN" --input-by codex_automation
+PYTHONPATH=scripts python3 -m tools.volume_buildup.deliver_enriched --run-dir "$RUN" --input-by codex_automation
+```
+
+核对返回的 `phone_card`、`phone_card_validation` 和 `full_report` 后，经授权的发送在最后一条命令追加 `--send`。按当日正文 SHA 去重。同一短稿对应不同报告版时，已发记录保留原完整报告的摘要。短卡与逐股明细均归档，合并日回执可同时绑定两者。旧日用 `tools.volume_buildup.final_comparison` 做本地预览，参数为 `--run-dir` 与 `--input-by`。其中 `phone_card` 是短卡正文，`mobile` 是完整逐股明细。程序从本机可信归档读取输入，提交仓库里的源代码本身不会配置调度或记录凭据。
+
+## 2026-11-17 筛选口径与旧版展示
 
 - 窗口按完整 SSE 日历取事实日及此前 4 个开放日；逐日从该日已核验归档的完整合格范围重新计算 A，不只合并旧候选。停牌、行情缺失和历史不足保留原因。
 - A 前两根须阳线、收盘严格上升。第三根若为阳线，收盘仍须上升；若为阴线，前复权最高价和最低价均须严格高于第二根。十字星、任一高低点持平均不满足阴线例外。
@@ -26,7 +43,7 @@ python3 scripts/tools/volume_buildup_recent.py \
 
 附件位于日期目录的 `enhanced-v2/recent-shapes/`，包括 JSON、摘要、完整稿、计算程序快照和校验回执。完整稿重定位全部相对链接。
 
-## 连接既有每日交付
+## 2026-11-17 兼容安装入口
 
 `scripts/tools/volume_buildup_prepare.py` 将同目录的 `recent_shapes.py` 设为正式模块的兼容入口，并在原 `deliver_enriched.py` 的每日发送前加入近期形态模块。须先将本版本正式模块部署到研究目录所属仓库的 `scripts/tools/`；安装器核对目标模块存在且 SHA 匹配，并在落盘前复查。安装前需要现有文件的精确 SHA，默认预览，`--apply` 才备份并原子替换。已有近期脚本须同时提供匹配的 SHA；未知交付结构、文件漂移和符号链接拒绝安装。
 
@@ -48,7 +65,7 @@ python3 scripts/tools/volume_buildup_prepare.py --input-by USER \
 ## 验证
 
 ```sh
-python3 -m pytest scripts/tests/test_volume_buildup_recent.py scripts/tests/test_volume_buildup_prepare.py -q
+python3 -m pytest scripts/tests/test_volume_buildup_*.py -q
 make commands-check
 make check-scripts
 ```
