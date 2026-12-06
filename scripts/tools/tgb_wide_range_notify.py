@@ -8,6 +8,7 @@ import io
 import json
 import math
 import signal
+import sqlite3
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from pathlib import Path
@@ -19,6 +20,12 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[2]
 REPORTS = ROOT / "data/reports/tgb-wide-range"
 SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+from tools.tgb_wide_range_archive import atomic_write, audit_calendar, checked_artifact, checked_bytes, read_receipt, verify_delivery_date
+from tools.tgb_wide_range_evidence import attendance, local_report, open_dates, repair_count, repair_text, transition
+
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 SCREEN_RULES = (
     "**量化初筛条件（研究口径，须同时满足）**\n\n"
@@ -28,24 +35,6 @@ SCREEN_RULES = (
     "- 跌后修复：近 20 根至少出现 2 次不重叠的修复。单日收盘跌幅至少 3%，随后 1～3 根内收盘回到或超过下跌前收盘。\n"
     "- 震荡范围：近 20 根累计涨跌幅绝对值不超过 20%，收盘净位移绝对值除以逐日收盘变动绝对值之和不超过 0.35。最新收盘须位于此前 15 根日线的最低价至最高价之间，含边界。\n"
 )
-
-
-def checked_bytes(run, name, *, optional=False):
-    manifest = dict(line.split("  ", 1)[::-1] for line in (run / "SHA256SUMS").read_text().splitlines())
-    if optional and name not in manifest:
-        return None
-    raw = (run / name).read_bytes()
-    if hashlib.sha256(raw).hexdigest() != manifest.get(name):
-        raise ValueError("归档校验失败")
-    return raw
-
-
-def checked_artifact(run, name):
-    return checked_bytes(run, name).decode("utf-8")
-
-
-def read_receipt(run):
-    return dict(line.split("=", 1) for line in checked_artifact(run, "verification.txt").splitlines() if line)
 
 
 def comparison_baseline(receipt):
@@ -68,8 +57,8 @@ def comparison_baseline(receipt):
     return archive, baseline
 
 
-def read_candidates(run, *, require_ma30=False):
-    reader = csv.DictReader(io.StringIO(checked_artifact(run, "candidates.csv")))
+def read_candidates(run, *, require_ma30=False, draft=False):
+    reader = csv.DictReader(io.StringIO(checked_artifact(run, "candidates.csv", draft=draft)))
     required = {"code", "name"}
     if require_ma30:
         required.update({"close_qfq", "ma30_qfq", "ma30_pass"})
@@ -89,7 +78,7 @@ def read_candidates(run, *, require_ma30=False):
     return candidates
 
 
-def apply_ma30_to_legacy_candidates(run, candidates, market_date):
+def apply_ma30_to_legacy_candidates(run, candidates, market_date, measurements=None):
     """Replay the added MA30 requirement against the sealed, earlier market date."""
     if not candidates:
         return {}
@@ -113,6 +102,8 @@ def apply_ma30_to_legacy_candidates(run, candidates, market_date):
         if not all(math.isfinite(value) and value > 0 for value in closes):
             raise ValueError("基线候选的前复权收盘价无效")
         close, ma30 = closes.iloc[-1], math.fsum(closes) / 30
+        if measurements is not None:
+            measurements[code] = {"close_qfq": close, "ma30_qfq": ma30}
         if close >= ma30 or math.isclose(close, ma30, rel_tol=1e-12):
             eligible[code] = candidates[code]
     if set(bars.ts_code) != set(candidates):
@@ -187,10 +178,10 @@ def archived_industries(market_date):
     return None
 
 
-def read_industries(market_date, *, allow_live):
+def read_industries(market_date, *, allow_live, archive_reader=None):
     if str(SCRIPTS) not in sys.path:
         sys.path.insert(0, str(SCRIPTS))
-    archived = archived_industries(market_date)
+    archived = (archive_reader or archived_industries)(market_date)
     if archived is not None:
         return archived
     if allow_live and market_date == datetime.now(SHANGHAI).date().isoformat():
@@ -271,10 +262,55 @@ def previous_appearances(baseline, added, rule):
     return seen, ""
 
 
-def stock_evidence(run, filename, codes):
+def membership_durations(run, receipt, current, previous, baseline, *, draft=False):
+    market = receipt["market_date"]
+    try:
+        raw = checked_bytes(run, "history-calendar.csv", optional=True, draft=draft)
+        days = open_dates(csv.DictReader(io.StringIO(raw.decode())), market) if raw else []
+    except (OSError, ValueError):
+        days = []
+    seen = {market: set(current)}
+    if not days:
+        return attendance(current, [], seen)
+    expected = set(days)
+    still_consecutive = set(current)
+    cutoff = days[min(4, len(days) - 1)]
+    while True:
+        old_market = baseline["market_date"]
+        if old_market < days[-1]:
+            break
+        if previous is not None and old_market in expected and old_market not in seen:
+            seen[old_market] = set(previous)
+            still_consecutive.intersection_update(previous)
+        if old_market <= cutoff and not still_consecutive:
+            break
+        if not baseline.get("comparison_baseline_run"):
+            break
+        try:
+            archive, baseline = comparison_baseline(baseline)
+        except (OSError, ValueError, KeyError):
+            break
+        old_rule = baseline.get("screen_rules", "legacy")
+        rule = receipt.get("screen_rules", "legacy")
+        if old_rule != rule and (old_rule, rule) != ("legacy", "ma30_v1"):
+            break
+        try:
+            previous = read_candidates(archive, require_ma30=old_rule == "ma30_v1")
+            if len(previous) != int(baseline["candidates"]):
+                raise ValueError("历史候选数量和回执不符")
+            if old_rule != rule:
+                subset = {c: row for c, row in previous.items() if c in current}
+                previous = apply_ma30_to_legacy_candidates(archive, subset, baseline["market_date"])
+        except (OSError, ValueError, KeyError):
+            # The dated list is unknown, but its sealed receipt still identifies the earlier archive.
+            previous = None
+    return attendance(current, days, seen)
+
+
+def stock_evidence(run, filename, codes, *, draft=False):
     if not codes:
         return {}
-    raw = checked_bytes(run, filename, optional=True)
+    raw = checked_bytes(run, filename, optional=True, draft=draft)
     result = {}
     if raw is not None:
         for row in csv.DictReader(io.StringIO(raw.decode("utf-8"))):
@@ -299,17 +335,30 @@ REASON_LABELS = {
 }
 
 
-def change_evidence(run, codes, *, additions, ma30, legacy_filtered=()):
+def change_evidence(run, codes, *, additions, ma30, legacy_filtered=(), other_run=None, draft=False, other_draft=False,
+                    legacy_measurements=None, historical_gaps=None):
     """Describe archived exclusions on the side of the comparison where each stock was absent."""
-    rows = stock_evidence(run, "full-screen.csv", set(codes))
+    def read(folder, name, selected, *, historical, draft):
+        try:
+            return stock_evidence(folder, name, selected, draft=draft)
+        except (OSError, ValueError, csv.Error):
+            if historical_gaps is None or not historical:
+                raise
+            historical_gaps.add(name)
+            return {}
+
+    selected = set(codes)
+    rows = read(run, "full-screen.csv", selected, historical=additions, draft=draft)
+    other = (read(other_run, "full-screen.csv", selected, historical=not additions, draft=other_draft)
+             if other_run is not None else {})
     missing = set(codes).difference(rows, legacy_filtered)
-    fallback = stock_evidence(run, "universe-status.csv" if additions else "exits.csv", missing)
+    fallback = read(run, "universe-status.csv" if additions else "exits.csv", missing, historical=additions, draft=draft)
     notes = {}
     counts = Counter()
     for code in codes:
         row = rows.get(code, {})
         if code in legacy_filtered:
-            reason = MA30_REASON
+            reason = "收盘低于30日均线"
         elif code in fallback:
             reason = fallback[code].get("status" if additions else "reason")
             if additions and reason not in REASON_LABELS:
@@ -317,72 +366,68 @@ def change_evidence(run, codes, *, additions, ma30, legacy_filtered=()):
         else:
             reason = row.get("exclusion_reason") if row.get("match") == "False" else None
         reasons = (reason or "原因待核").split("；")
-        if "20日涨跌超出±20%" in reasons:
-            try:
-                drift = float(row.get("drift") or "nan")
-            except ValueError:
-                drift = math.nan
-            if math.isfinite(drift) and abs(drift) > 20:
-                reasons[reasons.index("20日涨跌超出±20%")] = "20日涨幅超过20%" if drift > 0 else "20日跌幅超过20%"
-        labels = list(dict.fromkeys(REASON_LABELS.get(item, item) for item in reasons))
-        notes[code] = "、".join(labels)
-        counts.update(labels)
+        labels = []
+        descriptions = []
+        before, after = (row, other.get(code, {})) if additions else (other.get(code, {}), row)
+        if legacy_measurements and code in legacy_measurements:
+            before = {**before, **legacy_measurements[code]}
+        for reason in dict.fromkeys(reasons):
+            label = REASON_LABELS.get(reason, reason)
+            if reason == "20日涨跌超出±20%":
+                try:
+                    drift = float(row.get("drift") or "nan")
+                except ValueError:
+                    drift = math.nan
+                if math.isfinite(drift) and abs(drift) > 20:
+                    label = "20日涨幅超过20%" if drift > 0 else "20日跌幅超过20%"
+            labels.append(label)
+            change = transition(reason, before, after) if other_run is not None else ""
+            descriptions.append(label + change)
+        notes[code] = "、".join(descriptions)
+        counts.update(dict.fromkeys(labels, 1))
     if codes and ma30 and all(rows.get(code, {}).get("ma30_pass") == "True" for code in codes):
         counts.setdefault(MA30_REASON, 0)
     summary = "、".join(f"{reason} {count}只" for reason, count in counts.most_common())
     return notes, summary
 
 
-def repair_count(row, market):
-    try:
-        onset = date.fromisoformat(row.get("onset") or "")
-    except ValueError:
-        onset = None
-    if row.get("left_censored") != "False" or onset is None or onset.isoformat() > market:
-        return "起点待核"
-    try:
-        count = float(row.get("post_rebounds") or "nan")
-    except ValueError:
-        count = math.nan
-    if count.is_integer() and count >= 0:
-        return int(count)
-    return "修复次数待核"
-
-
-def candidate_list(current, labels, reasons, reentries, market):
+def candidate_list(current, labels, reasons, reentries, market, durations):
     lines = []
     counts = Counter()
     for code, row in current.items():
         repairs = repair_count(row, market)
         if isinstance(repairs, int):
             counts["修复至少2次" if repairs >= 2 else f"修复{repairs}次"] += 1
-            evidence = f"堆量后修复 {repairs} 次"
         else:
             counts[repairs] += 1
-            evidence = "堆量" + repairs if repairs == "起点待核" else repairs
         stock = f"- {row['name']}（{code}｜{labels.get(code) or '板块待核验'}）"
         if code in reasons:
             stock += " **新增**"
         if code in reentries:
             stock += f" · 重新入选（上次 {reentries[code]}）"
-        stock += f" · {evidence}"
+        stock += f" · {repair_text(row, market)} · {durations[code]}"
         if code in reasons:
-            stock += f" · 上期未入选（{reasons[code]}）"
+            stock += f" · 上期未入选，{reasons[code]}"
         lines.append(stock)
     order = ("修复至少2次", "修复1次", "修复0次", "起点待核", "修复次数待核")
     summary = "、".join(f"{key} {counts[key]}只" for key in order if counts[key])
     return "\n".join(lines) or "无", summary
 
 
-def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previous_policy_events=None):
-    receipt = read_receipt(run)
+def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previous_policy_events=None,
+         report=False, draft=False, industry_reader=None, delivery_calendar=None):
+    if draft and not report:
+        raise ValueError("草稿仅用于本地报告")
+    receipt = read_receipt(run, draft=draft)
     if receipt["run_date"] != run_date:
         raise ValueError("运行日期不一致")
     status = receipt["status"]
     if status == "skipped":
-        return None
-    checked_artifact(run, "report.md")
+        return checked_artifact(run, "report.md", draft=draft) if report else None
+    original = checked_artifact(run, "report.md", draft=draft)
     if status == "source_failed":
+        if report:
+            return original
         target = receipt.get("market_date_target") or receipt.get("market_date")
         target_date = date.fromisoformat(target) if target else None
         if target_date is not None and target_date > date.fromisoformat(run_date):
@@ -398,37 +443,61 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
     if status not in {"complete", "partial"}:
         raise ValueError("无法识别采集状态")
     market_date = date.fromisoformat(receipt["market_date"]).isoformat()
-    base_run, baseline = comparison_baseline(receipt)
-    base_market = baseline["market_date"]
-    rule, base_rule = receipt.get("screen_rules", "legacy"), baseline.get("screen_rules", "legacy")
+    rule = receipt.get("screen_rules", "legacy")
     ma30_applied = rule == "ma30_v1"
-    current = read_candidates(run, require_ma30=ma30_applied)
-    previous = read_candidates(base_run, require_ma30=base_rule == "ma30_v1")
-    archived_added = sorted(current.keys() - previous.keys())
-    archived_removed = sorted(previous.keys() - current.keys())
-    if (len(current), len(archived_added), len(archived_removed)) != tuple(
-        int(receipt[field]) for field in ("candidates", "candidates_added", "candidates_removed")
-    ) or len(previous) != int(baseline["candidates"]):
-        raise ValueError("候选名单与归档计数不一致")
-    legacy_filtered = set()
-    if rule != base_rule:
-        if (base_rule, rule) != ("legacy", "ma30_v1"):
-            raise ValueError("两个日期的规则不同，缺少可验证的同口径回算")
-        comparable = apply_ma30_to_legacy_candidates(base_run, previous, base_market)
-        legacy_filtered = previous.keys() - comparable.keys()
-        previous = comparable
-        if previous_policy_events is not None:
-            previous_policy_events.append(["delta", market_date, archived_added, archived_removed])
-    added, removed = sorted(current.keys() - previous.keys()), sorted(previous.keys() - current.keys())
-    if not (added or removed):
+    current = read_candidates(run, require_ma30=ma30_applied, draft=draft)
+    if len(current) != int(receipt["candidates"]) or market_date > run_date:
+        raise ValueError("本期候选计数或行情日期与归档基线不符")
+    try:
+        base_run, baseline = comparison_baseline(receipt)
+        base_market = baseline["market_date"]
+        base_rule = baseline.get("screen_rules", "legacy")
+        previous = read_candidates(base_run, require_ma30=base_rule == "ma30_v1")
+        archived_added = sorted(current.keys() - previous.keys())
+        archived_removed = sorted(previous.keys() - current.keys())
+        if (len(current), len(archived_added), len(archived_removed)) != tuple(
+            int(receipt[field]) for field in ("candidates", "candidates_added", "candidates_removed")
+        ) or len(previous) != int(baseline["candidates"]):
+            raise ValueError("候选名单与归档计数不一致")
+        legacy_filtered = set()
+        legacy_measurements = {}
+        if rule != base_rule:
+            if (base_rule, rule) != ("legacy", "ma30_v1"):
+                raise ValueError("两个日期的规则不同，缺少可验证的同口径回算")
+            comparable = apply_ma30_to_legacy_candidates(base_run, previous, base_market, legacy_measurements)
+            legacy_filtered = previous.keys() - comparable.keys()
+            previous = comparable
+            if previous_policy_events is not None:
+                previous_policy_events.append(["delta", market_date, archived_added, archived_removed])
+        added, removed = sorted(current.keys() - previous.keys()), sorted(previous.keys() - current.keys())
+        if receipt.get("archive_reused") == "true" and market_date != base_market:
+            raise ValueError("复用行情日与基线不同")
+        if market_date == base_market and (added or removed):
+            raise ValueError("同一行情日的同口径名单不一致")
+    except (OSError, ValueError, KeyError):
+        if not report:
+            raise
+        ages = membership_durations(run, receipt, current, current, receipt, draft=draft)
+        return local_report(original, current, market_date, ages, {}, {}, {}, comparison_missing=True)
+    if not (added or removed) and not report:
         return None
     if require_ma30 and not ma30_applied:
         raise ValueError("当前报告缺少MA30筛选回执")
+    if delivery_calendar is not None:
+        verify_delivery_date(delivery_calendar, run_date, market_date)
+    historical_gaps = set() if report else None
     prior_reasons, entry_summary = change_evidence(base_run, added, additions=True, ma30=ma30_applied,
-                                                   legacy_filtered=legacy_filtered)
-    exit_reasons, exit_summary = change_evidence(run, removed, additions=False, ma30=ma30_applied)
+                                                   legacy_filtered=legacy_filtered, other_run=run, other_draft=draft,
+                                                   legacy_measurements=legacy_measurements, historical_gaps=historical_gaps)
+    exit_reasons, exit_summary = change_evidence(run, removed, additions=False, ma30=ma30_applied,
+                                                other_run=base_run, draft=draft, legacy_measurements=legacy_measurements,
+                                                historical_gaps=historical_gaps)
+    durations = membership_durations(run, receipt, current, previous, baseline, draft=draft)
+    if report:
+        return local_report(original, current, market_date, durations, prior_reasons, exit_reasons, previous,
+                            historical_gaps=historical_gaps)
     reentries, history_note = previous_appearances(baseline, added, rule) if rule == base_rule else ({}, "")
-    mapping, *provenance = read_industries(market_date, allow_live=archive_industry_by is not None)
+    mapping, *provenance = (industry_reader or read_industries)(market_date, allow_live=archive_industry_by is not None)
     labels = {code: (mapping.get(code) or mapping.get(code.split(".")[0]) or {}).get("sw_l2")
               for code in current.keys() | previous.keys()}
     sources = dict.fromkeys(labels, provenance)
@@ -439,7 +508,7 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
                 labels[code], sources[code] = saved[code]
     if archive_industry_by is not None:
         archive_industries(run_date, market_date, current, previous, labels, sources, archive_industry_by)
-    stocks, repairs = candidate_list(current, labels, prior_reasons, reentries, market_date)
+    stocks, repairs = candidate_list(current, labels, prior_reasons, reentries, market_date, durations)
     exits = "\n".join(
         f"- {previous[code]['name']}（{code}｜{labels.get(code) or '板块待核验'}） · {exit_reasons[code]}"
         for code in removed
@@ -470,6 +539,21 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
     if status == "partial":
         body += " 当前为初筛名单，箱体、堆量日成本支撑和板块联动仍待逐票核实。"
     return ["delta", market_date, added, removed], title, body
+
+
+def finalize_local_report(run, input_by):
+    if not input_by.strip() or (run / "SHA256SUMS").exists():
+        raise ValueError("仅可完善尚未封存的报告，须提供请求者")
+    relative = run.resolve().relative_to((REPORTS / "runs").resolve())
+    run_date = date.fromisoformat(relative.parts[0]).isoformat()
+    path = run / "report.md"
+    original = path.read_bytes()
+    body = plan(run, run_date, report=True, draft=True, require_ma30=True).encode()
+    if body == original:
+        return
+    if (run / "SHA256SUMS").exists() or path.read_bytes() != original:
+        raise ValueError("报告已由其他运行更新")
+    atomic_write(path, body)
 
 
 def configured_pusher():
@@ -542,21 +626,75 @@ def deliver(event, title, body, run_date, input_by, *, previous_policy_events=()
         return record("sent")
 
 
-def main():
+def run_archive(reports, day, retry=None):
+    root = reports / "runs" / day
+    if retry is not None:
+        target = (root / retry).resolve()
+        if retry.is_absolute() or ".." in retry.parts or root.resolve() not in target.parents:
+            raise ValueError("补采目录必须属于本运行日")
+        if read_receipt(target)["run_date"] != day:
+            raise ValueError("补采目录运行日不符")
+        return target
+    initial = read_receipt(root)
+    if initial.get("status") != "source_failed":
+        return root
+    completed = []
+    for entry in sorted(root.glob("**/verification.txt")):
+        folder = entry.parent
+        if folder == root or root.resolve() not in folder.resolve().parents:
+            continue
+        try:
+            receipt = read_receipt(folder)
+            if (receipt["run_date"] != day or receipt["status"] not in {"complete", "partial"}
+                    or not receipt.get("market_date") or receipt["market_date"] > day
+                    or initial.get("market_date_target") not in (None, "", receipt["market_date"])):
+                continue
+            checked_artifact(folder, "report.md")
+            rows = read_candidates(folder, require_ma30=receipt.get("screen_rules") == "ma30_v1")
+            if len(rows) == int(receipt["candidates"]):
+                completed.append(folder)
+        except (OSError, ValueError, KeyError):
+            continue
+    if len(completed) > 1:
+        raise ValueError("存在多个成功补采归档，请用 --retry-dir 指定")
+    return completed[0] if completed else root
+
+
+def main(*, industry_reader=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-date", required=True, type=date.fromisoformat)
     parser.add_argument("--input-by", required=True)
-    parser.add_argument("--send", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--send", action="store_true")
+    mode.add_argument("--preview-report", action="store_true", help="只读预览完整核对报告")
+    mode.add_argument("--audit-from", type=date.fromisoformat, help="将本地SSE日历与期间的实际归档逐日对账")
     parser.add_argument("--archive-industry", action="store_true", help="归档申万二级板块附件，默认仅预览")
+    parser.add_argument("--retry-dir", type=Path, help="同一运行日下的封存补采子目录")
     args = parser.parse_args()
     run_date = args.run_date.isoformat()
+    audit_scheduled_run = False
     try:
         if not args.input_by.strip() or (args.send and args.run_date != datetime.now(SHANGHAI).date()):
             raise ValueError("发送只接受当天运行及明确请求者")
+        if (args.preview_report or args.audit_from) and args.archive_industry:
+            raise ValueError("报告预览和日历核对无需归档行业")
+        database = REPORTS.parents[1] / "trade.db"
+        audit_scheduled_run = args.send
+        if args.audit_from:
+            if args.retry_dir is not None:
+                raise ValueError("日历核对使用完整日期目录")
+            audit = audit_calendar(REPORTS, database, args.audit_from, args.run_date, args.input_by)
+            print(json.dumps(audit, ensure_ascii=False))
+            return 0
+        run = run_archive(REPORTS, run_date, args.retry_dir)
+        if args.preview_report:
+            print(plan(run, run_date, report=True), end="")
+            return 0
         archive_by = args.input_by if args.send or args.archive_industry else None
         previous_policy_events = []
-        payload = plan(REPORTS / "runs" / run_date, run_date, archive_industry_by=archive_by,
-                       require_ma30=args.send, previous_policy_events=previous_policy_events)
+        payload = plan(run, run_date, archive_industry_by=archive_by,
+                       require_ma30=args.send, previous_policy_events=previous_policy_events, industry_reader=industry_reader,
+                       delivery_calendar=database if args.send else None)
         if payload is None:
             result = {"status": "not_eligible"}
         elif args.send:
@@ -565,8 +703,14 @@ def main():
             result = {"status": "preview", "title": payload[1], "message": payload[2]}
     except Exception as exc:
         result = {"status": "blocked", "error_type": type(exc).__name__}
+    if audit_scheduled_run:
+        try:
+            result["calendar_audit"] = audit_calendar(REPORTS, database, date(2026, 9, 13), args.run_date, args.input_by)
+        except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
+            result["calendar_audit"] = {"status": "source_failed", "error_type": type(exc).__name__}
     print(json.dumps(result, ensure_ascii=False))
-    return int(result["status"] not in {"not_eligible", "preview", "sent", "already_sent"})
+    audit_failed = result.get("calendar_audit", {}).get("status") == "source_failed"
+    return int(audit_failed or result["status"] not in {"not_eligible", "preview", "sent", "already_sent"})
 
 
 if __name__ == "__main__":

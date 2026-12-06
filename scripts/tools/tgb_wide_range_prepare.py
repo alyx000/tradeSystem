@@ -1,6 +1,7 @@
 """Apply the MA30 rule to the dated report scripts before they run."""
 
 import argparse
+import ast
 from pathlib import Path
 from datetime import date
 
@@ -54,24 +55,75 @@ lines += ['', f'[事实] 收盘须不低于含当日的近30根有效日线前�
 p=r/'report.md';""")
 
 
+def audit_script(text, input_by):
+    """Insert the presentation step after the run receipt exists and before the report is sealed."""
+    marker = "# wide-range local report"
+    if marker in text:
+        calls = [line for line in text.splitlines() if line.startswith("finalize_local_report(_run, ")]
+        if len(calls) != 1:
+            raise ValueError("核对脚本的本地报告调用不完整")
+        return replace_once(text, calls[0], f"finalize_local_report(_run, {input_by!r})")
+    positions = []
+    for statement in ast.parse(text).body:
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            continue
+        target = statement.value.func
+        if (isinstance(target, ast.Attribute) and target.attr in {"write_text", "write_bytes"}
+                and isinstance(target.value, ast.BinOp) and isinstance(target.value.op, ast.Div)
+                and isinstance(target.value.right, ast.Constant)):
+            positions.append((target.value.right.value, statement.lineno, statement.end_lineno))
+    receipts = [end for name, _, end in positions if name == "verification.txt"]
+    seals = [start for name, start, _ in positions if name == "SHA256SUMS"]
+    if len(receipts) != 1 or len(seals) != 1 or receipts[0] >= seals[0]:
+        raise ValueError("找不到核对回执和封存之间的报告生成位置")
+    hook = (
+        marker + "\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "_run = Path(__file__).resolve().parent\n"
+        "_runs = next(parent for parent in _run.parents if parent.name == 'runs')\n"
+        "sys.path.insert(0, str(_runs.parents[3] / 'scripts'))\n"
+        "from tools.tgb_wide_range_notify import finalize_local_report\n"
+        f"finalize_local_report(_run, {input_by!r})\n"
+    )
+    lines = text.splitlines(keepends=True)
+    lines.insert(receipts[0], hook)
+    return "".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-date", required=True, type=date.fromisoformat)
     parser.add_argument("--input-by", required=True)
+    parser.add_argument("--audit-only", action="store_true", help="采集后、封存前准备当期核对脚本")
+    parser.add_argument("--retry-dir", type=Path, help="本运行日期下的补采子目录")
     args = parser.parse_args()
     run = RUNS / args.run_date.isoformat()
+    if args.retry_dir is not None:
+        child = (run / args.retry_dir).resolve()
+        if args.retry_dir.is_absolute() or ".." in args.retry_dir.parts or run.resolve() not in child.parents:
+            parser.error("补采子目录必须在同一运行日期内")
+        run = child
     started = ("collect.log", "attempts.txt", "source_receipt.pkl", "daily.pkl", "screened.pkl",
                "report.md", "verification.txt", "SHA256SUMS")
-    if not args.input_by.strip() or any((run / name).exists() for name in started):
-        parser.error("仅可用于未运行的新日期目录，须提供请求者")
-    scripts = {run / "collect.py": collection_script, run / "finalize.py": finalization_script}
+    if not args.input_by.strip() or (run / "SHA256SUMS").exists():
+        parser.error("须提供请求者且日期目录尚未封存")
+    audit = run / "audit-run.py"
+    if args.audit_only:
+        scripts = {}
+    else:
+        if any((run / name).exists() for name in started):
+            parser.error("仅可为未开始采集的日期准备筛选脚本")
+        scripts = {run / "collect.py": collection_script, run / "finalize.py": finalization_script}
+    if audit.exists() or args.audit_only:
+        scripts[audit] = lambda text: audit_script(text, args.input_by)
     updated = {path: transform(path.read_text()) for path, transform in scripts.items()}
     for path, content in updated.items():
         compile(content, str(path), "exec")
     for path, content in updated.items():
         if path.read_text() != content:
             path.write_text(content)
-    print(f"MA30规则已确认 {args.run_date} input_by={args.input_by}")
+    print(f"宽幅震荡脚本已准备 {run.name} input_by={args.input_by}")
 
 
 if __name__ == "__main__":

@@ -372,3 +372,338 @@ def test_reentry_replays_the_first_comparable_ma30_baseline(tmp_path, monkeypatc
     (runs / first / "daily.pkl").write_bytes(b"corrupt")
     reentries, coverage = notify.previous_appearances(baseline, ["A", "B"], "ma30_v1")
     assert reentries == {} and "缺少可核验归档" in coverage
+
+
+def test_repairs_keep_window_count_separate_from_unverified_onset():
+    from tools.tgb_wide_range_evidence import repair_text
+
+    row = dict(onset="2026-10-12", left_censored="True", rebounds="2", post_rebounds="2.0")
+    assert repair_text(row, "2026-12-04") == "近20日修复 2 次，堆量起点待核"
+    for onset in ("", "2026-12-07"):
+        assert repair_text(dict(row, onset=onset, left_censored="False"), "2026-12-04") == repair_text(row, "2026-12-04")
+    assert "次数待核" in repair_text(dict(row, rebounds=""), "2026-12-04")
+    assert repair_text(dict(row, left_censored="False", post_rebounds="0"), "2026-12-04") == "堆量后修复 0 次"
+    assert "次数待核" in repair_text(dict(row, left_censored="False", post_rebounds="3"), "2026-12-04")
+
+
+def test_metric_transitions_use_chronological_ends_and_separate_overlap(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    fields = ["code", "match", "drift", "amp5", "ma30_pass", "close_qfq", "ma30_qfq", "exclusion_reason"]
+    seal(old, attachments={"full-screen.csv": csv_bytes(fields, [
+        ["A", False, 20.544, 12, True, 20, 20, "20日涨跌超出±20%"],
+        ["B", True, -1, 13.8588, True, 21, 20, ""],
+    ])})
+    seal(new, attachments={"full-screen.csv": csv_bytes(fields, [
+        ["A", True, 18.467, 12, True, 21, 20, ""],
+        ["B", False, 0, 9.8175, False, 19, 20, "均振幅低于10%；收盘低于30日均线"],
+        ["C", False, 0, 9, False, 19, 20, "均振幅低于10%"],
+    ])})
+    notes, _ = notify.change_evidence(old, ["A"], additions=True, ma30=True, other_run=new)
+    assert "20.54% → 18.47%" in notes["A"]
+    notes, total = notify.change_evidence(new, ["B", "C"], additions=False, ma30=True, other_run=old)
+    assert "13.86% → 9.82%" in notes["B"] and "距MA30 5.00% → -5.00%" in notes["B"]
+    assert "待核 → 9.00%" in notes["C"] and "均振幅低于10% 2只" in total
+    (old / "full-screen.csv").write_text("incorrect")
+    with pytest.raises(ValueError, match="归档校验"):
+        notify.change_evidence(new, ["B"], additions=False, ma30=True, other_run=old)
+
+
+@pytest.mark.parametrize(("reason", "field", "old", "new", "expected"), [
+    ("均振幅低于10%", "amp5", "9.9999", "10", "9.9999% → 10.00%"),
+    ("均量比低于1.5", "volratio", "1.2", "1.7", "1.20倍 → 1.70倍"),
+    ("持续放量天数不足", "high_days", "4.0", "5", "4日 → 5日"),
+    ("修复不足2次", "rebounds", "2", "1", "2次 → 1次"),
+    ("方向效率超过0.35", "efficiency", "0.39", "0.3499", "0.39 → 0.3499"),
+    ("收盘处于前15根范围外", "inside", "False", "True", "区间外 → 区间内"),
+    ("20日涨跌超出±20%", "drift", "-21", "-19", "-21.00% → -19.00%"),
+])
+def test_display_units_and_cutoffs(reason, field, old, new, expected):
+    from tools.tgb_wide_range_evidence import transition
+
+    assert expected in transition(reason, {field: old}, {field: new})
+
+
+def test_attendance_uses_open_days_retry_and_counts_full_streak(tmp_path, monkeypatch):
+    from tools.tgb_wide_range_evidence import open_dates
+
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    runs = tmp_path / "runs"
+    history = [(f"2026-11-{d:02}", int(d not in (21, 22))) for d in range(19, 28)]
+    calendar = csv_bytes(["date", "is_open"], history)
+    rules = dict(status="partial", screen_rules="ma30_v1")
+    listings = {"A": ["A", "甲", 10, 10, True], "B": ["B", "乙", 10, 10, True]}
+    last = None
+    for path, market, codes in [
+        ("2026-11-19", "2026-11-19", ""), ("2026-11-20", "2026-11-20", "A"),
+        ("2026-11-22", "2026-11-20", "A"), ("2026-11-23", "2026-11-23", "AB"),
+        ("2026-11-24/retry", "2026-11-24", "A"), ("2026-11-25", "2026-11-25", "AB"),
+        ("2026-11-26", "2026-11-26", "AB"), ("2026-11-27", "2026-11-27", "AB"),
+    ]:
+        pointers = {} if last is None else dict(comparison_baseline_archive=last[0],
+                                               comparison_baseline_run=last[0][:10], comparison_baseline_market=last[1])
+        seal(runs / path, run_date=path[:10], market_date=market, rows=[listings[c] for c in codes],
+             attachments={"history-calendar.csv": calendar}, **pointers, **rules)
+        last = path, market
+    seal(runs / "2026-11-24", run_date="2026-11-24", status="source_failed")
+    cur, base = runs / "2026-11-27", runs / "2026-11-26"
+    def ages():
+        return notify.membership_durations(cur, notify.read_receipt(cur), notify.read_candidates(cur),
+                                           notify.read_candidates(base), notify.read_receipt(base))
+    assert ages() == {"A": "连续入选6日 · 近5日入选5日", "B": "连续入选3日 · 近5日入选4日"}
+    (runs / "2026-11-24/retry/candidates.csv").write_text("invalid receipt")
+    assert ages()["A"] == "连续入选至少3日 · 近5日已核4日，其中入选4日"
+    flags = [{"date": d, "is_open": str(f)} for d, f in history if d != "2026-11-26"]
+    assert open_dates(flags, "2026-11-27") == ["2026-11-27"]
+
+
+def test_local_report_new_run_and_historical_preview_share_evidence(tmp_path, monkeypatch):
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    old, run = (tmp_path / "runs" / d for d in ("2026-12-03", "2026-12-04"))
+    header = ["onset", "left_censored", "rebounds", "post_rebounds"]
+    held = ("A", "甲", 10, 10, True, "2026-10-12", True, 2, 2)
+    report = ("|股票|板型|堆量起点后修复|状态|\n|---|---|---|---|\n|甲 A|20cm|左截断|待核|\n\n"
+              "|股票|起点代理|起点后近20日修复|低于成本代理收盘天数|当前相对代理|\n"
+              "|---|---|---|---|---|\n|甲|2026-10-12|2.0|36|-34%|\n\n[判断] 甲：当前相对成本代理-34%。\n")
+    seal(old, rows=[held], candidate_fields=header, run_date=old.name, market_date=old.name,
+         screen_rules="ma30_v1", status="partial")
+    seal(run, rows=[held], candidate_fields=header, run_date=run.name, market_date=run.name, screen_rules="ma30_v1",
+         status="partial", candidates_added=0, candidates_removed=0, comparison_baseline_run=old.name,
+         comparison_baseline_market=old.name, attachments={"report.md": report.encode(), "history-calendar.csv":
+             csv_bytes(["date", "is_open"], [(old.name, 1), (run.name, 1)])})
+    assert notify.plan(run, run.name) is None
+    expected = notify.plan(run, run.name, report=True)
+    assert expected.count("近20日修复 2 次，堆量起点待核") == 3
+    assert "2026-10-12" not in expected and "-34%" not in expected and "连续入选至少2日" in expected
+    with pytest.raises(ValueError, match="尚未封存"):
+        notify.finalize_local_report(run, "tester")
+    (run / "SHA256SUMS").unlink()
+    notify.finalize_local_report(run, "tester")
+    assert (run / "report.md").read_text() == expected
+    notify.finalize_local_report(run, "tester")
+    assert (run / "report.md").read_text() == expected
+
+
+def test_prepare_audit_inserts_before_hash_and_survives_reuse():
+    audit = ("(r / 'verification.txt').write_text(meta)\n"
+             "(r / 'SHA256SUMS').write_text(digest)\n")
+    prepared = prepare.audit_script(audit, "user")
+    assert prepared.index("verification.txt") < prepared.index("finalize_local_report(_run,") < prepared.index("SHA256SUMS")
+    assert prepare.audit_script(prepared, "user") == prepared
+    assert "finalize_local_report(_run, 'retry')" in prepare.audit_script(prepared, "retry")
+    with pytest.raises(ValueError, match="位置"):
+        prepare.audit_script(audit.splitlines()[0], "user")
+
+
+def test_damaged_prior_metrics_keep_verified_local_delta_and_current_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    old, run = (tmp_path / "runs" / d for d in ("2026-12-03", "2026-12-04"))
+    fields = ["code", "match", "amp5", "exclusion_reason"]
+    evidence = csv_bytes(fields, [("A", False, 9.3, "均振幅低于10%"), ("B", True, 11.2, "")])
+    seal(old, rows=[("B", "乙", 10, 10, True)], run_date=old.name, market_date=old.name,
+         status="partial", screen_rules="ma30_v1", attachments={"full-screen.csv": evidence})
+    seal(run, rows=[("A", "甲", 10, 10, True)], run_date=run.name, market_date=run.name, status="partial",
+         screen_rules="ma30_v1", candidates_added=1, candidates_removed=1, comparison_baseline_run=old.name,
+         comparison_baseline_market=old.name, attachments={"full-screen.csv": csv_bytes(
+             fields, [("A", True, 10.2, ""), ("B", False, 9.82, "均振幅低于10%")])})
+    (old / "full-screen.csv").write_text("corrupt")
+    with pytest.raises(ValueError, match="归档校验"):
+        notify.plan(run, run.name, require_ma30=True)
+    preview = notify.plan(run, run.name, report=True)
+    assert "新增 甲（A） · 上期未入选，原因待核" in preview and "退出 乙（B） · 均振幅低于10%（待核 → 9.82%）" in preview
+    assert preview.count("上期附件 full-screen.csv 校验失败") == 1
+    (run / "SHA256SUMS").unlink()
+    notify.finalize_local_report(run, "tester")
+    assert (run / "report.md").read_text() == preview
+
+
+def test_calendar_receipts_distinguish_missed_eve_reuse_and_retry(tmp_path):
+    import sqlite3
+    from datetime import date
+    from tools.tgb_wide_range_archive import audit_calendar
+
+    db = tmp_path / "calendar.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE trade_calendar (date TEXT, exchange TEXT, is_open INTEGER)")
+        data = [("2026-11-20", 1), ("2026-11-21", 0), ("2026-11-22", 0), ("2026-11-23", 1),
+                ("2026-11-24", 1), ("2026-11-25", 1), ("2026-11-26", 1), ("2026-11-27", 1),
+                ("2026-11-28", 0), ("2026-11-29", 0), ("2026-11-30", 1)]
+        conn.executemany("INSERT INTO trade_calendar VALUES(?, 'SSE', ?)", data)
+    reports = tmp_path / "reports"
+    runs = reports / "runs"
+    row = ("A", "甲", 10, 10, True)
+    rules = dict(status="partial", screen_rules="ma30_v1")
+    seal(runs / "2026-11-20", rows=[row], run_date="2026-11-20", market_date="2026-11-20", **rules)
+    seal(runs / "2026-11-22", rows=[row], run_date="2026-11-22", market_date="2026-11-20",
+         archive_reused="true", comparison_baseline_run="2026-11-20", comparison_baseline_market="2026-11-20", **rules)
+    seal(runs / "2026-11-23", status="source_failed", run_date="2026-11-23", market_date_target="2026-11-23")
+    seal(runs / "2026-11-23/retry", rows=[row], run_date="2026-11-23", market_date="2026-11-23", **rules)
+    seal(runs / "2026-11-24", run_date="2026-11-24", status="source_failed")
+    seal(runs / "2026-11-25", run_date="2026-11-25", market_date="2026-11-24", rows=[row], **rules)
+    seal(runs / "2026-11-28", run_date="2026-11-28", status="skipped")
+    start, end = date(2026, 11, 20), date(2026, 11, 30)
+
+    def check():
+        from pathlib import Path
+        result = audit_calendar(reports, db, start, end, "test")
+        with Path(result["file"]).open() as stream:
+            return result, {r["run_date"]: r for r in csv.DictReader(stream)}
+
+    first, rows = check()
+    assert rows["2026-11-22"]["status"] == "reused" and rows["2026-11-22"]["receipt_market_date"] == "2026-11-20"
+    assert rows["2026-11-23"]["status"] == "collected" and rows["2026-11-23"]["archive"].endswith("/retry")
+    assert "source_failed" in rows["2026-11-23"]["attempts"] and rows["2026-11-24"]["status"] == "source_failed"
+    assert rows["2026-11-25"]["status"] == "invalid_receipt" and rows["2026-11-28"]["status"] == "skipped"
+    assert rows["2026-11-25"]["receipt_market_date"] == "2026-11-24"
+    assert rows["2026-11-24"]["receipt_market_date"] == ""
+    eve = rows["2026-11-29"]
+    assert (eve["status"], eve["expected_market_date"], eve["receipt_market_date"]) == ("missing_receipt", "2026-11-27", "")
+    assert not (runs / "2026-11-29").exists() and rows["2026-11-30"]["status"] == "calendar_missing"
+    assert check()[0] == first
+    (runs / "2026-11-20/candidates.csv").write_text("damaged")
+    second, rows = check()
+    assert rows["2026-11-22"]["status"] == "invalid_receipt" and second["file"] != first["file"]
+    assert rows["2026-11-20"]["status"] == "invalid_receipt"
+    seal(runs / "2026-11-23/retry-2", rows=[], run_date="2026-11-23", market_date="2026-11-23", **rules)
+    _, rows = check()
+    assert rows["2026-11-23"]["status"] == "ambiguous_retries" and rows["2026-11-23"]["archive"] == ""
+    assert "retry-2=collected" in rows["2026-11-23"]["attempts"]
+
+
+def test_scheduled_skipped_run_audits_without_sending(tmp_path, monkeypatch, capsys):
+    reports = tmp_path / "data/reports/tgb-wide-range"
+    today = notify.datetime.now(notify.SHANGHAI).date().isoformat()
+    seal(reports / "runs" / today, status="skipped", run_date=today)
+    monkeypatch.setattr(notify, "REPORTS", reports)
+    monkeypatch.setattr(notify, "configured_pusher", lambda: pytest.fail("无事件不得推送"))
+    from tools.tgb_wide_range_archive import audit_calendar
+    calls = []
+    def do_audit(root, db, start, end, actor):
+        calls.append((root, db, end.isoformat(), actor))
+        return {"counts": {"skipped": 1}}
+    monkeypatch.setattr(notify, "audit_calendar", do_audit)
+    monkeypatch.setattr(sys, "argv", ["notify", "--run-date", today, "--input-by", "test", "--send"])
+    assert notify.main() == 0
+    assert calls == [(reports, tmp_path / "data/trade.db", today, "test")]
+    assert json.loads(capsys.readouterr().out)["status"] == "not_eligible"
+    monkeypatch.setattr(notify, "audit_calendar", audit_calendar)
+    assert notify.main() != 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "not_eligible" and result["calendar_audit"]["status"] == "source_failed"
+
+
+def test_missing_same_day_receipt_still_reconciles_when_notification_is_blocked(tmp_path, monkeypatch, capsys):
+    import sqlite3
+    from datetime import timedelta
+    from pathlib import Path
+    reports = tmp_path / "data/reports/tgb-wide-range"
+    reports.mkdir(parents=True)
+    class Clock(notify.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 20, tzinfo=tz)
+
+    monkeypatch.setattr(notify, "datetime", Clock)
+    today = Clock.now().date()
+    with sqlite3.connect(tmp_path / "data/trade.db") as con:
+        con.execute("create table trade_calendar (date text, exchange text, is_open integer)")
+        con.executemany("insert into trade_calendar values (?, 'SSE', ?)",
+                        [(today.isoformat(), 1), ((today + timedelta(days=1)).isoformat(), 0)])
+    monkeypatch.setattr(notify, "REPORTS", reports)
+    monkeypatch.setattr(notify, "configured_pusher", lambda: pytest.fail("缺收据不得生成名单或发送"))
+    monkeypatch.setattr(sys, "argv", ["notify", "--run-date", today.isoformat(), "--input-by", "test", "--send"])
+    assert notify.main() != 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["status"] == "blocked"
+    with Path(parsed["calendar_audit"]["file"]).open() as stream:
+        record = list(csv.DictReader(stream))[-1]
+    assert (record["run_date"], record["status"], record["receipt_market_date"]) == (today.isoformat(), "missing_receipt", "")
+
+
+def test_legacy_ma30_replay_supplies_previous_value_for_exit(tmp_path, monkeypatch):
+    previous, day = "2026-11-16", "2026-11-17"
+    old, run = (tmp_path / "runs" / d for d in (previous, day))
+    days = pd.bdate_range(end=previous, periods=30).strftime("%Y-%m-%d")
+    prices = pd.DataFrame([("A", date, 11 if date == previous else 10, 1) for date in days],
+                          columns=["ts_code", "trade_date", "close", "adj_factor"])
+    seal(old, rows=[("A", "甲", "", "", "")], run_date=previous, market_date=previous, daily=prices, status="partial")
+    columns = ["code", "match", "ma30_pass", "close_qfq", "ma30_qfq", "exclusion_reason"]
+    seal(run, rows=[], run_date=day, market_date=day, status="partial", screen_rules="ma30_v1",
+         candidates_added=0, candidates_removed=1, comparison_baseline_run=previous, comparison_baseline_market=previous,
+         attachments={"full-screen.csv": csv_bytes(columns, [("A", False, False, 9, 10, "收盘低于30日均线")])})
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    assert "距MA30 9.63% → -10.00%" in notify.plan(run, day)[2]
+
+
+def test_same_market_changed_reuse_fails_before_industry_or_delivery(tmp_path, monkeypatch):
+    old, run = (tmp_path / "runs" / d for d in ("2026-11-27", "2026-11-29"))
+    common = dict(status="partial", screen_rules="ma30_v1", market_date=old.name)
+    seal(old, run_date=old.name, rows=[("A", "甲", 10, 10, True)], **common)
+    seal(run, run_date=run.name, rows=[("B", "乙", 10, 10, True)], candidates_added=1, candidates_removed=1,
+         archive_reused="true", comparison_baseline_run=old.name, comparison_baseline_market=old.name, **common)
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    monkeypatch.setattr(notify, "read_industries", lambda *a, **k: pytest.fail("同日名单不同应停止"))
+    with pytest.raises(ValueError, match="同一行情日"):
+        notify.plan(run, run.name)
+
+
+def test_preview_resolves_verified_retry_after_failure(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    day = "2026-11-18"
+    previous = "2026-11-17"
+    run, base = tmp_path / "runs" / day, tmp_path / "runs" / previous
+    seal(base, rows=[], run_date=previous, market_date=previous, status="partial", screen_rules="ma30_v1")
+    seal(run, run_date=day, status="source_failed", market_date_target=day)
+    fields = dict(rows=[("A", "补采甲", 10, 10, True)], run_date=day, market_date=day, status="partial",
+                  screen_rules="ma30_v1", candidates_added=1, candidates_removed=0,
+                  comparison_baseline_run=previous, comparison_baseline_market=previous)
+    seal(run / "retry-one", **fields)
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["notify", "--run-date", day, "--input-by", "test", "--preview-report"])
+    assert notify.main() == 0 and "补采甲" in capsys.readouterr().out
+    seal(run / "retry-two", **fields)
+    with pytest.raises(ValueError, match="多个"):
+        notify.run_archive(tmp_path, day)
+    assert notify.run_archive(tmp_path, day, Path("retry-two")) == run / "retry-two"
+    with pytest.raises(ValueError, match="本运行日"):
+        notify.run_archive(tmp_path, day, Path("..") / previous)
+
+
+def test_no_comparison_baseline_keeps_current_facts_local(tmp_path, monkeypatch):
+    from tools.tgb_wide_range_evidence import local_report
+    run = tmp_path / "runs/2026-12-04"
+    held = ("A", "甲", 10, 10, True, 2, "True", "2026-10-12")
+    seal(run, run_date=run.name, market_date=run.name, status="partial", screen_rules="ma30_v1", rows=[held],
+         candidate_fields=["rebounds", "left_censored", "onset"])
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    report = notify.plan(run, run.name, report=True)
+    assert "堆量起点待核" in report and "基线待核" in report and "两期名单相同" not in report
+    with pytest.raises(KeyError):
+        notify.plan(run, run.name)
+    rows = notify.read_candidates(run, require_ma30=True)
+    notes = "[判断] 甲：同板块有三只上涨。\n[判断] 甲：板块同涨。当前相对成本代理-34.36%，起点后36.0个收盘日低于代理。\n"
+    rendered = local_report(notes, rows, run.name, {"A": "待核"}, {}, {}, {}, comparison_missing=True)
+    assert "甲：同板块有三只上涨。" in rendered and "板块同涨。" in rendered and "-34.36%" not in rendered
+
+
+def test_real_delivery_gate_checks_market_day_before_industry(tmp_path, monkeypatch):
+    import sqlite3
+    from tools.tgb_wide_range_archive import verify_delivery_date
+    run, old = (tmp_path / "runs" / d for d in ("2026-11-25", "2026-11-23"))
+    seal(old, rows=[], run_date=old.name, market_date=old.name, status="partial", screen_rules="ma30_v1")
+    seal(run, rows=[("A", "甲", 10, 10, True)], run_date=run.name, market_date="2026-11-24",
+         candidates_added=1, candidates_removed=0, status="partial", screen_rules="ma30_v1",
+         comparison_baseline_run=old.name, comparison_baseline_market=old.name)
+    db = tmp_path / "local.sqlite"
+    with sqlite3.connect(db) as con:
+        con.execute("create table trade_calendar (date text, exchange text, is_open integer)")
+        con.executemany("insert into trade_calendar values (?, 'SSE', ?)",
+                        [("2026-11-25", 1), ("2026-11-26", 1), ("2026-11-27", 1),
+                         ("2026-11-28", 0), ("2026-11-29", 0), ("2026-11-30", 1)])
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    monkeypatch.setattr(notify, "read_industries", lambda *a, **kw: pytest.fail("错日不能取行业或推送"))
+    with pytest.raises(ValueError, match="SSE"):
+        notify.plan(run, run.name, require_ma30=True, delivery_calendar=db)
+    verify_delivery_date(db, "2026-11-25", "2026-11-25")
+    verify_delivery_date(db, "2026-11-29", "2026-11-27")
+    with pytest.raises(ValueError, match="SSE"):
+        verify_delivery_date(db, "2026-11-28", "2026-11-27")
