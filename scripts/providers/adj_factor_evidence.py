@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import date, datetime
+import hashlib
+import json
 import math
 import sqlite3
 from threading import Lock
@@ -49,6 +51,46 @@ def archived_factors(day, as_of, db_path=None):
         return {}
 
 
+def _archived_ingest_factor(day, as_of, code, db_path):
+    """只读取可见的同事实日正式归档；不能靠相邻日期或区间取值顺序裁决。"""
+    try:
+        with closing(get_readonly_connection(db_path)) as conn:
+            matches = conn.execute("""
+                SELECT payload_json, payload_hash, row_count FROM raw_interface_payloads
+                WHERE interface_name = 'adj_factor' AND provider = 'tushare:adj_factor'
+                  AND biz_date = ? AND target_date = ? AND raw_table = 'raw_adj_factor'
+                  AND stage = 'post_core' AND status = 'success' AND row_count > 0
+                  AND datetime(inserted_at, '+8 hours') >= (? || ' 15:00:00')
+                  AND date(inserted_at, '+8 hours') <= ?
+                LIMIT 2
+            """, (day, day, day, as_of)).fetchall()
+        if len(matches) != 1:
+            return None
+        payload, digest, count = matches[0]
+        if hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest:
+            return None
+        envelope = json.loads(payload)
+        digits = day.replace("-", "")
+        if (envelope["interface_name"] != "adj_factor" or envelope["provider"] != "tushare:adj_factor"
+                or envelope["biz_date"] != day or envelope["params"] != {"trade_date": digits}
+                or envelope["summary"]["row_count"] != count):
+            return None
+        rows = envelope["rows"]
+        if not isinstance(rows, list) or len(rows) != count:
+            return None
+        seen, target = set(), None
+        for row in rows:
+            identity = row["ts_code"]
+            if not isinstance(identity, str) or not identity or identity in seen or row["trade_date"] != digits:
+                return None
+            seen.add(identity)
+            if identity == code:
+                target = positive_factor(row["adj_factor"])
+        return target
+    except (sqlite3.Error, ValueError, TypeError, OverflowError, KeyError, AttributeError):
+        return None
+
+
 class FactorDayEvidence:
     """同一 provider 的并发扫描共享核验结果；坏源与健康快照均有时限。"""
 
@@ -56,22 +98,27 @@ class FactorDayEvidence:
         self.lock = Lock()
         self.days = {}
 
-    def for_stock(self, provider, day, as_of, code):
+    def for_stock(self, provider, day, as_of, code, *, allow_daily_archive=False, archive_db_path=None):
         as_of = date.fromisoformat(as_of).isoformat()
         if provider._normalize_stock_concept_code(code) != code:
             raise ValueError("冲突证券身份无法核验")
         with self.lock:
             now = monotonic()
             self.days = {k: v for k, v in self.days.items() if v["until"] > now}
-            key = (day, as_of)
+            key = (day, as_of, str(archive_db_path) if allow_daily_archive and archive_db_path is not None else None)
             if key not in self.days:
                 if len(self.days) >= 8:
                     raise ValueError("冲突日期已达批量核验上限")
-                self.days[key] = dict(until=now + 1800, local=archived_factors(day, as_of))
+                archive_args = (day, as_of, archive_db_path) if allow_daily_archive else (day, as_of)
+                self.days[key] = dict(until=now + 1800, local=archived_factors(*archive_args))
             evidence = self.days[key]
             archived = evidence["local"].get(code[:6])
             if archived is not None:
                 return archived, "monthly_pattern_bars/certified"
+            if allow_daily_archive:
+                archived = _archived_ingest_factor(day, as_of, code, archive_db_path)
+                if archived is not None:
+                    return archived, "raw_interface_payloads/adj_factor"
             if as_of != datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat():
                 raise ValueError("历史扫描日当时没有可见的同日因子证据")
             if "batch" not in evidence:

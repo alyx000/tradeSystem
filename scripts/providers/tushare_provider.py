@@ -366,7 +366,8 @@ class TushareProvider(DataProvider):
     def _query_records(self, api_name: str, **params) -> list[dict]:
         return self._df_to_records(self.pro.query(api_name, **params))
 
-    def _stock_range_records(self, api_name, ts_code, start_date, end_date, *, factor_checks=None):
+    def _stock_range_records(self, api_name, ts_code, start_date, end_date, *, factor_checks=None,
+                             allow_daily_archive=False, archive_db_path=None):
         """归并区间接口的相同回包，拒绝冲突、错票及超出区间的记录。"""
         params = dict(ts_code=ts_code, start_date=self._date_fmt(start_date),
                       end_date=self._date_fmt(end_date))
@@ -407,7 +408,8 @@ class TushareProvider(DataProvider):
         for day, alternatives in conflicts.items():
             try:
                 value, source = self._factor_day_evidence.for_stock(
-                    self, day, _normalize_trade_date(end_date), ts_code)
+                    self, day, _normalize_trade_date(end_date), ts_code,
+                    allow_daily_archive=allow_daily_archive, archive_db_path=archive_db_path)
                 if value not in alternatives:
                     raise ValueError("同日证据与所有区间值均不一致")
             except ValueError as exc:
@@ -662,11 +664,14 @@ class TushareProvider(DataProvider):
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
-    def get_stock_adj_factor_range(self, stock_code: str, start_date: str, end_date: str) -> DataResult:
+    def get_stock_adj_factor_range(self, stock_code: str, start_date: str, end_date: str, *,
+                                   allow_daily_archive=False, archive_db_path=None) -> DataResult:
         """个股区间复权因子。空=success 空列表；异常=error。
 
         契约对齐 get_stock_daily_range：trade_date 归一为 YYYY-MM-DD 且按日期升序，
         输出仅保留 trade_date + adj_factor 两个 key（与 get_holder_trade 字段收窄风格一致）。
+        显式启用 allow_daily_archive 时，仅在区间因子冲突且月度归档缺失时，
+        才使用 archive_db_path 指定的同日正式归档（None 为默认库）核验。
         """
         try:
             err = self._ensure_pro("get_stock_adj_factor_range")
@@ -681,7 +686,8 @@ class TushareProvider(DataProvider):
                                   error="stock_code 为空（空 ts_code 会被接口当成全市场查询）")
             checks = []
             records = self._stock_range_records("adj_factor", ts_code, start_date, end_date,
-                                                factor_checks=checks)
+                                                factor_checks=checks, allow_daily_archive=allow_daily_archive,
+                                                archive_db_path=archive_db_path)
             out = [{"trade_date": item["trade_date"], "adj_factor": item.get("adj_factor")}
                    for item in records]
             return DataResult(data=out, source="tushare:adj_factor", note="；".join(checks))

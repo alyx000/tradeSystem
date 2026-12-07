@@ -1306,6 +1306,16 @@ CHINEXT_BELOW_MA5_20261110_16 = MonitorRule(
 )
 
 
+# 12月7日收盘后登记，从下一开放日起监控5个交易日。
+BABI_TOUCH_MA250_20261208_14 = MonitorRule(
+    rule_id="babi-touch-ma250-20261208-14", instrument_name="巴比食品", code="605338.SH",
+    threshold=None, direction="below", inclusive=True, emit_on_initial_match=True,
+    action_label="触及或跌破", valid_from=date(2026, 12, 8), valid_until=date(2026, 12, 14),
+    value_label="价格", value_unit="元", threshold_mode="intraday_ma", threshold_window=250,
+    threshold_provider="tushare", threshold_label="动态前复权250日均线（年线）",
+)
+
+
 # 收盘后新增，从下一开放日起监控10个交易日，触及均线也提醒。
 DENGKANG_TOUCH_MA20_20261111_24 = MonitorRule(
     rule_id="dengkang-touch-ma20-20261111-24",
@@ -1475,6 +1485,7 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     BANK_BELOW_DAILY_MA20_20261130_1202,
     NANJIGUANG_BELOW_MA5_20261130_1204,
     STAR50_BELOW_MA60_20261130,
+    BABI_TOUCH_MA250_20261208_14,
 )
 
 

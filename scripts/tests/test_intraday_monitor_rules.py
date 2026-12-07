@@ -8,6 +8,7 @@ from services.intraday_monitor.guards import (
     is_intraday_session,
 )
 from services.intraday_monitor.rules import (
+    BABI_TOUCH_MA250_20261208_14,
     STAR50_BELOW_MA60_20261130,
     NANJIGUANG_BELOW_MA5_20261130_1204,
     BANK_BELOW_DAILY_MA20_20261130_1202,
@@ -202,6 +203,7 @@ def test_fixed_and_ma_temporary_rules_are_registered():
         BANK_BELOW_DAILY_MA20_20261130_1202,
         NANJIGUANG_BELOW_MA5_20261130_1204,
         STAR50_BELOW_MA60_20261130,
+        BABI_TOUCH_MA250_20261208_14,
     )
     assert ROCKCHIP_BELOW_209_47_20261109_13 not in DEFAULT_RULES
     assert all(rule not in DEFAULT_RULES for rule in (

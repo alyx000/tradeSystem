@@ -20,7 +20,7 @@ from .guards import (
     shanghai_now,
 )
 from .monthly import monthly_history_dates
-from .rules import (BANK_BELOW_DAILY_MA20_20261130_1202, DEFAULT_RULES, GRINM_MATERIALS_BELOW_MA5,
+from .rules import (BABI_TOUCH_MA250_20261208_14, BANK_BELOW_DAILY_MA20_20261130_1202, DEFAULT_RULES, GRINM_MATERIALS_BELOW_MA5,
                     NANJIGUANG_BELOW_MA5_20261130_1204, STAR50_BELOW_MA60_20261130, MonitorRule, should_emit)
 from .weekly import weekly_history_dates
 from .state import DEFAULT_STATE_PATH, load_state, locked_state, save_state, state_lock
@@ -315,12 +315,14 @@ def _resolve_rule_threshold(
     )
     if not daily_result.success:
         raise ValueError(f"历史日线失败: {daily_result.error or '未知错误'}")
+    babi_archive = rule.rule_id == BABI_TOUCH_MA250_20261208_14.rule_id
     factor_result = registry.call_specific(
         provider_name,
         "get_stock_adj_factor_range",
         rule.code,
         start_date,
         end_date,
+        **({"allow_daily_archive": True, "archive_db_path": db_path} if babi_archive else {}),
     )
     if not factor_result.success:
         raise ValueError(f"复权因子失败: {factor_result.error or '未知错误'}")
@@ -362,6 +364,8 @@ def _resolve_rule_threshold(
         f"{daily_result.source}+{factor_result.source}+"
         f"{rule.provider}:pre_close_anchor"
     )
+    if babi_archive and factor_result.note:
+        source += f"（{factor_result.note}）"
     return threshold, source, basis_dates, quote_pre_close
 
 
@@ -493,7 +497,7 @@ def _run_locked(
 
     for rule in rules:
         evidence = None
-        strict_session = rule.rule_id == STAR50_BELOW_MA60_20261130.rule_id
+        strict_session = rule.rule_id in (STAR50_BELOW_MA60_20261130.rule_id, BABI_TOUCH_MA250_20261208_14.rule_id)
         observed_at = received_at if strict_session else now
         if divergence.applies(rule):
             # 未知时只推进已验证行情的时间水位，不覆盖此前的真假/成功时间。
@@ -531,8 +535,8 @@ def _run_locked(
             continue
         previous = rule_states.get(rule.rule_id) or {}
         same_trade_date = previous.get("trade_date") == now.date().isoformat()
-        if rule.rule_id in (GRINM_MATERIALS_BELOW_MA5.rule_id, BANK_BELOW_DAILY_MA20_20261130_1202.rule_id,
-                            NANJIGUANG_BELOW_MA5_20261130_1204.rule_id, STAR50_BELOW_MA60_20261130.rule_id):
+        if strict_session or rule.rule_id in (GRINM_MATERIALS_BELOW_MA5.rule_id, BANK_BELOW_DAILY_MA20_20261130_1202.rule_id,
+                                              NANJIGUANG_BELOW_MA5_20261130_1204.rule_id):
             prior = _parse_iso_datetime(previous.get("last_quote_at")) if same_trade_date else None
             if (quote.get("_ambiguous") or isinstance(quote.get("price"), bool)
                     or (prior and (prior.tzinfo is None or quoted_at < prior or
