@@ -7,6 +7,11 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from services.intraday_monitor.rules import CHANGCHUN_GAS_NEAR_MA20_20260914_22 as RULE
+from services.intraday_monitor.rules import (
+    DEFAULT_RULES,
+    GRINM_MATERIALS_BELOW_42_40_20261014_16 as GRINM_OLD,
+    GRINM_MATERIALS_NEAR_MA30_20261208_10 as GRINM_MA30,
+)
 from services.intraday_monitor.service import run_check, run_e2e_test
 from tests.test_intraday_monitor_service import _DynamicRegistry, _Pusher, _calendar, TZ
 
@@ -190,3 +195,35 @@ def test_e2e_dynamic_ma_is_isolated_and_resolves_real_rule(tmp_path):
     assert result["production_proximity_pct"] == 1.0
     assert "正式触发范围为均线±1%" in pusher.messages[0][1]
     assert not state.exists()
+
+
+def test_grinm_ma30_reregistration_has_own_window_and_29_history_closes(tmp_path):
+    rule = GRINM_MA30
+    assert rule in DEFAULT_RULES and rule.code == GRINM_OLD.code and rule.rule_id != GRINM_OLD.rule_id
+    assert (rule.threshold_mode, rule.threshold_window, rule.proximity_pct, rule.inclusive) == (
+        "intraday_ma", 30, 1.0, True,
+    )
+    assert all(rule.is_active(p, threshold=100) for p in (99, 101))
+    assert not any(rule.is_active(p, threshold=100) for p in (98.99, 101.01))
+    dates = [date(2026, 10, 19) + timedelta(days=i) for i in range(55)]
+    opened = [d for d in dates if d.weekday() < 5]
+    db = _calendar(tmp_path, dates=[str(d) for d in opened],
+                   closed_dates=[str(d) for d in dates if d not in opened])
+    registry, pusher, state = _DynamicRegistry(price=10.08), _Pusher(), tmp_path / "state.json"
+    registry.pre_close = 10.0
+    registry.history_closes = [20.0] * 10 + [10.0] * 19
+    registry.history_factors = [1.0] * 10 + [2.0] * 19
+    for offset in range(7, 12):
+        day = date(2026, 12, offset)
+        registry.now = datetime(2026, 12, offset, 10, tzinfo=TZ)
+        registry.history_dates = [str(d) for d in opened if d < day][-29:]
+        out = run_check(registry, rules=(GRINM_OLD, rule), now=registry.now, db_path=db,
+                        state_path=state, pusher_factory=lambda: pusher)
+        if 8 <= offset <= 10:
+            assert out["status"] == "complete"
+            event, = out["events"]
+            assert event["rule_id"] == rule.rule_id and event["threshold_basis_dates"] == registry.history_dates
+            assert event["threshold"] == pytest.approx((29 * 10 + 10.08) / 30)
+        else:
+            assert out["status"] == "no_active_rules" and not out["events"]
+    assert registry.requested_codes == [[rule.code]] * 3 and len(pusher.messages) == 3

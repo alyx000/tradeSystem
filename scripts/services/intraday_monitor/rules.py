@@ -913,6 +913,28 @@ GRINM_MATERIALS_BELOW_42_40_20261014_16 = MonitorRule(
 )
 
 
+# 12月8日盘前新增，复用既有动态前复权均线附近提醒。
+GRINM_MATERIALS_NEAR_MA30_20261208_10 = MonitorRule(
+    rule_id="grinm-materials-near-ma30-20261208-10",
+    instrument_name="有研新材",
+    code="600206.SH",
+    threshold=None,
+    direction="near",
+    inclusive=True,
+    proximity_pct=1.0,
+    emit_on_initial_match=True,
+    action_label="进入",
+    valid_from=date(2026, 12, 8),
+    valid_until=date(2026, 12, 10),
+    value_label="价格",
+    value_unit="元",
+    threshold_mode="intraday_ma",
+    threshold_window=30,
+    threshold_provider="tushare",
+    threshold_label="动态前复权MA30附近",
+)
+
+
 XIANGYANG_BEARING_BREAKOUT_11_97_20261014_22 = MonitorRule(
     rule_id="xiangyang-bearing-breakout-11-97-20261014-22",
     instrument_name="襄阳轴承",
@@ -1486,6 +1508,7 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     NANJIGUANG_BELOW_MA5_20261130_1204,
     STAR50_BELOW_MA60_20261130,
     BABI_TOUCH_MA250_20261208_14,
+    GRINM_MATERIALS_NEAR_MA30_20261208_10,
 )
 
 
