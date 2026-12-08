@@ -405,19 +405,21 @@ class MarketSource:
         self.eastmoney = eastmoney
 
     def minutes(self, code, day, cutoff, mode, *, realtime_diagnostic=False, cutoff_exclusion=None,
-                keep_partial=False, verify_rows=None):
+                keep_partial=False, verify_rows=None, fallback_round=None):
         enforce_window = mode == 'live' and not realtime_diagnostic
         if enforce_window and not self._retry_allowed(day, cutoff, mode):
             raise EvidenceError('不在正式采集窗口，未发起分钟请求')
-        try:
-            result = self._tushare_minutes(code, day, cutoff, mode)
-            if verify_rows:
-                verify_rows(result['rows'])
-            return result
-        except EvidenceError as primary:
-            attempts = [dict(source='tushare:rt_min_daily' if mode=='live' else 'tushare:stk_mins',
-                             status='source_failed',reason=str(primary))]
-            fragment = getattr(primary, 'partial_minutes', None) if keep_partial else None
+        attempts, fragment = [], None
+        if fallback_round != 2:
+            try:
+                result = self._tushare_minutes(code, day, cutoff, mode)
+                if verify_rows:
+                    verify_rows(result['rows'])
+                return result
+            except EvidenceError as primary:
+                attempts.append(dict(source='tushare:rt_min_daily' if mode=='live' else 'tushare:stk_mins',
+                                     status='source_failed', reason=str(primary)))
+                fragment = getattr(primary, 'partial_minutes', None) if keep_partial else None
 
         def usable_partial(partial):
             if not keep_partial or not partial:
@@ -440,9 +442,9 @@ class MarketSource:
             fragment = dict(partial, source=source, raw_sha256=digest(raw), requested_at=requested_at,
                             source_note=note, identity='single_symbol_request', adjust='none', cutoff=cutoff)
 
-        # 两轮各自整段校验，绝不合并不完整响应。仅在原实时采集窗口内重试备源。
-        for round_no in (1, 2):
-            if round_no == 2:
+        # 尾盘由外层分轮调度，开盘仍在每票内重试。每次只使用单源的完整窗口。
+        for round_no in ((1, 2) if fallback_round is None else (fallback_round,)):
+            if round_no == 2 and fallback_round is None:
                 if not self._retry_allowed(day, cutoff, mode, MINUTE_RETRY_DELAY_SECONDS):
                     break
                 time.sleep(MINUTE_RETRY_DELAY_SECONDS)
@@ -516,7 +518,7 @@ class MarketSource:
     def _retry_allowed(self, day, cutoff, mode, delay=0):
         end = datetime.fromisoformat(day+'T'+cutoff).replace(tzinfo=TZ)
         elapsed = (self._minute_now()-end).total_seconds()
-        return mode == 'live' and 0 <= elapsed <= LIVE_COLLECTION_GRACE_SECONDS-delay
+        return mode == 'live' and 0 <= elapsed < LIVE_COLLECTION_GRACE_SECONDS-delay
 
     def suspensions(self, day):
         requested_at = datetime.now(TZ).isoformat()

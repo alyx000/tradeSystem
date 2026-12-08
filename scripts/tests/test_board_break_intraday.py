@@ -73,7 +73,7 @@ def wired(monkeypatch):
         limits=data.MarketSource.limits
         def suspensions(self,d):return data.normalize_suspensions(SimpleNamespace(success=True,source='tushare:suspend_d',data=[]),d)
         def reference_prices(self,codes,d,mode,**options):return {c:dict(pre_close=10,source='test',date=d) for c in codes}
-        def minutes(self,code,d,cutoff,mode,**options):
+        def minutes(self,code,d,cutoff,mode,*,fallback_round=None,**options):
             raw = minutes(d,cutoff)
             return dict(data.normalize_minutes(raw,code,d,cutoff,**options),
                         source='test', raw_sha256=data.digest(raw))
@@ -194,6 +194,64 @@ def test_tail_exact_quote_can_exclude_before_minutes(wired, tmp_path):
     assert result['evaluation']['status'] == 'not_needed'
     assert result['excluded'][0]['cutoff_evidence']['kind'] == 'realtime_quote'
     assert result['excluded'][0]['reason'] == '14:50仍涨停'
+
+
+@pytest.mark.parametrize('first_pass_finished', ['14:50:29', '14:52:10', '14:53:00'])
+def test_live_tail_retries_only_missing_minutes_after_first_pass(wired, tmp_path, monkeypatch, first_pass_finished):
+    source_class, evaluator, _ = wired
+    day, missing, good, no_limits = '2026-12-08', '001255.SZ', CODE, '600010.SH'
+    universe = [dict(code=code, name=code, height=2) for code in (missing, good, no_limits)]
+    monkeypatch.setattr(data, 'baseline', lambda *_: universe)
+    clock = datetime.fromisoformat(day + 'T14:50:01+08:00')
+    calls = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return clock.astimezone(tz)
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += timedelta(seconds=seconds)
+
+    class Source(source_class):
+        def limits(self, day, codes):
+            return {code: dict(up_limit=11, down_limit=9) for code in (missing, good)}
+
+        def minutes(self, code, date, cutoff, mode, *, fallback_round, **options):
+            nonlocal clock
+            assert date == day and cutoff == '14:50'
+            assert fallback_round == (1 if len(calls) < 2 else 2)
+            calls.append((code, clock.strftime('%H:%M:%S')))
+            rows = [dict(row, ts_code=code) for row in minutes(day, cutoff)]
+            if len(calls) == 1:
+                rows = [row for row in rows if not row['trade_time'].endswith('11:30:00')]
+            if code == good:
+                clock = datetime.fromisoformat(f'{day}T{first_pass_finished}+08:00')
+            if len(calls) == 3:
+                rows.append(dict(rows[-1], trade_time=f'{day} 14:51:00', close=99))
+            return dict(data.normalize_minutes(rows, code, day, cutoff, **options),
+                        source='test', raw_sha256=data.digest(rows))
+
+    monkeypatch.setattr(service, 'datetime', Clock)
+    monkeypatch.setattr(service.time, 'sleep', sleep)
+    result = service.run(None, stage='tail', day=day, mode='live', input_by='USER',
+                         root=tmp_path, handwritten_root=tmp_path, source_factory=Source, evaluator=evaluator)
+    assert [code for code, _ in calls[:2]] == [missing, good]
+    assert [row['code'] for row in result['unverified'] if row['code'] == no_limits] == [no_limits]
+    record = result['tail_minute_retry']['stocks'][missing]
+    assert '229/230' in record['first_pass_reason']
+    if first_pass_finished == '14:53:00':
+        assert len(calls) == 2 and record['status'] == 'outside_window'
+        assert [row['code'] for row in result['unverified']] == [missing, no_limits]
+    else:
+        assert calls[2:] == [(missing, max('14:51:00', first_pass_finished))]
+        assert [row['code'] for row in result['candidates']] == [missing, good]
+        assert [row['code'] for row in result['unverified']] == [no_limits]
+        assert record['status'] == 'complete'
+        minute = result['candidates'][0]['minute']
+        assert len(minute['rows']) == 230 and minute['rows'][-1]['time'] == day+' 14:50:00'
+        assert minute['excluded_rows'] == 1
 
 
 @pytest.mark.parametrize(('price', 'reason'), [

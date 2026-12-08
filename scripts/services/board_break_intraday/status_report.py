@@ -20,7 +20,7 @@ def _source_reason(stock):
     for attempt in stock.get('source_attempts', []):
         source = SOURCES.get(attempt['source'].partition(':')[0], '行情源')
         reason = attempt.get('reason') or ''
-        coverage = re.search(r'覆盖(\d+/\d+)(?:，首缺\d{4}-\d{2}-\d{2} (\d{2}:\d{2}):\d{2})?', reason)
+        coverage = re.search(r'覆盖(\d+/\d+)(?:，(?:首)?缺\d{4}-\d{2}-\d{2} (\d{2}:\d{2}):\d{2})?', reason)
         if coverage:
             detail = '分钟覆盖 ' + coverage[1]
             if coverage[2]:
@@ -31,6 +31,10 @@ def _source_reason(stock):
             detail = '权限不足'
         elif 'ProxyError' in reason:
             detail = '代理请求失败'
+        elif source == '新浪' and reason.startswith('新浪分钟：'):
+            detail = ' ' + reason.removeprefix('新浪分钟：')
+        elif source == '新浪' and 'Timeout' in reason:
+            detail = '分钟请求超时'
         else:
             detail = '取数或核验失败'
         failures.append(source + detail)

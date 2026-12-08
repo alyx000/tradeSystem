@@ -1,7 +1,9 @@
 """尾盘与开盘的同批证据流程；历史演练不能晋升为实时批次。"""
-from datetime import datetime
+from datetime import datetime, timedelta
+from itertools import chain
 from pathlib import Path
 import sqlite3
+import time
 
 from . import data, llm, opening_comparison, pk, pk_evidence, pk_report, pk_sector, push_report, store
 from .windows import OPEN_STAGES, WINDOWS
@@ -18,6 +20,7 @@ RULES_HASH = data.digest(RULES)
 RULES_V1_HASH = data.digest(RULES_V1)
 # 11 月 26 日开盘仍消费 25 日 v1 尾盘。v2 从 26 日尾盘交接链开始。
 CUTOFF_PRICE_GATE_FIRST_TAIL = '2026-11-26'
+TAIL_MINUTE_RETRY_DELAY = timedelta(minutes=1)
 
 
 def price_exclusion(price, limits, *, tail_max_pct=None):
@@ -90,6 +93,28 @@ def initial_result(stage, day, mode, input_by, clock):
                   candidates=[],excluded=[],unverified=[],candidate_count=None,candidate_coverage=False,
                   selected_codes=[],gaps=[],evaluation={'status':'not_run'},automation_runtime='unverified',
                   pk=dict(status='not_run', reason='未取得本时点完整候选，见本批缺口', rows=[], matches=[], total=None))
+
+
+def _tail_minute_retries(pending, cutoff, result):
+    if not pending:
+        return
+    start = cutoff + TAIL_MINUTE_RETRY_DELAY
+    deadline = cutoff + timedelta(seconds=data.LIVE_COLLECTION_GRACE_SECONDS)
+    wait = (start - datetime.now(data.TZ)).total_seconds()
+    if wait > 0:
+        time.sleep(wait)
+    entries = {}
+    result['tail_minute_retry'] = dict(not_before=start.isoformat(), deadline=deadline.isoformat(), stocks=entries)
+    for item, failure in pending:
+        current = datetime.now(data.TZ)
+        entry = dict(first_pass_reason=failure['reason'], first_pass_attempts=failure['source_attempts'])
+        entries[item['code']] = entry
+        if start <= current < deadline:
+            entry.update(started_at=current.isoformat(), status='source_failed')
+            yield item, entry
+        else:
+            entry['status'] = 'outside_window'
+            result['unverified'].append(failure)
 
 
 def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
@@ -181,9 +206,12 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
                     raise data.EvidenceError('收盘行情日期错位或重复')
                 close_quotes[code]=q
             result['close_source']=dict(source=quotes.source,date=cal['previous'],sha256=data.digest(quotes.data))
-        for item in universe:
+        defer_minutes = stage == 'tail' and mode == 'live'
+        pending = []
+        for item, retry in chain(((item, None) for item in universe), _tail_minute_retries(pending, cutoff, result)):
             row = {k:item[k] for k in ('code','name','height','industry') if k in item}
             code = row['code']
+            fetching_minutes = False
             try:
                 if code in suspensions['full_day']:
                     result['excluded'].append({**row, 'status':'excluded', 'reason':'同日已核验全天停牌',
@@ -211,6 +239,7 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
                     result['excluded'].append({**row,'status':'excluded','reason':'同日涨停幅度不属于普通10cm主板'})
                     continue
                 tail_max_pct = result['rules']['tail_max_pct'] if stage == 'tail' else None
+                minute_options = dict(fallback_round=1 if retry is None else 2) if defer_minutes else {}
                 if tail_price_gate:
                     def cutoff_exclusion(price):
                         if price_limits['down_limit'] - .005 <= price <= price_limits['up_limit'] + .005:
@@ -219,23 +248,28 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
 
                     proof = reference.get('cutoff_quote') if mode == 'live' else None
                     reason = cutoff_exclusion(proof['close']) if proof else None
-                    if not reason:
-                        minute = source.minutes(code, day, cutoff_time, mode, cutoff_exclusion=cutoff_exclusion)
-                        if minute['status'] == 'cutoff_exclusion':
-                            price = minute['cutoff_bar']['close']
-                            proof = dict(minute, kind='closed_minute_bar', close=price)
-                            reason = cutoff_exclusion(price)
-                            if reason is None:
-                                raise data.EvidenceError('截止价未通过排除判据')
-                    if reason:
-                        price = proof['close']
-                        result['excluded'].append(dict(
-                            row, status='excluded', reason=reason, price=price,
-                            pct_chg=round((price / price_limits['pre_close'] - 1) * 100, 4),
-                            limits=price_limits, reference_day=cal['previous'], cutoff_evidence=proof))
-                        continue
+                    minute_options['cutoff_exclusion'] = cutoff_exclusion
                 else:
-                    minute = source.minutes(code, day, cutoff_time, mode)
+                    proof, reason = None, None
+                if not reason:
+                    fetching_minutes = True
+                    minute = source.minutes(code, day, cutoff_time, mode, **minute_options)
+                    fetching_minutes = False
+                    if tail_price_gate and minute['status'] == 'cutoff_exclusion':
+                        price = minute['cutoff_bar']['close']
+                        proof = dict(minute, kind='closed_minute_bar', close=price)
+                        reason = cutoff_exclusion(price)
+                        if reason is None:
+                            raise data.EvidenceError('截止价未通过排除判据')
+                if reason:
+                    price = proof['close']
+                    result['excluded'].append(dict(
+                        row, status='excluded', reason=reason, price=price,
+                        pct_chg=round((price / price_limits['pre_close'] - 1) * 100, 4),
+                        limits=price_limits, reference_day=cal['previous'], cutoff_evidence=proof))
+                    if retry is not None:
+                        retry['status'] = 'excluded'
+                    continue
                 bars = minute['rows']
                 last = bars[-1]
                 pct = (last['close']/price_limits['pre_close']-1)*100
@@ -250,10 +284,21 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
                     result['excluded'].append({**row,'status':'excluded','reason':reason})
                 else:
                     result['candidates'].append(row)
+                if retry is not None:
+                    retry['status'] = 'excluded' if reason else 'complete'
             except (data.EvidenceError,KeyError,TypeError,ValueError) as exc:
                 reason = str(exc) if isinstance(exc,data.EvidenceError) else '股票证据结构非法'
-                result['unverified'].append({**row,'status':'unverified','reason':reason,
-                                             'source_attempts':getattr(exc,'attempts',[])})
+                failure = dict(row, status='unverified', reason=reason, source_attempts=getattr(exc,'attempts',[]))
+                if defer_minutes and retry is None and fetching_minutes and isinstance(exc, data.EvidenceError):
+                    pending.append((item, failure))
+                else:
+                    if retry is not None:
+                        failure['source_attempts'] = retry['first_pass_attempts'] + failure['source_attempts']
+                    result['unverified'].append(failure)
+        if pending:
+            order = {code: index for index, code in enumerate(result['universe_codes'])}
+            for key in ('candidates', 'excluded', 'unverified'):
+                result[key].sort(key=lambda row: order[row['code']])
         result['candidate_coverage']=not result['unverified']
         if result['candidate_coverage']:
             result['candidate_count']=len(result['candidates'])

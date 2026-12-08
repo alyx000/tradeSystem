@@ -115,6 +115,10 @@ def _book_level(fields: list[str], size_index: int) -> tuple[float | None, int |
     return price, size
 
 
+class _MinuteResponseError(ValueError):
+    """可写入回执的固定分钟校验原因。"""
+
+
 class SinaProvider(DataProvider):
     """新浪实时报价及近期未复权1分钟数据；非无限历史行情接口。"""
 
@@ -248,44 +252,59 @@ class SinaProvider(DataProvider):
                 resp = session.get(SINA_MINUTE_URL, params=dict(symbol=symbol,scale='1',ma='no',datalen=str(MINUTE_DEPTH)),
                                    timeout=REQUEST_TIMEOUT, allow_redirects=False)
                 if resp.status_code != 200:
-                    raise ValueError('http_failed')
+                    raise _MinuteResponseError(f'HTTP {resp.status_code}')
                 text = resp.text.strip()
                 if text.startswith('/*') and '*/' in text:
                     text = text.split('*/',1)[1].strip()
                 if not text.startswith('=(') or not text.endswith(');'):
-                    raise ValueError('invalid_wrapper')
-                raw = json.loads(text[2:-2])
-            if not isinstance(raw,list) or not raw or len(raw)>MINUTE_DEPTH:
-                raise ValueError('empty_or_invalid_response')
+                    raise _MinuteResponseError('响应格式异常')
+                try:
+                    raw = json.loads(text[2:-2])
+                except json.JSONDecodeError:
+                    raise _MinuteResponseError('响应不是有效 JSON') from None
+            if raw is None or raw == []:
+                raise _MinuteResponseError('响应无分钟记录')
+            if not isinstance(raw, list) or len(raw) > MINUTE_DEPTH:
+                raise _MinuteResponseError('分钟列表结构或行数异常')
             rows, seen = [], set()
             for bar in raw:
-                stamp = bar['day']
-                t = datetime.strptime(stamp,'%Y-%m-%d %H:%M:%S')
-                if t.strftime('%Y-%m-%d %H:%M:%S')!=stamp or t.second or stamp in seen:
-                    raise ValueError('invalid_timestamp')
+                stamp = bar.get('day') if isinstance(bar, dict) else None
+                try:
+                    t = datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+                except (TypeError, ValueError):
+                    raise _MinuteResponseError('分钟时间格式异常') from None
+                if t.strftime('%Y-%m-%d %H:%M:%S') != stamp or t.second:
+                    raise _MinuteResponseError('分钟时间格式异常')
+                if stamp in seen:
+                    raise _MinuteResponseError(f'分钟时间重复（{stamp}）')
                 seen.add(stamp)
                 if t.date().isoformat()!=trade_date:
                     continue
                 row = dict(ts_code=stock_code,trade_time=stamp)
                 for key,src in [('open','open'),('high','high'),('low','low'),('close','close'),('vol','volume'),('amount','amount')]:
-                    if isinstance(bar[src],bool):
-                        raise ValueError('invalid_number')
-                    value=float(bar[src])
+                    if src not in bar:
+                        raise _MinuteResponseError(f'缺少分钟字段 {src}（{stamp}）')
+                    try:
+                        value = float(bar[src]) if not isinstance(bar[src], bool) else math.nan
+                    except (TypeError, ValueError, OverflowError):
+                        value = math.nan
                     if not math.isfinite(value) or value<0 or (key in ('open','high','low','close') and value==0):
-                        raise ValueError('invalid_number')
+                        raise _MinuteResponseError(f'分钟字段 {src} 数值异常（{stamp}）')
                     row[key]=value
                 if not row['low']<=min(row['open'],row['close'])<=max(row['open'],row['close'])<=row['high']:
-                    raise ValueError('invalid_ohlc')
+                    raise _MinuteResponseError(f'分钟开高低收关系异常（{stamp}）')
                 rows.append(row)
             if not rows:
-                raise ValueError('target_day_unavailable')
+                raise _MinuteResponseError(f'目标日 {trade_date} 无分钟记录')
             return DataResult(sorted(rows,key=lambda r:r['trade_time']),source,source_url=SINA_MINUTE_URL,
                               timeliness=Timeliness.RECENT,
                               note='未复权；volume股/amount元；身份绑定请求参数'+symbol+
                                    '；最近1970根，缺分钟不补齐；首根可能含开盘竞价，按新浪分桶，不与其他源逐分钟量额混用')
+        except _MinuteResponseError as exc:
+            return DataResult(None, source, error=f'新浪分钟：{exc}')
         except Exception as exc:
             # 只输出类型，避免代理异常泄露地址中的账户信息。
-            return DataResult(None,source,error='新浪分钟来源失败或目标日不可用：'+type(exc).__name__)
+            return DataResult(None, source, error='新浪分钟请求失败：' + type(exc).__name__)
 
     def get_realtime_quotes(self, codes: list[str], include_book: bool = False) -> DataResult:
         """批量获取实时行情。

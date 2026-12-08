@@ -63,6 +63,15 @@ def test_reject_bad_minute_source(monkeypatch,bad):
     p,s=provider(monkeypatch,rows)
     result=p.get_stock_minutes('600715,sz000001.SH' if bad=='bad_identity' else CODE,DAY)
     assert not result.success and result.data is None
+    reason = {
+        'missing_amount': '缺少分钟字段 amount', 'duplicate': '分钟时间重复',
+        'nonfinite': '分钟字段 volume 数值异常', 'negative': '分钟字段 amount 数值异常',
+        'ohlc': '分钟开高低收关系异常', 'boolean': '分钟字段 open 数值异常',
+        'stamp': '分钟时间格式异常', 'empty': '响应无分钟记录',
+        'wrong_day': f'目标日 {DAY} 无分钟记录', 'truncated': '分钟列表结构或行数异常',
+        'bad_identity': '分钟请求代码或日期非法',
+    }
+    assert reason[bad] in result.error
     if bad=='bad_identity':assert not s.calls
 
 
@@ -285,6 +294,17 @@ def test_live_retry_uses_one_complete_response_with_audit(monkeypatch):
     assert len(calls)==2 and len(primary)==1 and r['attempt']==2
     assert all(b['close']==4 and b['vol']==200 for b in r['rows'])
     assert r['attempts'][-1]['attempt']==1 and r['attempts'][-1]['raw_sha256']
+
+
+def test_live_tail_can_defer_second_fallback_round(monkeypatch):
+    source, calls, primary, clock = retry_source(monkeypatch, [response(bars()[1:]), response(bars())])
+    started = clock[0]
+    with pytest.raises(data.EvidenceError, match='9/10'):
+        source.minutes(CODE, DAY, '09:40', 'live', fallback_round=1)
+    assert calls == [started] and clock[0] == started
+    clock[0] += timedelta(minutes=1)
+    recovered = source.minutes(CODE, DAY, '09:40', 'live', fallback_round=2)
+    assert calls == [started, clock[0]] and len(primary) == 1 and recovered['attempt'] == 2
 
 
 @pytest.mark.parametrize('expire_on_call', [1, 3])
