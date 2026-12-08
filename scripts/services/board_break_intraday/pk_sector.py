@@ -12,10 +12,11 @@ from services.intraday_events.archive import read_report
 from services.intraday_events.sources import eligible
 from services.intraday_monitor.guards import quote_datetime
 from .data import TZ, digest, number
+from .windows import OPEN_STAGES, WINDOWS
 
 
 ROOT = Path(__file__).resolve().parents[3] / 'data/reports/intraday-events'
-BASIS = {'tail': '参考昨收至板块快照', 'open-review': '同日开盘至板块快照'}
+BASIS = {'tail': '参考昨收至板块快照', **dict.fromkeys(OPEN_STAGES, '同日开盘至板块快照')}
 
 
 def _local(value):
@@ -55,7 +56,7 @@ def _industry_map(context, universe):
     if source['source'] != 'tushare:index_member_all' or source['sha256'] != digest(raw):
         raise ValueError('冻结行业映射来源或哈希未核验')
     mapping = context['industry_map']
-    if not mapping or not set(mapping).issubset(universe):
+    if not isinstance(mapping, dict) or not set(mapping).issubset(universe):
         raise ValueError('当日冻结行业映射缺失或范围不符')
     verified = {}
     for raw_code, original in raw.items():
@@ -68,7 +69,11 @@ def _industry_map(context, universe):
             if code in verified:
                 raise ValueError('冻结申万二级原始成员身份重复')
             verified[code] = label
-    if verified != mapping:
+    # 盘中异动在有未映射证券时停用整张派生表，但保留同次冻结的原始映射与缺口名单。
+    missing = sorted(universe - verified.keys())
+    if not mapping and verified and missing and missing == context.get('unmapped_codes'):
+        return verified
+    if not verified or verified != mapping:
         raise ValueError('冻结申万二级行业与原始映射不符')
     return mapping
 
@@ -156,13 +161,14 @@ def _extract(folder, receipt, captured, cutoff, start, evidence):
     if not universe or len(universe) != len(context['universe']):
         raise ValueError('板块样本范围缺失或重复')
     mapping = _industry_map(context, universe)
-    changes, earliest, latest = _returns(snapshot, universe, start, captured, evidence['stage'] == 'open-review')
+    changes, earliest, latest = _returns(snapshot, universe, start, captured, evidence['stage'] in OPEN_STAGES)
     by_code = _sectors([row['code'] for row in evidence['candidates']], universe, mapping, changes)
     return dict(status='complete' if all(r['status'] == 'complete' for r in by_code.values()) else 'partial',
                 captured_at=captured.isoformat(), quote_range=[earliest, latest], basis=BASIS[evidence['stage']],
                 path=str((folder / 'report.json').resolve()), report_sha256=receipt['sha256'],
                 raw_sha256=snapshot['raw_sha256'], industry_sha256=context['sources']['industry']['sha256'],
                 source=snapshot['source'], archive_status=report['status'], valid=len(changes), expected=len(universe),
+                mapped_count=len(mapping), unmapped_codes=sorted(universe - mapping.keys()),
                 reason='', by_code=by_code)
 
 
@@ -170,11 +176,9 @@ def load_sector(evidence, *, root=None, report_path=None):
     """读取一次同日归档，为全体候选生成同一时点板块证据；也可指定原始报告。"""
     day, stage = evidence['date'], evidence['stage']
     cutoff = _local(evidence['cutoff'])
-    expected = time(9, 40) if stage == 'open-review' else time(14, 50)
-    if stage not in BASIS or cutoff.date().isoformat() != day or cutoff.time() != expected:
+    if stage not in WINDOWS or cutoff.date().isoformat() != day or cutoff.time() != time.fromisoformat(WINDOWS[stage].cutoff):
         raise ValueError('板块证据请求与阶段截止时点不符')
-    start = cutoff.replace(hour=9 if stage == 'open-review' else 13,
-                           minute=30 if stage == 'open-review' else 0)
+    start = cutoff.replace(hour=9, minute=30) if stage in OPEN_STAGES else cutoff.replace(hour=13, minute=0)
     directory = (Path(root) if root is not None else ROOT) / day
     paths = [Path(report_path)] if report_path is not None else directory.glob('*/report.json')
     candidates, errors = [], []

@@ -10,15 +10,19 @@ from time import sleep
 from zoneinfo import ZoneInfo
 
 
-SHANGHAI = ZoneInfo("Asia/Shanghai")
-CUTOFF_TIMES = {"tail": (14, 50), "open-review": (9, 40)}
 MAX_WAIT = timedelta(minutes=12)  # Wake seven minutes early, with up to five minutes of jitter.
 MAIN = Path(__file__).resolve().parents[1] / "main.py"
+if __package__ in (None, ""):
+    sys.path.insert(0, str(MAIN.parent))
+
+from services.board_break_intraday.windows import WINDOWS
+
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def wait_for_cutoff(clock, pause, stage="tail"):
     now = clock()
-    hour, minute = CUTOFF_TIMES[stage]
+    hour, minute = map(int, WINDOWS[stage].cutoff.split(':'))
     cutoff = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     while now < cutoff:
         remaining = cutoff - now
@@ -33,7 +37,8 @@ def wait_for_cutoff(clock, pause, stage="tail"):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="按北京时间等待尾盘或开盘复核时点", allow_abbrev=False)
-    parser.add_argument("--stage", choices=CUTOFF_TIMES, default="tail", help="tail 为 14:50 尾盘，open-review 为 09:40 开盘复核")
+    parser.add_argument("--stage", choices=WINDOWS, default="tail",
+                        help="扫描阶段（09:35、09:40 开盘复核或 14:50 尾盘）")
     parser.add_argument("--push", action="store_true", help="将本次正式扫描结果推送到钉钉")
     args = parser.parse_args(argv)
     clock = partial(datetime.now, SHANGHAI)

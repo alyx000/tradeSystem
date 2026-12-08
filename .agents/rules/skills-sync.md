@@ -7,7 +7,7 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 
 2026-11-28 板块节奏按报告事实日对齐开放日，分别展示 5/10 日指数区间收益、上榜日涨幅合计与各自覆盖。模型读取同一口径，旧档合计保留原口径标识。盘后和晚间任务停用 Obsidian 自动导出，手工使用 `obsidian` 或 `make today-obsidian`。
 
-盘中断板复核由现有自动化在北京时间 09:33 唤醒，计时器到 09:40 后交给原 `board-break open-review`。10 点前百亿扫描复用当日核验的沪深北股票名单，每轮独立取实时报价，缺行情时列已核验命中并标明覆盖不足。
+盘中断板复核的 `open-review-5m` 与 `open-review` 分别在北京时间 09:35、09:40 执行。调整 CLI 或阶段规则时同步 market-tasks、Skills 索引和 [盘中断板反包文档](../../docs/board-break-intraday.md)。10 点前百亿扫描复用当日核验的沪深北股票名单，每轮独立取实时报价，缺行情时列已核验命中并标明覆盖不足。
 
 2026-12-06 大金重工类量价观察改用钉钉短卡。手机最多点名三只，保留当日 A/B 数量、相对同板块量能、连续放量和必要缺口。完整名单及形态跟踪继续归档。仓库入口为 `tools.volume_buildup.deliver_enriched`，使用已核验当日底稿，正文 SHA 去重。见 `docs/volume-buildup.md`。
 

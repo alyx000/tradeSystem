@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.board_break_intraday import data, llm, service, store
+from services.board_break_intraday import data, llm, opening_comparison, service, store
+from providers.base import DataResult
 
 DAY='2026-11-12'
 NEXT='2026-11-13'
@@ -104,6 +105,73 @@ def test_tail_to_open_immutable_batch(wired,tmp_path):
     for report in (tail, morning):
         assert report['pk']['status'] == 'complete'
         assert [(r['code'], r['rank'], r['wins']) for r in report['pk']['rows']] == [(CODE, 1, 0)]
+
+
+def test_both_live_openings_use_same_tail_and_their_own_closed_bars(wired, tmp_path, monkeypatch):
+    Source, evaluator, _ = wired
+    parent_day, review_day = '2026-12-02', '2026-12-03'
+    monkeypatch.setattr(data, 'calendar', lambda conn, day: dict(
+        is_open=True, previous='2026-12-01' if day == parent_day else parent_day))
+
+    def scan(stage, day, time):
+        return service.run(None, stage=stage, day=day, mode='live', input_by='USER', root=tmp_path,
+                           handwritten_root=tmp_path, source_factory=Source, evaluator=evaluator,
+                           now=datetime.fromisoformat(f'{day}T{time}+08:00'))
+
+    parent = scan('tail', parent_day, '14:50:00')
+    manifest = store.save(tmp_path, parent, '正式尾盘')
+    for stage, minute, length in (('open-review-5m', '09:35', 5), ('open-review', '09:40', 10)):
+        review = scan(stage, review_day, minute + ':00')
+        assert review['status'] == 'complete'
+        assert review['parent_validation']['manifest'] == str(manifest)
+        assert review['parent_validation']['sha256'] == store.load(manifest)[1]
+        assert review['parent']['candidate_codes'] == review['selected_codes'] == [CODE]
+        times = [bar['time'][11:16] for bar in review['model_input']['candidates'][0]['minute']['rows']]
+        assert times == [f'09:{m}' for m in range(31, 31 + length)]
+        assert store.save(tmp_path, review, service.render(review)).parents[1].name == stage
+    comparison = review['opening_comparison']
+    assert comparison['status'] == 'complete' and comparison['compared'] == 5
+    assert comparison['changes'] == comparison['gaps'] == []
+    assert comparison['ranks'][0]['before'] == comparison['ranks'][0]['after'] == 1
+
+
+def test_opening_overlap_requires_same_source_parent_and_verified_baseline(wired, tmp_path):
+    parent = run(wired, tmp_path)
+    path = store.save(tmp_path, parent, '原尾盘')
+    five = run(wired, tmp_path, 'open-review-5m', NEXT, batch=path)
+    ten = run(wired, tmp_path, 'open-review', NEXT, batch=path)
+    assert ten['status'] == 'complete' and ten['opening_comparison']['status'] == 'unavailable'
+    manifest = store.save(tmp_path, five, '五分钟')
+    minute = ten['candidates'][0]['minute']
+    bar = minute['rows'][4]
+    bar.update(vol=101, amount=101 * bar['close'])
+    comp = opening_comparison.compare(tmp_path, ten)
+    assert comp['compared'] == 5 and comp['changes'][0]['time'].endswith('09:35:00')
+    assert comp['changes'][0]['fields']['vol'] == [100, 101]
+    assert set(comp['changes'][0]['fields']) == {'vol', 'amount'}
+    minute['amount_unit'] = 'unknown'
+    comp = opening_comparison.compare(tmp_path, ten)
+    assert comp['status'] == 'partial' and comp['ranks'][0]['after'] == 1
+    assert comp['gaps'][0]['code'] == CODE and comp['compared'] == 0
+    minute['amount_unit'] = 'CNY'
+    minute['source'] = 'different'
+    comp = opening_comparison.compare(tmp_path, ten)
+    assert comp['status'] == 'partial' and comp['changes'] == [] and comp['compared'] == 0
+    ten['parent']['sha256'] = 'different'
+    assert '同一父尾盘' in opening_comparison.compare(tmp_path, ten)['reason']
+    manifest.with_name('report.md').write_text('修改过')
+    assert '哈希' in opening_comparison.compare(tmp_path, ten)['reason']
+
+
+@pytest.mark.parametrize('time', ['09:34:59', '09:38:01'])
+def test_five_minute_live_gate_blocks_early_or_late_market_requests(wired, tmp_path, time):
+    result = service.run(
+        None, stage='open-review-5m', day=NEXT, mode='live', input_by='USER',
+        root=tmp_path, handwritten_root=tmp_path, source_factory=lambda: pytest.fail('错过时窗仍取价'),
+        now=datetime.fromisoformat(f'{NEXT}T{time}+08:00'),
+    )
+    assert result['status'] == 'skipped'
+    assert result['candidate_count'] is None and result['evaluation']['status'] == 'not_run'
 
 
 def test_tail_exact_quote_can_exclude_before_minutes(wired, tmp_path):
@@ -310,7 +378,8 @@ def test_morning_reverses_tail_rank_from_its_own_ten_bars(wired, tmp_path, monke
         assert result['pk']['total'] == len(result['pk']['matches']) == 1
 
 
-def test_open_excludes_close_reseal(wired,tmp_path,monkeypatch):
+@pytest.mark.parametrize('stage', ['open-review-5m', 'open-review'])
+def test_open_excludes_close_reseal(wired,tmp_path,monkeypatch,stage):
     tail=run(wired,tmp_path);manifest=store.save(tmp_path,tail,'tail')
     Source,evaluator,ctx=wired
     class Resealed(Source):
@@ -319,20 +388,27 @@ def test_open_excludes_close_reseal(wired,tmp_path,monkeypatch):
             self.provider.get_market_daily_quotes=lambda d:SimpleNamespace(success=True,source='test',data=[dict(ts_code=CODE,trade_date=d,close=11)])
         def minutes(self,*args):raise AssertionError('回封者不能进入分钟评估')
     monkeypatch.setattr(data,'limit_rows',lambda raw,*a:[dict(code=CODE)])
-    r=run((Resealed,evaluator,ctx),tmp_path,'open-review',NEXT,batch=manifest)
+    r=run((Resealed,evaluator,ctx),tmp_path,stage,NEXT,batch=manifest)
     assert r['status']=='complete' and r['candidate_count']==0
     assert r['excluded'][0]['close_check']['resealed'] is True
 
 
-def test_open_does_not_reapply_six_percent(wired,tmp_path):
+@pytest.mark.parametrize('stage', ['open-review-5m', 'open-review'])
+@pytest.mark.parametrize(('price', 'exclusion'), [(10.8, None), (11, '截止时点涨停'), (9, '截止时点跌停')])
+def test_open_excludes_price_limits_without_reapplying_six_percent(wired,tmp_path,stage,price,exclusion):
     tail=run(wired,tmp_path);manifest=store.save(tmp_path,tail,'tail')
     Source,evaluator,ctx=wired
     class Strong(Source):
         def minutes(self,code,d,cutoff,mode):
-            raw = minutes(d,cutoff,10.8)
+            raw = minutes(d,cutoff,price)
             return dict(data.normalize_minutes(raw,code,d,cutoff), source='test', raw_sha256=data.digest(raw))
-    r=run((Strong,evaluator,ctx),tmp_path,'open-review',NEXT,batch=manifest)
-    assert r['candidate_count']==1 and r['candidates'][0]['pct_chg']==8
+    r=run((Strong,evaluator,ctx),tmp_path,stage,NEXT,batch=manifest)
+    assert r['status'] == 'complete'
+    if exclusion:
+        assert r['candidate_count'] == 0 and r['excluded'][0]['reason'] == exclusion
+        assert r['evaluation']['status'] == r['pk']['status'] == 'not_needed'
+    else:
+        assert r['candidate_count'] == 1 and r['candidates'][0]['pct_chg'] == 8
 
 
 def test_source_failure_not_empty_and_no_llm(wired,tmp_path):
@@ -451,7 +527,8 @@ def test_llm_rejects_invented_quote_and_extra_code(wired,tmp_path):
 
 
 def test_delivery_once_and_failures_observable(wired,tmp_path):
-    r=run(wired,tmp_path);r['mode']='live'
+    r=run(wired,tmp_path)
+    r.update(mode='live', started_at=r['cutoff'])
     manifest=store.save(tmp_path,r,service.render(r));sent=[]
     class Pusher:
         def initialize(self):return True
@@ -703,7 +780,10 @@ def test_cli_push_noncomplete_preserves_receipt(wired,tmp_path,monkeypatch,capsy
     monkeypatch.setattr(cli,'DEFAULT_OUTPUT',tmp_path)
     monkeypatch.setattr(cli,'get_readonly_connection',lambda:SimpleNamespace(close=lambda:None))
     monkeypatch.setattr(cli.service,'run',lambda *a,**k:result)
-    monkeypatch.setattr(cli.store,'deliver',lambda *a:pytest.fail('不能发送不完整结果'))
+    def delivery(root, manifest, input_by):
+        assert store.load(manifest)[0]['status'] == status and input_by == 'USER'
+        return dict(status='sent',message_kind='status')
+    monkeypatch.setattr(cli.store,'deliver',delivery)
     args=build_parser().parse_args(['board-break','tail','--date',DAY,'--push','--input-by','USER','--json'])
     if code:
         with pytest.raises(SystemExit) as ex:cli.handle(args)
@@ -712,11 +792,35 @@ def test_cli_push_noncomplete_preserves_receipt(wired,tmp_path,monkeypatch,capsy
     response=json.loads(capsys.readouterr().out)
     assert response['status']==status and Path(response['manifest']).exists()
     assert response['pk']['rows'] == result['pk']['rows']
-    assert response['delivery']['status']=='not_sent'
+    assert response['delivery']==dict(status='sent',message_kind='status')
+
+
+@pytest.mark.parametrize('stage,cutoff', [('open-review-5m', '09:35'), ('open-review', '09:40')])
+def test_cli_readonly_db_failure_keeps_status_and_delivery(tmp_path, monkeypatch, capsys, stage, cutoff):
+    from cli import board_break
+    from cli import board_break_intraday as cli
+    from main import build_parser
+    def unavailable():
+        raise cli.sqlite3.OperationalError('connection details')
+    def delivery(root, manifest, input_by):
+        result, _ = store.load(manifest)
+        assert result['status'] == 'source_failed' and result['candidate_count'] is None
+        assert result['evaluation']['status'] == 'not_run'
+        assert result['stage'] == stage and result['cutoff'][11:16] == cutoff
+        return dict(status='sent')
+    monkeypatch.setattr(cli, 'DEFAULT_OUTPUT', tmp_path)
+    monkeypatch.setattr(cli, 'get_readonly_connection', unavailable)
+    monkeypatch.setattr(cli.store, 'deliver', delivery)
+    args = build_parser().parse_args(['board-break', stage, '--push', '--input-by', 'USER', '--json'])
+    with pytest.raises(SystemExit) as exc:
+        board_break.handle_command({}, args)
+    assert exc.value.code == 1
+    response = json.loads(capsys.readouterr().out)
+    assert response['delivery']['status'] == 'sent' and '数据库连接失败' in response['gaps'][0]
 
 
 @pytest.mark.parametrize('case,status,reason', [
-    ('expired', 'failed', '10分钟'),
+    ('early', 'failed', '时点开始后'),
     ('missing_config', 'failed', '配置'),
     ('error', 'unknown', '回执未确认'),
     ('unconfirmed', 'not_sent', '窗口已过'),
@@ -726,7 +830,7 @@ def test_cli_delivery_error_keeps_complete_manifest(wired, tmp_path, monkeypatch
     from main import build_parser
 
     result = run(wired, tmp_path)
-    result['mode'] = 'live'
+    result.update(mode='live', started_at=result['cutoff'])
     monkeypatch.setattr(cli, 'DEFAULT_OUTPUT', tmp_path)
     monkeypatch.setattr(cli, 'get_readonly_connection', lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(cli.service, 'run', lambda *args, **kwargs: result)
@@ -737,7 +841,7 @@ def test_cli_delivery_error_keeps_complete_manifest(wired, tmp_path, monkeypatch
             raise OSError('sensitive-url')
         if case == 'unconfirmed':
             return dict(status='not_sent', reason='窗口已过')
-        clock = datetime.fromisoformat(result['cutoff']) + timedelta(minutes=11 if case == 'expired' else 1)
+        clock = datetime.fromisoformat(result['cutoff']) + timedelta(minutes=-1 if case == 'early' else 1)
         return deliver(*args, pusher_factory=lambda: SimpleNamespace(initialize=lambda: False), now=clock)
 
     monkeypatch.setattr(cli.store, 'deliver', fake_delivery)

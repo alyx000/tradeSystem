@@ -3,7 +3,8 @@
 from collections import Counter
 from html import escape
 
-from .pk import POLICY
+from .pk import POLICY, POLICY_FIVE_MINUTES
+from .windows import WINDOWS
 
 
 def _cell(value):
@@ -74,9 +75,9 @@ def _window_table(pk):
     evidence = pk["evidence"]
     by_code = evidence.get("sector", {}).get("by_code", {})
     cards = {r["code"]: r for r in evidence["candidates"]}
-    window = "尾盘30分钟" if evidence["stage"] == "tail" else "开盘10分钟"
+    setup = WINDOWS[evidence["stage"]]
     lines = ["", "### 行业、承接与走势", "",
-             f"|候选|行业（有效同行数）|行业中位涨跌|同行上涨占比|均价线上方分钟额占比|上涨分钟额占比|{window}涨跌|距窗口高点|最后5分钟|",
+             f"|候选|行业（有效同行数）|行业中位涨跌|同行上涨占比|均价线上方分钟额占比|上涨分钟额占比|{setup.trend_label}涨跌|距窗口高点|最后{setup.recent_minutes}分钟|",
              "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for row in pk["rows"]:
         code = row["code"]
@@ -94,7 +95,7 @@ def _window_table(pk):
             else:
                 sector_values.append(_percent(industry.get(point)))
         metrics = [_percent(card.get(key)) for key in ("above_vwap_amount_pct", "upbar_amount_pct",
-                   "trend_window_pct", "trend_from_high_pct", "last_5m_pct")]
+                   "trend_window_pct", "trend_from_high_pct", setup.recent_key)]
         lines.append("|" + "|".join([_cell(row["name"]), label, *sector_values, *metrics]) + "|")
     lines += ["", "承接从 09:32 累计，以可比分钟成交额为分母。按每分钟收盘相对累计成交均价、"
               "相对上一有成交分钟收盘的位置归类，可用于比较价格与成交额的配合。"]
@@ -111,10 +112,10 @@ def render_rows(result):
     if pk is None:
         return _observations_table([*candidates.values(), *remaining], verdicts)
 
-    stage = "14:50 尾盘" if result["stage"] == "tail" else "09:40 开盘复核"
+    stage = "09:40 开盘复核" if result["stage"] == "open-review" else WINDOWS[result["stage"]].title
     matches = [match for match in pk.get("matches", []) if match["state"] == "valid"]
     lines = ["", f"## {stage} PK 排名 [判断]", ""]
-    current = pk.get("policy") == POLICY
+    current = pk.get("policy") in {POLICY, POLICY_FIVE_MINUTES}
     if current:
         lines.extend(_sector_summary(pk))
     if pk["status"] == "complete":

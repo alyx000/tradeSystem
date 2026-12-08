@@ -10,13 +10,14 @@ from services.board_break_intraday import data, push_report, store
 
 def report(count=2, stage='tail'):
     day = '2026-11-27'
-    slot = '14:50' if stage == 'tail' else '09:40'
+    slot = {'tail': '14:50', 'open-review-5m': '09:35', 'open-review': '09:40'}[stage]
     candidates = [dict(code=f'{600000+i}.SH', name=f'候选{i}') for i in range(count)]
     rows = [dict(**r, rank=i+1, wins=count-i-1, losses=i,
                  reason=f"共{count-i-1}胜{i}负。对手交手中按行业与承接裁决")
             for i, r in enumerate(candidates)]
     verdicts = [dict(code=r['code'], assessment='不纳入', reason='缺少前排证据') for r in candidates]
-    sector = dict(captured_at=day + ('T14:46:36+08:00' if stage == 'tail' else 'T09:38:12+08:00'))
+    sector_time = {'tail': '14:46:36', 'open-review-5m': '09:32:12', 'open-review': '09:38:12'}[stage]
+    sector = dict(captured_at=f'{day}T{sector_time}+08:00')
     return dict(stage=stage, date=day, cutoff=f'{day}T{slot}:00+08:00', mode='live', status='complete',
                 candidates=candidates, candidate_count=count, candidate_coverage=True, selected_codes=[],
                 pk=dict(rows=rows, evidence=dict(sector=sector), status='complete' if count else 'not_needed'),
@@ -37,6 +38,20 @@ class Pusher:
         ok = len(self.calls) != self.fail_on
         self.platform = dict(http_status=200, errcode=0 if ok else 310000)
         return ok
+
+
+def test_first_screen_shows_rank_movement_revision_and_specific_empty_reason():
+    r = report(stage='open-review')
+    r['context'] = dict(handwritten=dict(raw='只记录指数', date='2026-11-26'))
+    r['parent'] = dict(selected_codes=[r['candidates'][0]['code']])
+    r['opening_comparison'] = dict(status='complete', ranks=[
+        dict(name='候选0', before=2, after=1), dict(name='候选1', before=1, after=2)],
+        compared=10, gaps=[], changes=[dict(name='候选0', time='2026-11-27 09:35:00', fields={'vol': [1, 2]})])
+    msg, = push_report.messages(r)
+    first = msg.split('**第1名')[0]
+    assert '候选0 2→1' in first and '候选1 1→2' in first
+    assert '重叠 10 根，1 根有变化' in first and '候选0 09:35 量' in first
+    assert '手写复盘未点名这 2 只' in first and '尾盘仅观察候选0' in first
 
 
 def deliver(tmp_path, r, pusher):
@@ -95,6 +110,56 @@ def test_empty_coverage_sends_one_brief_and_deduplicates(tmp_path):
     assert deliver(tmp_path, r, pusher)['status'] == 'sent'
     assert '数值候选 0 只' in pusher.calls[0][1]
     assert deliver(tmp_path, r, pusher)['status'] == 'already_attempted' and len(pusher.calls) == 1
+
+
+def test_opening_windows_send_independently_and_each_only_once(tmp_path):
+    pusher = Pusher()
+    for stage, title in [('open-review-5m', '09:35 开盘五分钟复核'), ('open-review', '09:40 开盘十分钟复核')]:
+        r = report(stage=stage)
+        receipt = deliver(tmp_path, r, pusher)
+        assert receipt['status'] == 'sent' and receipt['pages_sent'] == 1
+        assert Path(receipt['receipt']).name == f"{r['date']}-{stage}-result.json"
+        assert title in pusher.calls[-1][0]
+        assert deliver(tmp_path, r, pusher)['status'] == 'already_attempted'
+    assert len(pusher.calls) == 2
+
+
+@pytest.mark.parametrize('status', ['complete', 'partial'])
+def test_five_minute_notice_shows_result_and_shared_pk_basis_once(tmp_path, status):
+    r, pusher = report(stage='open-review-5m'), Pusher()
+    r['status'] = status
+    if status == 'partial':
+        r['gaps'] = ['原尾盘批次未通过完整评估，今早不升级为正式符合']
+    a, b = [row['code'] for row in r['candidates']]
+    r['pk']['matches'] = [dict(a=a, b=b, state='valid', winner=a, decision='sector_dominance')]
+    r['pk']['evidence']['sector']['by_code'] = {a: dict(industry='化学原料')}
+    r['evaluation']['response']['environment'] = '不适合'
+    for row, verdict in zip(r['pk']['rows'], r['evaluation']['response']['candidates']):
+        row['reason'] = '行业快照及全部逐场数值。' * 40
+        verdict['reason'] = '环境否决。' + '逐条解释筹码、手写复盘与分时路径。' * 40
+
+    receipt = deliver(tmp_path, r, pusher)
+    assert receipt['message_kind'] == ('report' if status == 'complete' else 'status')
+    body = pusher.calls[0][1]
+    assert body.index('数值候选 2 只') < body.index('第1名')
+    assert '09:32:12' in body and body.count('化学原料中位涨幅与上涨占比均领先') == 1
+    assert '第1名　候选0（600000.SH）** · 1 胜 0 负 · 不纳入' in body
+    assert '第2名　候选1（600001.SH）** · 0 胜 1 负 · 不纳入' in body
+    assert '全部逐场数值' not in body and '逐条解释筹码' not in body
+    if status == 'partial':
+        assert '正式观察名单未确认' in body and '正式观察 0 只' not in body
+        assert body.index('候选已核验') < body.index('缺口｜上一交易日尾盘评估证据不全') < body.index('第1名')
+    else:
+        assert body.index('正式观察 0 只') < body.index('第1名')
+
+
+def test_mismatched_opening_cutoff_cannot_send_or_claim_slot(tmp_path):
+    r = report(stage='open-review-5m')
+    r['cutoff'] = r['cutoff'].replace('09:35', '09:40')
+    pusher = Pusher()
+    with pytest.raises(data.EvidenceError):
+        deliver(tmp_path, r, pusher)
+    assert not pusher.calls and not (tmp_path / 'delivery').exists()
 
 
 @pytest.mark.parametrize('defect', ['coverage', 'count', 'incomplete', 'missing_row', 'no_verdict'])
@@ -179,17 +244,55 @@ def test_check_window_before_first_and_each_subsequent_page(tmp_path, monkeypatc
     for row in r['pk']['rows']:
         row['reason'] += '行业数据相近，承接与走势同向。' * 24
     cutoff = datetime.fromisoformat(r['cutoff'])
-    ticks = iter([cutoff] * (1 + pages_before_timeout) + [cutoff + timedelta(seconds=601)])
+    ticks = iter([cutoff] * (1 + pages_before_timeout))
+    expired = cutoff + timedelta(seconds=601)
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return next(ticks)
+            return next(ticks, expired)
     manifest = store.save(tmp_path, r, '已核验报告')
     monkeypatch.setattr(store, 'datetime', Clock)
     receipt = store.deliver(tmp_path, manifest, 'launchd', pusher_factory=lambda: pusher)
+    if pages_before_timeout == 0:
+        assert receipt['message_kind'] == 'status' and receipt['status'] == 'sent'
+        assert len(pusher.calls) == 1 and '延迟通知' in pusher.calls[0][1] and '第1名' not in pusher.calls[0][1]
+        intent = json.loads((tmp_path / 'delivery' / f"{r['date']}-tail.json").read_text())
+        assert intent['message_kind'] == 'status' and intent['pages_total'] == 1
+        return
     assert len(pusher.calls) == receipt['pages_sent'] == receipt['pages_attempted'] == pages_before_timeout
     assert receipt['status'] == 'failed' and receipt['pages'][-1]['status'] == 'not_sent'
     assert receipt['pages_unattempted'] == receipt['pages_total'] - pages_before_timeout
+
+
+@pytest.mark.parametrize('elapsed', [timedelta(seconds=601), timedelta(days=1)])
+def test_recheck_clock_after_saving_delivery_intent(tmp_path, monkeypatch, elapsed):
+    r, pusher = report(stage='open-review-5m'), Pusher()
+    cutoff = datetime.fromisoformat(r['cutoff'])
+    manifest = store.save(tmp_path, r, '已核验报告')
+    current = cutoff
+    fsync = store.os.fsync
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current
+
+    def flush(fd):
+        nonlocal current
+        fsync(fd)
+        current = cutoff + elapsed
+
+    monkeypatch.setattr(store, 'datetime', Clock)
+    monkeypatch.setattr(store.os, 'fsync', flush)
+    receipt = store.deliver(tmp_path, manifest, 'launchd', pusher_factory=lambda: pusher)
+    if elapsed.days:
+        assert not pusher.calls and receipt['pages_attempted'] == 0
+        assert receipt['status'] == 'failed'
+    else:
+        assert receipt['status'] == 'sent' and receipt['message_kind'] == 'status'
+        assert len(pusher.calls) == 1 and '延迟通知' in pusher.calls[0][1] and '第1名' not in pusher.calls[0][1]
+        intent = json.loads((tmp_path / 'delivery' / f"{r['date']}-open-review-5m.json").read_text())
+        assert intent['message_kind'] == 'status' and intent['pages_total'] == receipt['pages_total']
 
 
 def test_interrupted_delivery_keeps_its_slot_marker(tmp_path):
@@ -203,3 +306,92 @@ def test_interrupted_delivery_keeps_its_slot_marker(tmp_path):
     retry = deliver(tmp_path, r, pusher)
     assert retry['status'] == 'already_attempted' and not pusher.calls
     assert json.loads(Path(retry['receipt']).read_text())['status'] == 'attempting'
+
+
+def test_partial_minutes_show_known_candidates_and_source_coverage(tmp_path):
+    r, pusher = report(104), Pusher()
+    r.update(status='partial', candidate_coverage=False, candidate_count=None,
+             excluded=[{'name': '排除对象'}] * 21,
+             gaps=['1只原始对象证据未完成，候选总数未计算', 'LLM未完成有效结构化评估'],
+             unverified=[dict(code='002197.SZ', name='证通电子', source_attempts=[
+                 dict(source='sina:1min', reason='分钟覆盖224/230'),
+                 dict(source='tdx:1min', reason='窗口覆盖229/230，首缺2026-11-27 11:30:00')])])
+    r['evaluation'] = dict(status='not_run', reason='候选覆盖不完整')
+    # 即使有残留 PK 行，只要候选未核全也不能出名次。
+    receipt = deliver(tmp_path, r, pusher)
+    body = pusher.calls[0][1]
+    assert receipt['status'] == 'sent' and receipt['report_status'] == 'partial' and receipt['pages_sent'] == 1
+    assert all(value in body for value in ('候选总数未计算', '已通过数值初筛 104 只', '已核验排除 21 只', '待核 1 只',
+               '证通电子（002197.SZ）', '224/230', '229/230', 'PK 排名未计算', '初筛名单和逐股凭据见本地报告'))
+    assert all(value not in body for value in ('第1名', '已核验入围', '候选1（600001.SH）'))
+    assert body.count('候选总数未计算') == 1
+    assert '通达信分钟覆盖 229/230，首缺 11:30' in body
+    assert deliver(tmp_path, report(), pusher)['status'] == 'already_attempted' and len(pusher.calls) == 1
+
+
+def test_partial_with_verified_pk_preserves_ranks_and_industry_time(tmp_path):
+    r, pusher = report(), Pusher()
+    r.update(status='partial', gaps=['LLM未完成有效结构化评估'], evaluation=dict(status='failed', error='timeout'))
+    deliver(tmp_path, r, pusher)
+    body = pusher.calls[0][1]
+    assert '14:46:36' in body and '正式观察名单未确认' in body
+    assert '模型评估超时' in body
+    assert all(f"第{row['rank']}名　{row['name']}" in body and row['reason'] in body for row in r['pk']['rows'])
+
+
+def test_opening_status_separates_verified_prices_from_unconfirmed_watchlist(tmp_path):
+    r, pusher = report(2, 'open-review'), Pusher()
+    a, b = [stock['code'] for stock in r['candidates']]
+    r['candidates'][0]['pct_chg'] = -4.3269
+    r['candidates'][1]['pct_chg'] = 3.6364
+    r.update(status='partial', gaps=['原尾盘批次未通过完整评估，今早不升级为正式符合'],
+             parent=dict(baseline_date='2026-11-25', gaps=['手写复盘未更新至严格前一开放日']))
+    r['pk']['matches'] = [dict(a=a, b=b, state='valid', winner=a, decision='sector_dominance',
+                               support=dict(direction=b), trend=dict(direction=b))]
+    r['evaluation']['response']['environment'] = '不适合'
+    receipt = deliver(tmp_path, r, pusher)
+    body = pusher.calls[0][1]
+    assert receipt['report_status'] == 'partial'
+    assert 'PK 已完成' in body and '正式观察名单未确认' in body and '正式观察 0 只' not in body
+    assert '2026-11-25 手写复盘' in body.split('第1名')[0]
+    assert '较昨收 -4.33%' in body and '较昨收 +3.64%' in body
+    assert body.count('行业中位涨幅与上涨占比均领先') == 1
+    assert '候选1的分时承接和窗口走势占优' in body
+
+
+@pytest.mark.parametrize('stage,status,gap,minutes', [
+    ('tail', 'skipped', '不在正式采集窗口', 120),
+    ('open-review-5m', 'source_failed', '原尾盘批次失败或候选覆盖不完整', 1),
+    ('open-review', 'source_failed', '原尾盘批次失败或候选覆盖不完整', 1),
+])
+def test_no_batch_reports_status_and_no_false_zero(tmp_path, stage, status, gap, minutes):
+    r, pusher = report(0, stage), Pusher()
+    r.update(status=status, gaps=[gap], candidate_coverage=False, candidate_count=None)
+    manifest = store.save(tmp_path, r, '状态回执')
+    receipt = store.deliver(tmp_path, manifest, 'USER', lambda: pusher,
+                            datetime.fromisoformat(r['cutoff']) + timedelta(minutes=minutes))
+    body = pusher.calls[0][1]
+    assert receipt['status'] == 'sent' and receipt['message_kind'] == 'status'
+    assert gap in body and '候选总数未计算' in body and '0 只' not in body
+    assert ('延迟通知' in body) == (minutes > 10)
+
+
+def test_holiday_and_noncurrent_batches_do_not_post_or_consume_slot(tmp_path):
+    r, pusher = report(0), Pusher()
+    r.update(status='skipped', gaps=['目标日为已核验休市日'])
+    assert deliver(tmp_path, r, pusher)['status'] == 'not_sent'
+    manifest = store.save(tmp_path, r, '归档')
+    with pytest.raises(data.EvidenceError):
+        store.deliver(tmp_path, manifest, 'USER', lambda: pusher, datetime.fromisoformat(r['cutoff']) + timedelta(days=1))
+    assert not pusher.calls and not (tmp_path / 'delivery').exists()
+
+
+@pytest.mark.parametrize('status', ['skipped', 'source_failed'])
+def test_early_run_cannot_consume_slot_even_if_delivery_crosses_cutoff(tmp_path, status):
+    r, pusher = report(0), Pusher()
+    cutoff = datetime.fromisoformat(r['cutoff'])
+    r.update(status=status, started_at=(cutoff - timedelta(milliseconds=50)).isoformat())
+    manifest = store.save(tmp_path, r, '提前启动')
+    with pytest.raises(data.EvidenceError):
+        store.deliver(tmp_path, manifest, 'USER', lambda: pusher, cutoff + timedelta(seconds=1))
+    assert not pusher.calls and not (tmp_path / 'delivery').exists()

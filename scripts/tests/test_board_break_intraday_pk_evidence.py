@@ -12,7 +12,7 @@ CODE = '600100.SH'
 
 
 def batch(stage='tail'):
-    cutoff = '14:50' if stage == 'tail' else '09:40'
+    cutoff = {'tail': '14:50', 'open-review-5m': '09:35', 'open-review': '09:40'}[stage]
     times = data.expected_minutes(DAY, cutoff)
     raw = []
     for i, stamp in enumerate(times):
@@ -26,7 +26,7 @@ def batch(stage='tail'):
     result = dict(stage=stage, mode='rehearsal', date=DAY, previous_trade_day=PRIOR,
                   cutoff=f'{DAY}T{cutoff}:00+08:00', candidate_count=1, candidate_coverage=True,
                   unverified=[], candidates=[stock])
-    if stage == 'open-review':
+    if stage != 'tail':
         result.update(parent=dict(candidate_codes=[CODE], baseline_date='2026-11-26'),
                       close_source=dict(date=PRIOR, source='test:daily', sha256='a' * 64))
         stock['close_check'] = dict(date=PRIOR, close=10.5, limits=dict(up_limit=11.5), resealed=False)
@@ -62,6 +62,20 @@ def test_open_review_uses_ten_bars_current_reference_and_original_baseline_date(
     x['parent'].pop('baseline_date')
     x['context'] = dict(as_of=PRIOR, open_days=['2026-11-26', PRIOR])
     assert pk_evidence.build_evidence(x) == evidence
+
+
+def test_five_minute_review_has_its_own_trend_and_no_later_bars():
+    result = batch('open-review-5m')
+    card, = pk_evidence.build_evidence(result)['candidates']
+    assert card['bar_count'] == 5 and list(card['path']) == ['09:31', '09:33', '09:35']
+    assert card['support_evidence']['possible_bars'] == 4
+    assert card['trend_evidence']['last2_start'] == DAY + ' 09:33:00'
+    assert card['last_2m_pct'] == pytest.approx(0.02)
+    assert 'last_5m_pct' not in card
+    result['candidates'][0]['minute']['rows'].append(
+        dict(result['candidates'][0]['minute']['rows'][-1], time=DAY + ' 09:36:00'))
+    with pytest.raises(data.EvidenceError, match='截止时点不符'):
+        pk_evidence.build_evidence(result)
 
 
 def _set_bar(bar, price, volume):

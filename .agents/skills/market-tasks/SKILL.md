@@ -480,6 +480,10 @@ python3 main.py pattern-scan daily --top-k 8 --top-concepts 6
 - **守红线**：全标 `[判断]`，不出价位、不给买卖建议、不写交易计划层、不入关注池，不写库（无池无状态）。报告显式声明「形态成立只说明资金进场且空间未透支，不等于应当买入」。课程举例个股（甘李、蓝思、水晶光电等）只作认知实例的历史验证样本，不进任何推送。
 - 依赖 `TUSHARE_TOKEN`；推送依赖钉钉配置。主线裁决读取同日串阳首阴归档。
 
+## 断板反包盘中复核
+
+标准入口为 `python3 scripts/main.py board-break tail|open-review-5m|open-review --input-by USER [--push|--no-push] [--json]`。北京时间 09:35、09:40 分别用五根、十根闭合分钟，交接按严格上一 SSE 开放日正式尾盘清单及 SHA256 核验。钉钉按阶段归档和去重。09:35 文案先列候选核验结果、正式观察和缺口，逐股简列名次及判断。见 [盘中断板反包](../../../docs/board-break-intraday.md)。
+
 ## 断板反包盘后扫描（board-break）
 
 每交易日 21:20 自动跑（launchd `com.alyx.tradesystem.board-break`，排在 volume-watch 21:00 + sector-correlation 21:15 之后、trend-leader 21:30 之前），也可手动：

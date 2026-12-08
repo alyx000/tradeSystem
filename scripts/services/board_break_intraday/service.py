@@ -3,7 +3,8 @@ from datetime import datetime
 from pathlib import Path
 import sqlite3
 
-from . import data, llm, pk, pk_evidence, pk_report, pk_sector, store
+from . import data, llm, opening_comparison, pk, pk_evidence, pk_report, pk_sector, push_report, store
+from .windows import OPEN_STAGES, WINDOWS
 
 RULES_V1 = dict(version='board-break-intraday-v1', previous_min_height=2,
                 boards='沪深10cm主板，非ST/退市', tail_max_pct=6,
@@ -22,11 +23,10 @@ CUTOFF_PRICE_GATE_FIRST_TAIL = '2026-11-26'
 def price_exclusion(price, limits, *, tail_max_pct=None):
     if price <= limits['down_limit'] + .005:
         return '截止时点跌停'
-    if tail_max_pct is not None:
-        if price >= limits['up_limit'] - .005:
-            return '14:50仍涨停'
-        if (price / limits['pre_close'] - 1) * 100 > tail_max_pct + 1e-8:
-            return '14:50涨幅超过6%'
+    if price >= limits['up_limit'] - .005:
+        return '14:50仍涨停' if tail_max_pct is not None else '截止时点涨停'
+    if tail_max_pct is not None and (price / limits['pre_close'] - 1) * 100 > tail_max_pct + 1e-8:
+        return '14:50涨幅超过6%'
     return None
 
 
@@ -45,7 +45,8 @@ def rank_candidates(result, no_llm, ranker, *, sector_root=None, sector_report=N
 
 
 def render(result):
-    title = '尾盘断板反包扫描' if result['stage']=='tail' else '次日开盘十分钟复核'
+    title = {'tail': '尾盘断板反包扫描', 'open-review': '次日开盘十分钟复核'}.get(
+        result['stage'], WINDOWS[result['stage']].title)
     lines = [f'# {title} · {result["date"]}', '',
              '**历史证据演练，非当时实际扫描结果，禁止推送。**' if result['mode']=='rehearsal' else '**实时证据观察，非买卖指令。**', '',
              f'状态：{result["status"]}；数据截止：{result["cutoff"]}；请求者：{result["input_by"]}',
@@ -63,6 +64,7 @@ def render(result):
     cutoff_excluded = sum('cutoff_evidence' in row for row in result['excluded'])
     if cutoff_excluded:
         lines += ['', f'经截止价直接排除 {cutoff_excluded} 只，逐只证据见 report.json。']
+    lines += push_report.comparison_lines(result)
     lines += pk_report.render_rows(result)
     if result['gaps']:
         lines += ['', '## 缺口']+['- '+g for g in result['gaps']]
@@ -74,23 +76,34 @@ def render(result):
     return '\n'.join(lines)+'\n'
 
 
-def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
-        batch=None, no_llm=False, source_factory=data.MarketSource, evaluator=llm.evaluate,
-        ranker=pk.run, now=None):
-    if stage not in {'tail','open-review'} or mode not in {'live','rehearsal'} or not input_by.strip():
+def initial_result(stage, day, mode, input_by, clock):
+    if stage not in WINDOWS or mode not in {'live','rehearsal'} or not input_by.strip():
         raise ValueError('阶段、模式或请求者非法')
-    clock = now or datetime.now(data.TZ)
     if clock.tzinfo is None:
         raise ValueError('运行时间必须带时区')
     clock = clock.astimezone(data.TZ)
-    cutoff_time = RULES['tail_cutoff' if stage=='tail' else 'open_cutoff']
+    cutoff_time = WINDOWS[stage].cutoff
     cutoff = datetime.fromisoformat(day+'T'+cutoff_time).replace(tzinfo=data.TZ)
-    result = dict(schema='board-break-intraday-v1', stage=stage,date=day,mode=mode,
+    return dict(schema='board-break-intraday-v1', stage=stage,date=day,mode=mode,
                   input_by=input_by,started_at=clock.isoformat(),cutoff=cutoff.isoformat(),
                   rules=RULES,rules_sha256=RULES_HASH,status='source_failed',
                   candidates=[],excluded=[],unverified=[],candidate_count=None,candidate_coverage=False,
                   selected_codes=[],gaps=[],evaluation={'status':'not_run'},automation_runtime='unverified',
                   pk=dict(status='not_run', reason='未取得本时点完整候选，见本批缺口', rows=[], matches=[], total=None))
+
+
+def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
+        batch=None, no_llm=False, source_factory=data.MarketSource, evaluator=llm.evaluate,
+        ranker=pk.run, now=None):
+    clock = now or datetime.now(data.TZ)
+    result = initial_result(stage, day, mode, input_by, clock)
+    clock = clock.astimezone(data.TZ)
+    cutoff = datetime.fromisoformat(result['cutoff'])
+    cutoff_time = cutoff.strftime('%H:%M')
+    opening = stage in OPEN_STAGES
+    if opening:
+        # 尾盘规则哈希继续用于父批次交接，开盘截止价过滤单独留痕。
+        result['opening_price_rule'] = 'exclude_cutoff_limit_up_or_down'
     try:
         cal = data.calendar(conn, day)
         result['previous_trade_day']=cal['previous']
@@ -98,7 +111,7 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
         if mode == 'live' and tail_day < CUTOFF_PRICE_GATE_FIRST_TAIL:
             result.update(rules=RULES_V1, rules_sha256=RULES_V1_HASH)
         if not cal['is_open']:
-            result.update(status='skipped',gaps=['目标日为已核验休市日'])
+            result.update(status='skipped',skip_reason='market_closed',gaps=['目标日为已核验休市日'])
             return result
         if mode=='live' and (day != clock.date().isoformat() or not 0 <= (clock-cutoff).total_seconds() <= RULES['live_collection_grace_seconds']):
             result.update(status='skipped',gaps=['不在北京时间正式采集窗口内，禁止用当前或收盘行情冒充'])
@@ -139,9 +152,11 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
                 raise data.EvidenceError('原批次候选成员不一致')
             result['parent']=dict(manifest=str(manifest.resolve()),sha256=checksum,
                                   candidate_codes=[r['code'] for r in universe],status=parent['status'],
-                                  baseline_date=parent['previous_trade_day'])
+                                  baseline_date=parent['previous_trade_day'],
+                                  selected_codes=parent.get('selected_codes'))
             validation['status'] = 'accepted'
             if parent['status'] != 'complete':
+                result['parent']['gaps'] = parent.get('gaps', [])
                 result['gaps'].append('原尾盘批次未通过完整评估，今早不升级为正式符合')
         result['universe_codes']=[r['code'] for r in universe]
         source = source_factory() if universe else None
@@ -152,10 +167,10 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
         tail_price_gate = stage == 'tail' and 'tail_cutoff_price_exclusion' in result['rules']
         reference_options = {'cutoff': cutoff_time} if tail_price_gate else {}
         references = source.reference_prices(trading_codes, day, mode, **reference_options) if trading_codes else {}
-        close_limits = source.limits(cal['previous'],trading_codes) if trading_codes and stage=='open-review' else {}
-        closed_ups = {r['code']:r for r in data.limit_rows(raw, cal['previous'])} if stage=='open-review' else {}
+        close_limits = source.limits(cal['previous'],trading_codes) if trading_codes and opening else {}
+        closed_ups = {r['code']:r for r in data.limit_rows(raw, cal['previous'])} if opening else {}
         close_quotes = {}
-        if stage=='open-review' and trading_codes:
+        if opening and trading_codes:
             # 严格同日的原始收盘价，来自已有市场广度归档，不能用涨停名单缺席推断断板。
             quotes = source.provider.get_market_daily_quotes(cal['previous'])
             if not quotes.success or not quotes.data:
@@ -181,7 +196,7 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
                 price_limits = {**limits[code], **{key: value for key, value in reference.items() if key != 'cutoff_quote'}}
                 if not price_limits['down_limit'] < price_limits['pre_close'] < price_limits['up_limit']:
                     raise data.EvidenceError('同日参考昨收与涨跌停区间不符')
-                if stage=='open-review':
+                if opening:
                     if code not in close_quotes or code not in close_limits:
                         raise data.EvidenceError('原尾盘日收盘或涨停价缺失')
                     close = data.number(close_quotes[code].get('close'),positive=True)
@@ -265,6 +280,8 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
             result['selected_codes']=[r['code'] for r in result['evaluation']['response']['candidates'] if r['assessment']=='观察']
             if parent:
                 result['selected_codes']=[c for c in result['selected_codes'] if c in parent['selected_codes']]
+        if stage == 'open-review':
+            result['opening_comparison'] = opening_comparison.compare(root, result)
         return result
     except (data.EvidenceError,KeyError,TypeError,ValueError,sqlite3.Error) as exc:
         result['status']='source_failed'

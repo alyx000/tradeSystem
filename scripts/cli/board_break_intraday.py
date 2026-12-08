@@ -1,12 +1,14 @@
-"""board-break tail/open-review：独立批次、严格时点与显式请求者。"""
+"""盘中断板反包：独立批次、严格时点与显式请求者。"""
 from contextlib import closing
 from datetime import datetime
 import json
 from pathlib import Path
+import sqlite3
 import sys
 
 from db.connection import get_readonly_connection
 from services.board_break_intraday import data, service, store
+from services.board_break_intraday.windows import OPEN_STAGES, WINDOWS
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = ROOT/'data/reports/board-break-intraday'
@@ -17,20 +19,20 @@ def register(sub):
     probe.add_argument('--date',required=True)
     probe.add_argument('--code',required=True)
     probe.add_argument('--source',choices=['historical','realtime'],required=True)
-    probe.add_argument('--cutoff',choices=['09:40','14:50'],default='09:40')
+    probe.add_argument('--cutoff',choices=sorted(window.cutoff for window in WINDOWS.values()),default='09:40')
     probe.add_argument('--input-by',required=True)
     probe.add_argument('--json',action='store_true')
-    for stage, help_text in [('tail','14:50断板反包观察'),('open-review','次日09:40同批复核')]:
-        p = sub.add_parser(stage,help=help_text)
+    for stage, window in WINDOWS.items():
+        p = sub.add_parser(stage,help=window.title)
         p.add_argument('--date',default=None)
         p.add_argument('--input-by',required=True)
         p.add_argument('--rehearsal',action='store_true',help='历史分钟证据演练，禁止推送')
         p.add_argument('--no-llm',action='store_true')
         pushes=p.add_mutually_exclusive_group()
-        pushes.add_argument('--push',action='store_true',help='将完整实时结果推送到钉钉，含当期 PK 排名、理由及观察结论')
+        pushes.add_argument('--push',action='store_true',help='将当期完整报告、核验缺口或错过时窗的状态发送到钉钉')
         pushes.add_argument('--no-push',action='store_true',help='只落盘（默认）')
         p.add_argument('--json',action='store_true')
-        if stage=='open-review':
+        if stage in OPEN_STAGES:
             p.add_argument('--batch',default=None,help='尾盘批次manifest.json；默认严格上一开放日最新批次')
 
 
@@ -54,11 +56,19 @@ def handle(args):
     mode='rehearsal' if args.rehearsal else 'live'
     try:
         with store.lock(DEFAULT_OUTPUT,mode+'-'+day+'-'+args.board_break_command):
-            with closing(get_readonly_connection()) as conn:
-                result=service.run(conn,stage=args.board_break_command,day=day,mode=mode,
-                                   input_by=args.input_by,root=DEFAULT_OUTPUT,
-                                   handwritten_root=ROOT/'data/handwritten-review',
-                                   batch=getattr(args,'batch',None),no_llm=args.no_llm)
+            started = datetime.now(data.TZ)
+            try:
+                conn = get_readonly_connection()
+            except (sqlite3.Error, OSError):
+                result = service.initial_result(args.board_break_command, day, mode, args.input_by, started)
+                result.update(gaps=['本地只读数据库连接失败，交易日历与候选均未核验'],
+                              finished_at=datetime.now(data.TZ).isoformat())
+            else:
+                with closing(conn):
+                    result=service.run(conn,stage=args.board_break_command,day=day,mode=mode,
+                                       input_by=args.input_by,root=DEFAULT_OUTPUT,
+                                       handwritten_root=ROOT/'data/handwritten-review',
+                                       batch=getattr(args,'batch',None),no_llm=args.no_llm)
             manifest=store.save(DEFAULT_OUTPUT,result,service.render(result))
             response=dict(status=result['status'],manifest=str(manifest),candidate_count=result['candidate_count'],
                           selected_codes=result['selected_codes'],gaps=result['gaps'],input_by=args.input_by)
@@ -70,20 +80,18 @@ def handle(args):
             if sector:
                 response['pk']['sector'] = {k: sector.get(k) for k in ('status', 'captured_at', 'basis', 'reason')}
             if args.push:
-                if result['status'] != 'complete':
-                    response['delivery'] = dict(status='not_sent', reason='报告非完整结果：'+result['status'])
-                else:
-                    try:
-                        response['delivery'] = store.deliver(DEFAULT_OUTPUT, manifest, args.input_by)
-                    except data.EvidenceError as exc:
-                        response['delivery'] = dict(status='failed', reason=str(exc))
-                    except Exception as exc:
-                        # 发送后写回执也可能失败，此时只知道送达状态待核。
-                        response['delivery'] = dict(status='unknown', reason='钉钉回执未确认：'+type(exc).__name__)
+                try:
+                    response['delivery'] = store.deliver(DEFAULT_OUTPUT, manifest, args.input_by)
+                except data.EvidenceError as exc:
+                    response['delivery'] = dict(status='failed', reason=str(exc))
+                except Exception as exc:
+                    # 发送后写回执也可能失败，此时只知道送达状态待核。
+                    response['delivery'] = dict(status='unknown', reason='钉钉回执未确认：'+type(exc).__name__)
         print(json.dumps(response,ensure_ascii=False) if args.json else service.render(result)+'\n批次：'+str(manifest))
         if args.push and not args.json:
             print('钉钉回执：'+json.dumps(response['delivery'], ensure_ascii=False))
-        delivery_unconfirmed = args.push and result['status'] == 'complete' and response['delivery']['status'] != 'sent'
+        delivery_unconfirmed = (args.push and response['delivery']['status'] != 'sent'
+                                and not response['delivery'].get('market_closed'))
         if result['status'] not in {'complete','skipped'} or delivery_unconfirmed:
             raise SystemExit(1)
     except (data.EvidenceError,OSError) as exc:

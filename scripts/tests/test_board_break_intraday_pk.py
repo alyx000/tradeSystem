@@ -28,6 +28,21 @@ def sectors(e, a, b, status='complete'):
                        by_code={c['code']: s for c, s in zip(e['candidates'], (a, b))})
 
 
+def test_five_minute_pk_uses_two_minute_trend_instead_of_five_minute_field():
+    e = evidence(stage='open-review-5m')
+    e['cutoff'] = '09:35'
+    left, right = e['candidates']
+    for row in e['candidates']:
+        row.update(above_vwap_amount_pct=50, upbar_amount_pct=50, trend_window_pct=1, trend_from_high_pct=-1)
+    left.update(last_2m_pct=1, last_5m_pct=-5)
+    right.update(last_2m_pct=-1, last_5m_pct=5)
+    ranked = pk.run(e)
+    assert ranked['status'] == 'complete' and ranked['policy'] == pk.POLICY_FIVE_MINUTES
+    match, = ranked['matches']
+    assert match['winner'] == left['code']
+    assert match['trend']['metrics'][-1]['label'] == '最后2分钟变动'
+
+
 @pytest.mark.parametrize('stage', ['tail', 'open-review'])
 def test_full_round_robin_retains_all_and_ignores_reference_prices(stage):
     e = evidence(14, stage)

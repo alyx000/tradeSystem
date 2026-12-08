@@ -15,7 +15,7 @@ CODES = ['600001.SH', '600002.SH', '600003.SH', '600004.SH', '600005.SH']
 
 def evidence(stage='tail'):
     return dict(stage=stage, date=DAY, previous_trade_day=PREV,
-                cutoff=DAY + ('T14:50:00' if stage == 'tail' else 'T09:40:00') + '+08:00',
+                cutoff=DAY + 'T' + {'tail': '14:50', 'open-review-5m': '09:35', 'open-review': '09:40'}[stage] + ':00+08:00',
                 candidates=[dict(code=CODES[0]), dict(code=CODES[3])])
 
 
@@ -66,15 +66,16 @@ def test_latest_past_snapshot_bound_to_actual_capture_and_excludes_self(tmp_path
     assert b['median_lower'] == b['median_upper'] == b['up_pct'] == 0
 
 
-def test_open_is_since_today_open_and_no_later_than_0940(tmp_path):
+@pytest.mark.parametrize('stage,after_cutoff', [('open-review-5m', '09:35:01'), ('open-review', '09:40:01')])
+def test_open_is_since_today_open_and_no_later_than_cutoff(tmp_path, stage, after_cutoff):
     path = report(tmp_path, '09:32:05')
-    future = report(tmp_path, '09:40:01')
-    r = sector.load_sector(evidence('open-review'), root=tmp_path)
+    future = report(tmp_path, after_cutoff)
+    r = sector.load_sector(evidence(stage), root=tmp_path)
     a, b = (r['by_code'][CODES[i]] for i in (0, 3))
     assert r['path'] == str(path) and r['basis'] == '同日开盘至板块快照'
     assert a['up_pct'] == 100 and a['median_pct'] == pytest.approx((100/98+3)/2)
     assert b['median_pct'] == pytest.approx((100/102-1)*100)
-    assert sector.load_sector(evidence('open-review'), root=tmp_path, report_path=future)['status'] == 'unavailable'
+    assert sector.load_sector(evidence(stage), root=tmp_path, report_path=future)['status'] == 'unavailable'
 
 
 def test_missing_open_and_preauction_quotes_bounded_never_replaced_by_preclose(tmp_path):
@@ -148,3 +149,20 @@ def test_unmapped_security_counts_in_both_industry_uncertainty_bounds(tmp_path):
         group = r['by_code'][c]
         assert group['status'] == 'bounded' and group['missing_count'] == 1
         assert group['up_pct_lower'] == 0 and group['up_pct_upper'] == 50
+
+
+@pytest.mark.parametrize('declared,accepted', [([CODES[2]], True), ([], False), ([CODES[1]], False)])
+def test_disabled_map_requires_matching_frozen_gap(tmp_path, declared, accepted):
+    def disable(r):
+        ctx = r['context']
+        src = ctx['sources']['industry']
+        del src['mapping'][CODES[2]]
+        src['sha256'] = digest(src['mapping'])
+        ctx.update(industry_map={}, unmapped_codes=declared)
+    report(tmp_path, mutate=disable)
+    r = sector.load_sector(evidence(), root=tmp_path)
+    if accepted:
+        assert r['mapped_count'] == 4 and r['unmapped_codes'] == [CODES[2]]
+        assert all(v['status'] == 'bounded' and v['missing_count'] == 1 for v in r['by_code'].values())
+    else:
+        assert r['status'] == 'unavailable'

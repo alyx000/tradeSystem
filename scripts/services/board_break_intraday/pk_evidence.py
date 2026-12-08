@@ -4,12 +4,7 @@ from math import isclose, isfinite
 import re
 
 from . import data
-
-
-WINDOWS = {
-    'tail': ('14:50', ('09:40', '10:00', '11:30', '14:00', '14:45', '14:50')),
-    'open-review': ('09:40', ('09:31', '09:35', '09:40')),
-}
+from .windows import OPEN_STAGES, WINDOWS
 
 
 def _change(price, basis):
@@ -75,17 +70,21 @@ def _trend(bars, stage):
     window = bars[-30:] if tail else bars
     base = bars[-31] if tail else bars[0]
     base_key = 'close' if tail else 'open'
+    setup = WINDOWS[stage]
+    recent_base = bars[-1 - setup.recent_minutes]
     audit = dict(start=base['time'], end=bars[-1]['time'], start_field=base_key,
-                 high_window_start=window[0]['time'], last5_start=bars[-6]['time'])
-    metrics = dict(trend_window_pct=None, trend_from_high_pct=None, last_5m_pct=None, trend_evidence=audit)
+                 high_window_start=window[0]['time'])
+    audit[f'last{setup.recent_minutes}_start'] = recent_base['time']
+    metrics = dict(trend_window_pct=None, trend_from_high_pct=None, trend_evidence=audit)
+    metrics[setup.recent_key] = None
     if not _traded(bars[-1]):
         audit['gap'] = '截止分钟无已核验成交，走势未计算'
         return metrics
     close = bars[-1]['close']
     if _traded(base):
         metrics['trend_window_pct'] = _change(close, base[base_key])
-    if _traded(bars[-6]):
-        metrics['last_5m_pct'] = _change(close, bars[-6]['close'])
+    if _traded(recent_base):
+        metrics[setup.recent_key] = _change(close, recent_base['close'])
     # 零成交分钟的延续报价不充作窗口高点。
     if any((b['amount'] == 0) != (b['vol'] == 0) for b in window):
         audit['high_gap'] = '窗口内存在成交量与成交额的零值冲突'
@@ -139,7 +138,7 @@ def _candidate(row, day, prior, cutoff, checkpoints, expected, stage):
         rows_sha256=data.digest({'code': code, 'rows': clean}),
         **_support(clean), **_trend(clean, stage),
     )
-    if stage == 'open-review':
+    if stage in OPEN_STAGES:
         close_check = row['close_check']
         prior_close = data.number(close_check['close'], positive=True)
         upper = data.number(close_check['limits']['up_limit'], positive=True)
@@ -153,7 +152,8 @@ def build_evidence(result):
     """只接受覆盖完整的固定样本；任何单票的必需证据失败均不产出局部输入。"""
     try:
         stage, day, prior = result['stage'], result['date'], result['previous_trade_day']
-        cutoff, checkpoints = WINDOWS[stage]
+        setup = WINDOWS[stage]
+        cutoff = setup.cutoff
         stamp = datetime.fromisoformat(f'{day}T{cutoff}').replace(tzinfo=data.TZ)
         if (result['mode'] not in ('live', 'rehearsal') or date.fromisoformat(prior) >= date.fromisoformat(day)
                 or datetime.fromisoformat(result['cutoff']) != stamp):
@@ -165,7 +165,7 @@ def build_evidence(result):
                 or result['candidate_count'] != len(codes) or len(set(codes)) != len(codes)):
             raise data.EvidenceError('PK 候选覆盖不完整或代码重复')
         baseline_date = prior
-        if stage == 'open-review':
+        if stage in OPEN_STAGES:
             parent = result['parent']
             if not set(codes).issubset(parent['candidate_codes']):
                 raise data.EvidenceError('开盘 PK 候选超出原尾盘批次')
@@ -188,7 +188,7 @@ def build_evidence(result):
         return dict(
             stage=stage, mode=result['mode'], date=day, cutoff=stamp.isoformat(), previous_trade_day=prior,
             baseline_date=baseline_date, baseline_fields=['height', 'industry'],
-            candidates=[_candidate(row, day, prior, cutoff, checkpoints, expected, stage) for row in rows],
+            candidates=[_candidate(row, day, prior, cutoff, setup.checkpoints, expected, stage) for row in rows],
         )
     except data.EvidenceError:
         raise

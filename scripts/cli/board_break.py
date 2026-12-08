@@ -36,7 +36,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def handle_command(config: dict, args: argparse.Namespace) -> None:
-    if getattr(args, "board_break_command", None) in {"tail", "open-review", "minute-check"}:
+    if getattr(args, "board_break_command", None) in {"tail", "open-review-5m", "open-review", "minute-check"}:
         from cli.board_break_intraday import handle
         handle(args)
         return

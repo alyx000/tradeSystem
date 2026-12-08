@@ -11,7 +11,8 @@ import tempfile
 import uuid
 
 from .data import EvidenceError, TZ
-from . import push_report
+from . import push_report, status_report
+from .windows import WINDOWS
 
 
 def encode(obj):
@@ -104,17 +105,37 @@ def _platform_status(platform):
     return 'unknown'
 
 
+def _replace_receipt(path, receipt):
+    pending = path.with_suffix('.pending')
+    with pending.open('xb') as stream:
+        stream.write(encode(receipt))
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(pending, path)
+
+
 def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
     from pushers.dingtalk_pusher import DingTalkPusher
     import requests
     result, manifest_hash = load(manifest_path)
     clock = now or datetime.now(TZ)
     cutoff = datetime.fromisoformat(result['cutoff']).astimezone(TZ)
-    if (result['mode'] != 'live' or result['status'] != 'complete'
+    window = WINDOWS.get(result['stage'])
+    if (result['mode'] != 'live' or window is None
             or result['date'] != clock.astimezone(TZ).date().isoformat()
-            or not 0 <= (clock-cutoff).total_seconds() <= 600):
-        raise EvidenceError('只允许同日时点后10分钟内发送完整正式报告')
-    pages = push_report.messages(result)
+            or cutoff != datetime.fromisoformat(f"{result['date']}T{window.cutoff}").replace(tzinfo=TZ)
+            or clock < cutoff):
+        raise EvidenceError('只允许当日正式时点开始后发送当期报告')
+    if result.get('started_at'):
+        started = datetime.fromisoformat(result['started_at']).astimezone(TZ)
+        if started.date() != cutoff.date() or started < cutoff:
+            raise EvidenceError('采集启动时间不在当日正式时点开始后')
+    if result['status'] == 'skipped' and (result.get('skip_reason') == 'market_closed'
+            or result.get('gaps') == ['目标日为已核验休市日']):
+        return dict(status='not_sent', reason='已核验休市日', market_closed=True)
+    delayed = (clock - cutoff).total_seconds() > 600
+    live_ranking = result['status'] == 'complete' and not delayed
+    pages = push_report.messages(result) if live_ranking else status_report.messages(result, delayed=delayed)
 
     class ReceiptPusher(DingTalkPusher):
         def _post(self, url, payload):
@@ -147,17 +168,31 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
         if not pusher.initialize():
             return dict(status='failed', reason='钉钉配置缺失')
         receipt = dict(status='attempting', input_by=input_by, at=clock.isoformat(),
-                       manifest_sha256=manifest_hash, pages_total=len(pages))
+                       manifest_sha256=manifest_hash, pages_total=len(pages),
+                       report_status=result['status'], message_kind='report' if live_ranking else 'status')
         with marker.open('xb') as stream:
-            stream.write(encode(receipt)); stream.flush(); os.fsync(stream.fileno())
+            stream.write(encode(receipt))
+            stream.flush()
+            os.fsync(stream.fileno())
         parts = []
-        for i, page in enumerate(pages, 1):
-            if not 0 <= ((now or datetime.now(TZ)) - cutoff).total_seconds() <= 600:
+        while len(parts) < len(pages):
+            i = len(parts) + 1
+            sending_at = now or datetime.now(TZ)
+            expired = (sending_at - cutoff).total_seconds() > 600
+            if (sending_at.astimezone(TZ).date() != cutoff.date() or sending_at < cutoff
+                    or (parts and not delayed and expired)):
                 parts.append(dict(page=i, status='not_sent', platform={}, reason='超出推送时窗，未发送本段'))
                 break
+            if not delayed and expired:
+                # 首段尚未发出。切换通知并落新意图后，再核验时间。
+                delayed = True
+                pages = status_report.messages(result, delayed=True)
+                receipt.update(message_kind='status', pages_total=len(pages))
+                _replace_receipt(marker, receipt)
+                continue
             try:
                 pusher.platform = {}
-                pusher.send_markdown('断板反包 PK · '+push_report.STAGES[result['stage']], page)
+                pusher.send_markdown('断板反包 PK · '+push_report.STAGES[result['stage']], pages[i - 1])
                 platform = pusher.platform
             except Exception as exc:
                 platform = dict(error=type(exc).__name__)
@@ -172,8 +207,5 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
                        pages_attempted=attempted, pages_unattempted=len(pages)-attempted)
         if last['status'] == 'not_sent':
             receipt.update(status='failed', reason=last['reason'])
-        pending = done.with_suffix('.pending')
-        with pending.open('xb') as stream:
-            stream.write(encode(receipt)); stream.flush(); os.fsync(stream.fileno())
-        os.replace(pending, done)
+        _replace_receipt(done, receipt)
         return {**receipt, 'receipt': str(done)}

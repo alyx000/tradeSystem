@@ -5,9 +5,11 @@ import time
 
 from services.board_break.pk import rank_matches
 from .data import digest
+from .windows import WINDOWS
 
 
 POLICY = 'intraday-sector-support-trend-v2'
+POLICY_FIVE_MINUTES = 'intraday-sector-support-trend-5m-v1'
 SUPPORT = (
     ('above_vwap_amount_pct', '均价线上方分钟成交额占比'),
     ('upbar_amount_pct', '上涨分钟成交额占比'),
@@ -22,6 +24,10 @@ RULES = {
                 '同样一致或均有分歧时采用截至时点的走势组，同时展示承接反证。',
     'rank': '全体数值候选循环赛。总胜场、完整同胜场组内交手胜场依次定名次，仍同则并列。',
     'reference': '相对昨收涨跌幅仅展示，原连板高度及代码不参与对局。',
+}
+RULES_FIVE_MINUTES = {
+    **RULES,
+    'trend': '用09:31至09:35五根闭合分钟比较开盘以来走势、距窗口高点的留存及09:33至09:35的变化。',
 }
 
 
@@ -125,8 +131,10 @@ def _intraday_winner(support, trend):
 
 def _match(idx, a, b, sector, stage):
     winner, sector_reason = _compare_sector(sector, a, b)
-    window = '尾盘30分钟' if stage == 'tail' else '开盘10分钟'
-    metrics = zip(TREND_FIELDS, (window + '区间变动', window + '终值相对高点', '最后5分钟变动'))
+    setup = WINDOWS[stage]
+    window = setup.trend_label
+    metrics = zip((*TREND_FIELDS[:2], setup.recent_key),
+                  (window + '区间变动', window + '终值相对高点', f'最后{setup.recent_minutes}分钟变动'))
     support = _compared_group(a, b, SUPPORT)
     trend = _compared_group(a, b, metrics)
     method = 'sector' if winner else 'intraday'
@@ -182,7 +190,9 @@ def run(evidence, *, budget_seconds=180, clock=time.monotonic):
     entries = evidence['candidates']
     cards = {c['code']: c for c in entries}
     total = len(entries) * (len(entries) - 1) // 2
-    result = dict(policy=POLICY, rules=RULES, rules_sha256=digest(RULES), total=total, rows=[], matches=[],
+    stage = evidence.get('stage')
+    policy, rules = (POLICY_FIVE_MINUTES, RULES_FIVE_MINUTES) if stage == 'open-review-5m' else (POLICY, RULES)
+    result = dict(policy=policy, rules=rules, rules_sha256=digest(rules), total=total, rows=[], matches=[],
                   status='incomplete', reason='', evidence=evidence, evidence_sha256=digest(evidence))
     if len(cards) != len(entries):
         result['reason'] = '数值候选代码重复'
@@ -193,7 +203,7 @@ def run(evidence, *, budget_seconds=180, clock=time.monotonic):
     if len(cards) == 1:
         result.update(status='complete', rows=_rank_rows(cards, []), reason='仅一只候选，无需两两比较')
         return result
-    if evidence.get('stage') not in ('tail', 'open-review'):
+    if stage not in WINDOWS:
         result['reason'] = '未知盘中阶段'
         return result
     deadline = clock() + budget_seconds
@@ -202,7 +212,7 @@ def run(evidence, *, budget_seconds=180, clock=time.monotonic):
         if clock() >= deadline:
             result['reason'] = 'PK超时'
             return result
-        result['matches'].append(_match(idx, cards[a], cards[b], sector, evidence['stage']))
+        result['matches'].append(_match(idx, cards[a], cards[b], sector, stage))
     unresolved = [m for m in result['matches'] if m['state'] != 'valid']
     if unresolved:
         pair = unresolved[0]
