@@ -123,6 +123,9 @@ def messages(result, *, delayed):
             blocks.append(f'申万二级行业快照 {captured:%H:%M:%S}')
         elif stamp:
             blocks.append('行业快照采样时间 ' + stamp)
+        elif ranked and len(rows) > 1 and not delayed:
+            reason = sector.get('reason')
+            blocks.append('行业快照未取得' + ('，' + reason if reason else '。'))
         if ranked and not delayed:
             verdicts = {row['code']: row for row in response.get('candidates', [])}
             if compact:

@@ -339,6 +339,18 @@ def test_partial_with_verified_pk_preserves_ranks_and_industry_time(tmp_path):
     assert all(f"第{row['rank']}名　{row['name']}" in body and row['reason'] in body for row in r['pk']['rows'])
 
 
+@pytest.mark.parametrize('stage', ['open-review-5m', 'open-review', 'tail'])
+def test_partial_ranked_status_explains_missing_sector_snapshot(tmp_path, stage):
+    r, pusher = report(2, stage), Pusher()
+    r.update(status='partial', gaps=['评估证据不全'])
+    r['pk']['evidence']['sector'] = dict(status='unavailable', captured_at=None,
+                                         reason='截止前同一交易时段无可用板块采样')
+    deliver(tmp_path, r, pusher)
+    body = pusher.calls[0][1]
+    assert '行业快照未取得，截止前同一交易时段无可用板块采样' in body
+    assert '第1名' in body and '第2名' in body
+
+
 def test_opening_status_separates_verified_prices_from_unconfirmed_watchlist(tmp_path):
     r, pusher = report(2, 'open-review'), Pusher()
     a, b = [stock['code'] for stock in r['candidates']]

@@ -497,6 +497,9 @@ ARCHITECTURE_COMMANDS = [
     ["board-break", "daily", "--dry-run"],
     ["board-break", "daily", "--no-push"],
     ["board-break", "daily", "--no-llm"],
+    ["board-break", "tail", "--input-by", "USER", "--date", "2026-11-12", "--rehearsal", "--no-push", "--json"],
+    ["board-break", "open-review-5m", "--input-by", "USER", "--push", "--json"],
+    ["board-break", "open-review", "--input-by", "USER", "--batch", "/tmp/batch/manifest.json", "--no-push"],
     ["board-break", "daily", "--date", "2026-07-04", "--no-push", "--no-llm"],
     # emotion-leader (连板启动→情绪核心晋级→生命周期统计;只读观察清单)
     ["emotion-leader", "daily"],
