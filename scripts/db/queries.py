@@ -1999,6 +1999,124 @@ def update_broker_execution_archive_path(conn: sqlite3.Connection, import_run_id
     return cur.rowcount
 
 
+def update_broker_execution_settled_fees(
+    conn: sqlite3.Connection,
+    execution_id: int,
+    *,
+    other_fees: float,
+    total_fees: float,
+    net_amount: float | None,
+    notes: str | None,
+    raw_payload_json: str,
+) -> int:
+    """将 TZZB T+0 未清算（total_fees=0）的有效流水更新为 T+1 清算后的真实费用。"""
+    cur = conn.execute(
+        """
+        UPDATE broker_executions
+           SET other_fees = ?,
+               total_fees = ?,
+               net_amount = ?,
+               notes = ?,
+               raw_payload_json = ?
+         WHERE id = ?
+           AND source_format = 'tzzb-json'
+           AND COALESCE(is_void, 0) = 0
+           AND ABS(COALESCE(total_fees, 0)) < 1e-9
+        """,
+        (other_fees, total_fees, net_amount, notes, raw_payload_json, execution_id),
+    )
+    return cur.rowcount
+
+
+def list_cross_source_executions(
+    conn: sqlite3.Connection,
+    account_id: str,
+    biz_date: str,
+    stock_code: str,
+    direction: str,
+    *,
+    is_tzzb_source: bool,
+) -> list[dict]:
+    """查询同日同股同向的其他来源有效流水（供跨源 1:1 匹配与拆单/汇总歧义检测）。"""
+    op = "!=" if is_tzzb_source else "="
+    cur = conn.execute(
+        f"""
+        SELECT * FROM broker_executions
+        WHERE account_id = ?
+          AND biz_date = ?
+          AND stock_code = ?
+          AND direction = ?
+          AND COALESCE(is_void, 0) = 0
+          AND source_format {op} 'tzzb-json'
+        ORDER BY id ASC
+        """,
+        (account_id, biz_date, stock_code, direction),
+    )
+    return _broker_rows_to_list(cur, cur.fetchall())
+
+
+def count_active_tzzb_bucket_rows(
+    conn: sqlite3.Connection,
+    account_id: str,
+    biz_date: str,
+    stock_code: str,
+    direction: str,
+    shares: int,
+    price: float,
+) -> int:
+    """统计库内同 (account, date, code, dir, shares, price) 的有效 TZZB 行数。"""
+    row = conn.execute(
+        """
+        SELECT COUNT(*) FROM broker_executions
+        WHERE account_id = ?
+          AND biz_date = ?
+          AND stock_code = ?
+          AND direction = ?
+          AND shares = ?
+          AND ABS(price - ?) < 1e-4
+          AND source_format = 'tzzb-json'
+          AND COALESCE(is_void, 0) = 0
+        """,
+        (account_id, biz_date, stock_code, direction, shares, price),
+    ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def list_bound_tzzb_broker_codes(
+    conn: sqlite3.Connection,
+    account_id: str,
+) -> list[str]:
+    """查询指定本地账户已绑定的上游 TZZB 账户标识（broker_code = 'tzzb:<fund_key>'）。"""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT broker_code FROM broker_executions
+        WHERE account_id = ?
+          AND source_format = 'tzzb-json'
+          AND COALESCE(is_void, 0) = 0
+          AND broker_code LIKE 'tzzb:%'
+        ORDER BY broker_code ASC
+        """,
+        (account_id,),
+    ).fetchall()
+    return [str(r[0]) for r in rows if r and r[0]]
+
+
+def void_broker_execution(conn: sqlite3.Connection, execution_id: int, reason: str) -> int:
+    """将指定流水标记为作废（不物理删除，保留追溯）。"""
+    cur = conn.execute(
+        """
+        UPDATE broker_executions
+           SET is_void = 1,
+               void_reason = ?,
+               voided_at = datetime('now')
+         WHERE id = ?
+           AND COALESCE(is_void, 0) = 0
+        """,
+        (reason, execution_id),
+    )
+    return cur.rowcount
+
+
 def list_broker_executions(
     conn: sqlite3.Connection,
     date_from: str | None = None,

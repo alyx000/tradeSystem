@@ -53,25 +53,145 @@ def normalize_rows(
 ) -> tuple[list[NormalizedRow], list[ErrorRow]]:
     normalized: list[NormalizedRow] = []
     errors: list[ErrorRow] = []
+    tzzb_bucket_counts: dict[tuple[str, str, str, int, int], int] = {}
 
     for row in rows:
-        mapped = _map_payload(row.payload)
         try:
-            normalized.append(
-                _normalize_row(
-                    row,
-                    mapped,
-                    account_id=account_id,
-                    input_by=input_by,
-                    source_file=source_file,
-                    source_format=source_format,
-                    import_run_id=import_run_id,
+            if source_format == "tzzb-json" or _is_tzzb_payload(row.payload):
+                normalized.append(
+                    _normalize_tzzb_row(
+                        row,
+                        account_id=account_id,
+                        input_by=input_by,
+                        source_file=source_file,
+                        source_format=source_format or "tzzb-json",
+                        import_run_id=import_run_id,
+                        bucket_counts=tzzb_bucket_counts,
+                    )
                 )
-            )
+            else:
+                mapped = _map_payload(row.payload)
+                normalized.append(
+                    _normalize_row(
+                        row,
+                        mapped,
+                        account_id=account_id,
+                        input_by=input_by,
+                        source_file=source_file,
+                        source_format=source_format,
+                        import_run_id=import_run_id,
+                    )
+                )
         except ValueError as exc:
             errors.append(ErrorRow(row_index=row.row_index, reason=str(exc), raw=row.payload))
 
     return normalized, errors
+
+
+def _is_tzzb_payload(payload: dict[str, str]) -> bool:
+    return "entryDate" in payload and "stockCode" in payload and "opName" in payload
+
+
+def _normalize_tzzb_row(
+    row: RawRow,
+    *,
+    account_id: str,
+    input_by: str,
+    source_file: str,
+    source_format: str,
+    import_run_id: str,
+    bucket_counts: dict[tuple[str, str, str, int, int], int],
+) -> NormalizedRow:
+    payload = row.payload
+    direction_raw = _required_raw(payload, "opName", "direction_raw")
+    direction = _normalize_direction(direction_raw)
+    biz_date = _normalize_date(_required_raw(payload, "entryDate", "biz_date"))
+    stock_code_raw = _required_raw(payload, "stockCode", "stock_code_raw")
+    stock_code = _normalize_stock_code(stock_code_raw)
+    stock_name = _required_raw(payload, "stockName", "stock_name")
+    shares = _to_int(_required_raw(payload, "entryCount", "shares"), "shares")
+    if shares <= 0:
+        raise ValueError("invalid_shares")
+    price = _to_float(_required_raw(payload, "entryPrice", "price"), "price")
+    if price <= 0:
+        raise ValueError("invalid_price")
+    amount_raw = (payload.get("entryMoney") or payload.get("entryCost") or "").strip()
+    if amount_raw in ("", "-"):
+        raise ValueError("missing_amount")
+    amount = _to_float(amount_raw, "amount")
+    if not _amount_matches(amount, price, shares):
+        raise ValueError("amount_mismatch")
+
+    # TZZB 的 transferFee 与 feeTotal 同值（均为总费用），commission 仅为局部值；
+    # 严禁叠加 transferFee + commission，统一以 feeTotal 为总费用并归入 other_fees。
+    fee_raw = (payload.get("feeTotal") or "").strip()
+    total_fees = _to_float(fee_raw, "total_fees") if fee_raw not in ("", "-") else 0.0
+    if total_fees < 0:
+        raise ValueError("invalid_total_fees")
+    net_amount = (
+        round(-(amount + total_fees), 4)
+        if direction == "buy"
+        else round(amount - total_fees, 4)
+    )
+
+    # 按 (biz_date, stock_code, direction, shares, price) 分配稳定序号，
+    # 既避免同日等量拆单被 UNIQUE 索引误吞，也保证单日/多日窗口重导 100% 幂等。
+    bucket_key = (biz_date, stock_code, direction, shares, int(round(price * 10000)))
+    seq = bucket_counts.get(bucket_key, 0) + 1
+    bucket_counts[bucket_key] = seq
+    broker_trade_no = f"TZZB:{seq}"
+
+    remark = _blank_to_none(payload.get("remark", ""))
+    fee_tag = "tzzb_fee_pending=1" if total_fees == 0.0 else "tzzb_fee_settled=1"
+    notes = f"{fee_tag}; remark={remark}" if remark else fee_tag
+    fund_key = str(payload.get("_tzzb_fund_key") or "").strip()
+    broker_code = f"tzzb:{fund_key}" if fund_key else "tzzb"
+    clean_payload = {k: v for k, v in payload.items() if not k.startswith("_tzzb_")}
+
+    return NormalizedRow(
+        account_id=account_id,
+        broker_code=broker_code,
+        biz_date=biz_date,
+        exec_time=None,
+        stock_code_raw=stock_code_raw,
+        stock_code=stock_code,
+        stock_name=stock_name,
+        market=_infer_market(stock_code),
+        market_raw=_blank_to_none(payload.get("accountType", "")),
+        direction=direction,
+        direction_raw=direction_raw,
+        shares=shares,
+        price=price,
+        amount=amount,
+        net_amount=net_amount,
+        balance_after=None,
+        commission=0.0,
+        stamp_duty=0.0,
+        transfer_fee=0.0,
+        exchange_fee=0.0,
+        regulatory_fee=0.0,
+        other_fees=total_fees,
+        total_fees=total_fees,
+        broker_contract_no=None,
+        broker_trade_no=broker_trade_no,
+        currency="CNY",
+        raw_payload_json=json.dumps(clean_payload, ensure_ascii=False, sort_keys=True),
+        source_file=source_file,
+        source_format=source_format,
+        source_archive_path=None,
+        input_by=input_by,
+        import_run_id=import_run_id,
+        notes=notes,
+        row_index=row.row_index,
+        _dedupe_mode="strict",
+    )
+
+
+def _required_raw(payload: dict[str, str], source_key: str, error_key: str) -> str:
+    value = str(payload.get(source_key) or "").strip()
+    if value in ("", "-"):
+        raise ValueError(f"missing_{error_key}")
+    return value
 
 
 def _normalize_row(
@@ -186,10 +306,16 @@ def _normalize_direction(value: str) -> str:
 def _normalize_date(value: str) -> str:
     stripped = value.strip()
     if re.fullmatch(r"\d{8}", stripped):
-        return f"{stripped[:4]}-{stripped[4:6]}-{stripped[6:8]}"
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", stripped):
-        return stripped
-    raise ValueError("invalid_date")
+        iso = f"{stripped[:4]}-{stripped[4:6]}-{stripped[6:8]}"
+    elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", stripped):
+        iso = stripped
+    else:
+        raise ValueError("invalid_date")
+    try:
+        datetime.strptime(iso, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError("invalid_date") from exc
+    return iso
 
 
 def _normalize_time(value: str) -> str | None:
@@ -243,9 +369,12 @@ def _to_int(value: str, field_name: str) -> int:
     if stripped in ("", "-"):
         return 0
     try:
-        return int(float(stripped))
+        num = float(stripped)
     except ValueError as exc:
         raise ValueError(f"invalid_{field_name}") from exc
+    if not num.is_integer():
+        raise ValueError(f"invalid_{field_name}")
+    return int(num)
 
 
 def _to_optional_int(value: str, field_name: str) -> int | None:

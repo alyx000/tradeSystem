@@ -128,6 +128,7 @@ def _cmd_import(config: dict, args: argparse.Namespace) -> None:
         "parsed": len(raw_rows),
         "normalized": len(normalized_rows),
         "inserted": len(report.inserted),
+        "updated": len(report.updated),
         "skipped": len(report.skipped),
         "conflicts": len(report.conflicts),
         "conflict_rows": report.conflicts,
@@ -160,6 +161,8 @@ def _emit_import_result(payload: dict[str, Any], source_path: Path, as_json: boo
     print(f"failed: {payload['failed']}")
     print("[import]")
     print(f"inserted: {payload['inserted']}")
+    if payload.get("updated"):
+        print(f"updated: {payload['updated']}")
     print(f"skipped: {payload['skipped']}（明细见 markdown 报告）")
     print(f"conflicts: {payload['conflicts']}")
     print(f"degraded: {payload['degraded']}")

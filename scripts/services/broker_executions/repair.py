@@ -403,6 +403,10 @@ def void_semantic_duplicates(
 
     by_semantic_exact: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     for row in rows:
+        # 缺少 exec_time（如 TZZB 流水）不走无时间语义合并，避免误作废真实多笔拆单；
+        # 跨源 1:1 替代由 importer 主事务精确处理。
+        if not row["exec_time"]:
+            continue
         key = (
             row["account_id"],
             row["biz_date"],
@@ -428,6 +432,9 @@ def void_semantic_duplicates(
     active_rows = [row for row in rows if int(row["id"]) not in void_ids]
     by_trade_slot: dict[tuple[Any, ...], list[sqlite3.Row]] = {}
     for row in active_rows:
+        # 缺少 exec_time（如 TZZB 流水）无法证明属于同一笔拆单+汇总槽位，避免误作废真实多笔成交
+        if not row["exec_time"]:
+            continue
         key = (
             row["account_id"],
             row["biz_date"],

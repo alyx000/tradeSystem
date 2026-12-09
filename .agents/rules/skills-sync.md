@@ -3,6 +3,8 @@ description: 当修改 CLI 或 API 文件时，提醒同步更新 skills 文档
 globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/main.py, scripts/cli/low_price_effect.py, scripts/analyzers/ipo_effect.py, scripts/analyzers/low_price_effect.py, scripts/cli/emotion_leader.py, scripts/cli/wechat_teacher_feed.py, scripts/cli/review_factors.py, scripts/cli/tail_scan.py, scripts/cli/daily_leaders.py, scripts/cli/value_watch.py, scripts/cli/sector_crowding.py, scripts/cli/monthly_pattern.py, scripts/services/trinity_factor/*.py, scripts/services/tail_scan/*.py, scripts/services/daily_leaders/*.py, scripts/services/value_watch/*.py, scripts/services/sector_crowding/*.py, scripts/services/monthly_pattern/*.py, scripts/services/low_price_effect_history.py, scripts/services/emotion_leader/*.py, scripts/providers/base.py, scripts/providers/tushare_provider.py, scripts/api/routes/*.py, .agents/skills/**/*.md, .cursor/skills/**/*.md"
 ---
 
+2026-12-09 同花顺投资账本（TZZB）成交流水自动同步与每日交易复盘提醒：扩展 `services/broker_executions`（`parser.py`/`normalizer.py`/`importer.py`/`models.py`/`repair.py`）、`db/queries.py` 与 `cli/executions.py` 支持 `tzzb-json` 导入与 T+0→T+1 清算费用受控补写；新增 `scripts/automations/tzzb_executions_sync.py`、`deploy/launchd/tzzb-executions-sync-runner.sh`、`deploy/launchd/com.alyx.tradesystem.tzzb-executions-sync.plist` 与 `test_tzzb_executions_sync.py`，同步 `portfolio-manager/SKILL.md`、`INDEX.md` 与 `AGENTS.md`。`launchd` 仅静默同步并写本地 `0600` 待办（关闭钉钉外发），提醒由 Antigravity 工作日 21:40 定时自动化触发，写入统一经 `executions import` 标准 CLI，无 schema 变更。
+
 行业推荐日报、周报共用聚合和选句。变更排序、自然日窗口、覆盖分母或引用规则时，同步市场任务的行业推荐段、索引及推荐测试。
 
 2026-11-28 板块节奏按报告事实日对齐开放日，分别展示 5/10 日指数区间收益、上榜日涨幅合计与各自覆盖。模型读取同一口径，旧档合计保留原口径标识。盘后和晚间任务停用 Obsidian 自动导出，手工使用 `obsidian` 或 `make today-obsidian`。

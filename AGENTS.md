@@ -1,5 +1,7 @@
 
 
+2026-12-09 同花顺投资账本（TZZB）成交流水自动同步与每日交易复盘提醒：`executions import` 支持 `tzzb-json`（`tzzb-money-history-v1`）快照，统一取 `feeTotal`、按同日同桶分配确定性去重键、支持单笔唯一成交 T+0→T+1 受控补写清算费用、双向跨源 1:1 匹配与跨批次 `broker_code='tzzb:<fund_key>'` 账户绑定防串账。后台 `launchd`（`com.alyx.tradesystem.tzzb-executions-sync`）调用 `scripts/automations/tzzb_executions_sync.py` 于工作日 08:35 / 21:35 / 22:20 静默同步（关闭钉钉外发），本地待办写入 `tmp/tzzb-inbox/daily-review-todo-<account>-YYYY-MM-DD.md/.json`（`0600` 权限）；提醒改由 Antigravity 工作日 21:40 定时自动化「每日交易复盘提醒」在会话内弹出，配合 `portfolio-manager` 对话录入主观思路。
+
 2026-11-28 推送偏好：07:00《盘前简报》继续采集并归档，钉钉关闭该报告的推送。
 
 2026-11-28 已停采全市场公告。盘后原始采集和盘前早报均跳过全市场公告，已归档公告可回查，持仓和关注股仍按股票代码查询。盘后任务同时核对上一开放日的逐证券融资融券披露，按实际交易日分别显示当日和前期明细。

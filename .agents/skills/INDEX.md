@@ -1,5 +1,7 @@
 
 
+2026-12-09 同花顺投资账本（TZZB）成交流水自动同步与每日交易复盘提醒：`services/broker_executions` 新增 `tzzb-json`（`tzzb-money-history-v1`）解析与规范化（统一取 `feeTotal` 禁叠 `transferFee+commission`、按 `(biz_date,stock_code,direction,shares,price)` 分配 `TZZB:<seq>` 防等量拆单丢失、支持单笔唯一成交 T+0→T+1 清算费用受控补写、双向跨源 1:1 匹配及跨批次 `broker_code='tzzb:<fund_key>'` 绑定）；新增 `scripts/automations/tzzb_executions_sync.py` 及 `deploy/launchd/com.alyx.tradesystem.tzzb-executions-sync.plist`（工作日 08:35/21:35/22:20 静默同步并写本地 `0600` 待办，默认关闭钉钉推送；提醒由 Antigravity 工作日 21:40 定时自动化会话内触发）。同步 `portfolio-manager/SKILL.md` 与专项测试 `test_tzzb_executions_sync.py`。
+
 盘后 `post` 在已有运行记录上复查上一开放日的逐证券融资融券明细，同时显示观察日与披露事实日。
 
 2026-11-18 连续跌停个股数随既有20:00 `post` 自动采集：严格SSE连续开放日，复用当日及只读历史跌停名单，非ST连续≥2日数量与ST已核验数量分开；缺日不跨越、未知不补0，天数下界不冒充精确起始日。`raw_data.consecutive_limit_down`随原盘后信封双写并在盘后摘要展示；来源范围内数量不代表全市场总数，ST/北交所覆盖未核验显式partial。无新调度/推送，不回写历史。见`docs/consecutive-limit-down.md`。

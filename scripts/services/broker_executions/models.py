@@ -82,6 +82,7 @@ class ImportReport:
     import_run_id: str
     parsed: int
     inserted: list[RowSummary] = field(default_factory=list)
+    updated: list[RowSummary] = field(default_factory=list)
     skipped: list[RowSummary] = field(default_factory=list)
     conflicts: list[ConflictRow] = field(default_factory=list)
     degraded: list[RowSummary] = field(default_factory=list)
@@ -107,6 +108,7 @@ class ImportReport:
             f"- import_run_id: {self.import_run_id}",
             f"- parsed: {self.parsed}",
             f"- inserted: {len(self.inserted)}",
+            f"- updated: {len(self.updated)}",
             f"- skipped: {len(self.skipped)}",
             f"- conflicts: {len(self.conflicts)}",
             f"- degraded: {len(self.degraded)}",
@@ -120,6 +122,7 @@ class ImportReport:
             "",
         ]
         lines.extend(self._summary_section("Inserted", self.inserted))
+        lines.extend(self._summary_section("Updated", self.updated))
         lines.extend(self._summary_section("Skipped", self.skipped))
         lines.extend(self._conflicts_section())
         lines.extend(self._summary_section("Degraded", self.degraded))

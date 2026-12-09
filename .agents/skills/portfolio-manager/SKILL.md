@@ -69,12 +69,27 @@ python3 main.py executions repair-reconcile --from YYYY-MM-DD --to YYYY-MM-DD [-
 - 用户说「记一笔我刚买/卖的」「这笔的复盘体会」→ 用 `db add-trade`
 
 ### 导入流程
-1. 收到文件路径（券商导出 .xls / .tsv / .xlsx，目前仅 GBK TSV 已实装；其它格式 stub）。
-2. 默认先跑 `--dry-run` 预演，让用户看到 `inserted / skipped / conflicts / degraded / errors` 真实数字（基于 DB 现状）。
+1. 收到文件路径（券商导出 .xls / .tsv / .xlsx，目前支持 GBK/UTF-8 TSV 及同花顺投资账本 `tzzb-json` 快照；xlsx/html-table 仍为 stub）。
+2. 默认先跑 `--dry-run` 预演，让用户看到 `inserted / updated / skipped / conflicts / degraded / errors` 真实数字（基于 DB 现状）。
 3. 用户确认后去掉 `--dry-run` 真写库；事务 COMMIT 后自动拷贝源文件到 `tmp/imports/<ts>_<basename>` 并把路径回写 `source_archive_path`。
-4. 控制台前 10 条 skipped 摘要 + 全量 markdown 写 `tmp/import-reports/<ts>.md`，重复导入自动幂等（同行命中 UNIQUE 跳过；非键字段差异 → `conflicts` 单列、老值不覆盖）。
-5. 导入后同事务标记语义重复流水：精确重复、或同一成交槽位的「拆单 + 汇总单」会把重复行置为 `is_void=1`，默认列表/审计/持仓同步/盈亏回填均排除作废行；原始行保留用于追溯。
+4. 控制台前 10 条 skipped 摘要 + 全量 markdown 写 `tmp/import-reports/<ts>.md`，重复导入自动幂等（同行命中 UNIQUE 跳过；`tzzb-json` 支持从 T+0 未清算 `total_fees=0` 受控补写为 T+1 已清算费用并计入 `updated`；非键字段其他差异仍走 `conflicts`、老值不覆盖；与历史券商 TSV 重叠日期自动跳过不双写）。
+5. 导入后同事务标记语义重复流水：精确重复、或同一成交槽位的「拆单 + 汇总单」会把重复行置为 `is_void=1`，默认列表/审计/持仓同步/盈亏回填均排除作废行；原始行保留用于追溯。缺少 `exec_time` 的 `tzzb-json` 拆单不进入「拆单 + 汇总单」误作废分支。
 6. 同账户多文件导入用 `--account <name>` 区分（多账户字段已预留，未传则 `'default'`）。
+
+## 同花顺投资账本（TZZB）自动同步与「今日交易复盘」对话录入
+
+后台 `launchd`（`com.alyx.tradesystem.tzzb-executions-sync`，工作日 08:35 / 21:35 / 22:20）调用 `scripts/automations/tzzb_executions_sync.py` 经本机已授权的 `TZZB` MCP 静默同步最近 5 个自然日流水（走标准 CLI `executions import --allow-orphan-buy`，默认关闭钉钉推送）：
+- **08:35**：静默补写前一日 T+1 已清算费用。
+- **21:35 / 22:20**：静默同步当日流水并更新本地 `tmp/tzzb-inbox/daily-review-todo-<account>-YYYY-MM-DD.md`（及 `.json`，默认 `account=default`）。
+- **Antigravity 定时自动化（工作日 21:40，复用同一会话）**：在 Antigravity 内自动弹出「每日交易复盘提醒」，聚焦近 2 个开放日引导用户用大白话完成主观录入。
+
+当用户说 **「今日交易复盘」「补录今天的交易思路」「同步今天交易」** 时：
+1. 优先读取 `tmp/tzzb-inbox/daily-review-todo-default-<TODAY>.json`（若未生成或用户要求实时刷新，先跑 `tzzb_executions_sync.py --input-by USER` 或直调 `TZZB` MCP 核验 `lastSyncTime`）。
+2. **仅聚焦最近 2 个开放日**（防止历史欠账滚雪球），用最简对话式问卷展示每笔待补项（自动带出买入价、股数、实际仓位占比、当日收盘与盈亏、所属行业）：
+   - **新开仓**：只问 ① 一句话买入理由 + 交易模式 ② 失效条件（破哪走）。
+   - **加减仓 / 做 T**：只确认原逻辑是否变化、是否补备注。
+   - **清仓**：只问 ① 按计划执行打分（`0/1/2`）② 卖出触发点 + 一句话教训。
+3. 将用户的大白话回复整理成结构化确认摘要（含拟写入的 `trade_mode`、`sector`、`planned_position_pct` 等）；用户回复「确认」后，依次通过标准 CLI 执行 `db thesis-open` / `db thesis-review` 及 `executions repair-reconcile --apply` 完成关联并回查结果。
 
 ### 审计
 - 按需审计（如周/月/季回顾、报税前对账、出问题时追溯）：`executions audit-export --from --to [--account] [--out]` 生成跨批次 markdown（总览 / 各股明细 / 导入批次列表）。默认排除 `is_void=1` 作废重复流水；需要检查作废行时加 `--include-void`。无强制周期，由用户决定何时跑。
