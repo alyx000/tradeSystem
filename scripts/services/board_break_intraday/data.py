@@ -389,13 +389,13 @@ def normalize_suspensions(response, day):
 
 class MarketSource:
     """复用配置中的Tushare镜像；实时与历史API明确分离。"""
-    def __init__(self):
+    def __init__(self, *, require_primary=True):
         from providers.tushare_provider import TushareProvider
         from providers.sina_provider import SinaProvider
         from providers.tdx_provider import TdxProvider
         from . import eastmoney
         self.provider = TushareProvider({})
-        if not self.provider.initialize():
+        if not self.provider.initialize() and require_primary:
             raise EvidenceError('Tushare初始化失败（未输出上游凭据或响应）')
         self.sina = SinaProvider({})
         if not self.sina.initialize():
@@ -528,6 +528,8 @@ class MarketSource:
 
     def _tushare_minutes(self, code, day, cutoff, mode):
         api = 'rt_min_daily' if mode == 'live' else 'stk_mins'
+        if self.provider.pro is None:
+            raise EvidenceError(f'{api}来源初始化失败')
         if getattr(self, '_minute_permission_denied', False):
             raise EvidenceError(f'{api}权限不足，本次运行不重复请求')
         params = dict(ts_code=code, freq='1MIN' if mode == 'live' else '1min')

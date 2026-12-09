@@ -16,7 +16,7 @@ if [ -f "$HOME/.config/tradeSystem.env" ]; then
     source "$HOME/.config/tradeSystem.env"
 fi
 set +a
-echo "[intraday-events] 计划 $planned；DingTalk token=${DINGTALK_WEBHOOK_TOKEN:+set} secret=${DINGTALK_WEBHOOK_SECRET:+set}"
+echo "[intraday-events] 计划 ${planned}；DingTalk token=${DINGTALK_WEBHOOK_TOKEN:+set} secret=${DINGTALK_WEBHOOK_SECRET:+set}"
 # 同槽采样并行发起，各自记录实际收到行情的时间。
 /usr/bin/python3 scripts/tools/intraday_events.py --interval-minutes 10 --push --input-by launchd --scheduled-at "$planned" &
 market_pid=$!
@@ -27,9 +27,14 @@ cross_market_pid=$!
 /usr/bin/python3 scripts/tools/broad_etf_minutes.py --scheduled-at "$planned" --input-by launchd &
 etf_pid=$!
 auction_pid=""
+large_bearish_pid=""
 if [ "$hour" = "09" ] && [ "$slot_minute" -eq 32 ]; then
     /usr/bin/python3 scripts/tools/course_opening_auction.py --date "$day" --scheduled-at "$planned" --input-by launchd &
     auction_pid=$!
+fi
+if [ "$hour" = "09" ] && [ "$slot_minute" -eq 42 ]; then
+    /usr/bin/python3 scripts/tools/opening_large_bearish.py --date "$day" --push --input-by launchd &
+    large_bearish_pid=$!
 fi
 
 market_exit=0
@@ -44,6 +49,11 @@ if [ -n "$auction_pid" ]; then
     auction_exit=0
     wait "$auction_pid" || auction_exit=$?
     echo "[intraday-events] opening_auction=$auction_exit"
+fi
+if [ -n "$large_bearish_pid" ]; then
+    large_bearish_exit=0
+    wait "$large_bearish_pid" || large_bearish_exit=$?
+    echo "[intraday-events] opening_large_bearish=$large_bearish_exit"
 fi
 echo "[intraday-events] slot=$planned market=$market_exit catalysts=$catalyst_exit cross_market=$cross_market_exit broad_etf=$etf_exit"
 for status in "$market_exit" "$catalyst_exit" "$cross_market_exit" "$etf_exit"; do
