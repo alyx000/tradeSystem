@@ -188,7 +188,7 @@ def _paginate_rank_blocks(header, blocks):
     return [page + f'\n\n第 {i}/{len(pages)} 条' for i, page in enumerate(pages, 1)]
 
 
-def messages(result):
+def messages(result, *, headline=None):
     stage = result['stage']
     pk = result.get('pk') or {}
     rows = pk.get('rows', [])
@@ -223,7 +223,8 @@ def messages(result):
         sector_line = '单只候选，无需行业对比。'
     else:
         sector_line = sector.get('reason') or '行业快照未取得。'
-    header += f"\n\n**环境评估「{response['environment']}」 · 数值候选 {count} 只 · 正式观察 {len(selected)} 只**"
+    headline = headline or f"环境评估「{response['environment']}」 · 数值候选 {count} 只 · 正式观察 {len(selected)} 只"
+    header += f'\n\n**{headline}**'
     empty_reason = _empty_observation(result, response)
     if stage == 'open-review-5m':
         if response['environment'] in ('不适合', '证据不足'):

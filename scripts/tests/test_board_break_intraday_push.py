@@ -1,11 +1,18 @@
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
 
-from services.board_break_intraday import data, push_report, store
+from services.board_break_intraday import data, final_copy, push_report, store
+from services.board_break_intraday.final_copy import generate as generate_copy
+
+
+@pytest.fixture(autouse=True)
+def no_live_copy_generation(monkeypatch):
+    monkeypatch.setattr(final_copy, 'generate', lambda result, remaining: (None, None))
 
 
 def report(count=2, stage='tail'):
@@ -122,6 +129,80 @@ def test_opening_windows_send_independently_and_each_only_once(tmp_path):
         assert title in pusher.calls[-1][0]
         assert deliver(tmp_path, r, pusher)['status'] == 'already_attempted'
     assert len(pusher.calls) == 2
+
+
+def test_five_minute_delivery_uses_final_copy_once_and_keeps_rank(tmp_path, monkeypatch):
+    r, pusher = report(stage='open-review-5m'), Pusher()
+    headline = '本轮数值候选 2 只，PK 已完成，环境评估「谨慎」，正式观察 0 只。'
+    calls = []
+
+    def generate(result, remaining):
+        calls.append((result['pk']['status'], remaining))
+        return headline, dict(provider='antigravity', status='complete', summary=headline)
+
+    monkeypatch.setattr(final_copy, 'generate', generate)
+    sent = deliver(tmp_path, r, pusher)
+    assert sent['final_copy'] == dict(provider='antigravity', status='complete', summary=headline, used=True)
+    assert headline in pusher.calls[0][1] and '第1名' in pusher.calls[0][1]
+    assert deliver(tmp_path, r, pusher)['status'] == 'already_attempted'
+    assert calls == [('complete', 600)] and len(pusher.calls) == 1
+
+
+@pytest.mark.parametrize('elapsed', [timedelta(seconds=601), timedelta(days=1)])
+def test_five_minute_generated_copy_is_discarded_after_rank_window(tmp_path, monkeypatch, elapsed):
+    r, pusher = report(stage='open-review-5m'), Pusher()
+    manifest = store.save(tmp_path, r, '已核验报告')
+    cutoff = datetime.fromisoformat(r['cutoff'])
+    stamp = cutoff
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return stamp
+
+    def generate(result, remaining):
+        nonlocal stamp
+        stamp = cutoff + elapsed
+        return '不应发送的实时摘要', dict(provider='antigravity', status='complete')
+
+    monkeypatch.setattr(final_copy, 'generate', generate)
+    monkeypatch.setattr(store, 'datetime', Clock)
+    sent = store.deliver(tmp_path, manifest, 'USER', lambda: pusher)
+    assert sent['final_copy']['used'] is False
+    if elapsed.days:
+        assert sent['status'] == 'failed' and sent['pages_attempted'] == 0 and not pusher.calls
+    else:
+        assert sent['status'] == 'sent' and sent['message_kind'] == 'status'
+        assert '延迟通知' in pusher.calls[0][1] and '第1名' not in pusher.calls[0][1]
+        assert '不应发送的实时摘要' not in pusher.calls[0][1]
+
+
+@pytest.mark.parametrize('reply,expected', [
+    ('本轮{{候选}}，{{环境}}，{{观察}}。', 'complete'),
+    ('本轮：{{候选}}；{{环境}}；{{观察}}。', 'complete'),
+    ('本轮{{候选}}，{{环境}}，推荐买入，{{观察}}。', 'fallback'),
+    ('本轮{{候选}}，{{环境}}。', 'fallback'),
+])
+def test_final_copy_sends_only_allowed_facts_and_checks_model_output(monkeypatch, reply, expected):
+    r = report(stage='open-review-5m')
+    r['context'] = dict(handwritten=dict(raw='仅留本机的手写原文'))
+    monkeypatch.setenv('TUSHARE_TOKEN', 'local-test-secret')
+    monkeypatch.setenv('LLM_PROVIDER', 'openai')
+
+    def run(command, *, env, timeout, **kwargs):
+        assert '本机的手写原文' not in command[-1]
+        assert '600000.SH' not in command[-1] and 'TUSHARE_TOKEN' not in env
+        assert '--sandbox' in command and '--disable-slash-commands' in command and '--output-format' in command
+        assert timeout <= 9
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': reply}))
+
+    monkeypatch.setattr(final_copy.subprocess, 'run', run)
+    headline, audit = generate_copy(r, 12)
+    assert audit['provider'] == 'antigravity' and audit['status'] == expected
+    if expected == 'complete':
+        assert headline.replace('本轮，', '本轮') == '本轮数值候选 2 只，PK 已完成，环境评估「谨慎」，正式观察 0 只。'
+    else:
+        assert headline is None and audit['reason'] == 'invalid_response'
 
 
 @pytest.mark.parametrize('status', ['complete', 'partial'])

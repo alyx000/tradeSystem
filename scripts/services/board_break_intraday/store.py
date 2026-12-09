@@ -11,7 +11,7 @@ import tempfile
 import uuid
 
 from .data import EvidenceError, TZ
-from . import push_report, status_report
+from . import final_copy, push_report, status_report
 from .windows import WINDOWS
 
 
@@ -167,9 +167,18 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
         pusher = pusher_factory() if pusher_factory else ReceiptPusher({})
         if not pusher.initialize():
             return dict(status='failed', reason='钉钉配置缺失')
+        copy_audit = None
+        if result['stage'] == 'open-review-5m' and not delayed:
+            remaining = 600 - ((now or datetime.now(TZ)) - cutoff).total_seconds()
+            headline, copy_audit = final_copy.generate(result, remaining)
+            if headline:
+                pages = (push_report.messages(result, headline=headline) if live_ranking
+                         else status_report.messages(result, delayed=False, headline=headline))
         receipt = dict(status='attempting', input_by=input_by, at=clock.isoformat(),
                        manifest_sha256=manifest_hash, pages_total=len(pages),
                        report_status=result['status'], message_kind='report' if live_ranking else 'status')
+        if copy_audit:
+            receipt['final_copy'] = dict(copy_audit, used=bool(headline))
         with marker.open('xb') as stream:
             stream.write(encode(receipt))
             stream.flush()
@@ -184,10 +193,12 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
                 parts.append(dict(page=i, status='not_sent', platform={}, reason='超出推送时窗，未发送本段'))
                 break
             if not delayed and expired:
-                # 首段尚未发出。切换通知并落新意图后，再核验时间。
+                # 首段尚未发出，改发延迟通知。重新落盘后再核验时间。
                 delayed = True
                 pages = status_report.messages(result, delayed=True)
                 receipt.update(message_kind='status', pages_total=len(pages))
+                if copy_audit:
+                    receipt['final_copy'] = dict(copy_audit, used=False)
                 _replace_receipt(marker, receipt)
                 continue
             try:
@@ -202,6 +213,8 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
                 break
         last = parts[-1]
         attempted = sum(part['status'] != 'not_sent' for part in parts)
+        if copy_audit and not attempted:
+            receipt['final_copy']['used'] = False
         receipt.update(status=last['status'], platform=last['platform'], pages=parts,
                        pages_sent=sum(part['status'] == 'sent' for part in parts),
                        pages_attempted=attempted, pages_unattempted=len(pages)-attempted)

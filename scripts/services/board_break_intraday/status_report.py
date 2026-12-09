@@ -41,7 +41,7 @@ def _source_reason(stock):
     return '，'.join(dict.fromkeys(coverage_details + failures)) or stock.get('reason') or '证据未通过核验'
 
 
-def messages(result, *, delayed):
+def messages(result, *, delayed, headline=None):
     status = result['status']
     if status not in LABELS or (status == 'complete' and not delayed):
         raise EvidenceError('运行状态不适用盘中状态通知')
@@ -58,7 +58,7 @@ def messages(result, *, delayed):
     ranked = (verified and candidates and pk.get('status') == 'complete'
               and len(rows) == len(codes) and {row['code'] for row in rows} == codes)
     label = LABELS[status]
-    if compact and verified and status == 'partial':
+    if compact and verified and status == 'partial' and not headline:
         label = '候选已核验 · 正式观察名单未确认'
     elif status == 'partial' and unverified:
         label = '候选证据未核全 · PK 排名未计算'
@@ -83,7 +83,7 @@ def messages(result, *, delayed):
             counts.append('PK 已完成')
         if environment:
             counts.append(f'环境「{environment}」')
-    blocks = [' · '.join(counts)]
+    blocks = [headline or ' · '.join(counts)]
     for stock in unverified:
         blocks.append(f"待核　{stock['name']}（{stock['code']}）　{_source_reason(stock)}")
     comparison = comparison_lines(result) if not delayed else []
