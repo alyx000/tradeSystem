@@ -1,13 +1,10 @@
 """用已核验的扫描事实撰写和复核钉钉简报。"""
 from collections import Counter
-from dataclasses import replace
 from datetime import datetime
 import json
-import subprocess
-from tempfile import TemporaryDirectory
 
 from .data import TZ, digest
-from . import copy_check, neon, push_report, status_report
+from . import copy_check, gemini_api, push_report, status_report
 
 
 MAX_SECONDS = 120
@@ -95,9 +92,9 @@ def _facts(result, delayed):
 
 
 def generate(result, remaining_seconds, delayed=False):
-    """将本次核验事实交给反重力，合格正文直接用于发送。"""
+    """将本次核验事实交给 Gemini API，合格正文直接用于发送。"""
     facts = _facts(result, delayed)
-    audit = dict(provider='antigravity', status='fallback', evidence_sha256=digest(facts))
+    audit = dict(provider=gemini_api.PROVIDER, status='fallback', evidence_sha256=digest(facts))
     budget = min(MAX_SECONDS, int(remaining_seconds) - 3)
     if budget < 5:
         return None, dict(audit, reason='insufficient_time')
@@ -110,21 +107,12 @@ def generate(result, remaining_seconds, delayed=False):
     )
     if len(prompt.encode()) > 48_000:
         return None, dict(audit, reason='input_too_large')
-    config = neon.config(default_timeout=MAX_SECONDS)
-    config = replace(config, timeout_seconds=min(budget, max(1, config.timeout_seconds)))
-    audit['model'] = config.model
-    command = neon.command(config, prompt)
+    audit.update(model=gemini_api.MODEL, thinking_level=gemini_api.THINKING_LEVEL)
     try:
-        with TemporaryDirectory(prefix='board-break-final-copy-') as cwd:
-            proc = subprocess.run(command, cwd=cwd, env=neon.environment(), stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, timeout=config.timeout_seconds)
-        if proc.returncode:
-            return None, dict(audit, reason='model_process_failed')
-        rendered = copy_check.check(json.loads(proc.stdout), facts, push_report.MAX_BODY_BYTES)
-    except subprocess.TimeoutExpired:
-        return None, dict(audit, reason='timeout')
-    except OSError:
-        return None, dict(audit, reason='model_start_failed')
+        body = gemini_api.generate(prompt, timeout=budget)
+        rendered = copy_check.check(dict(status='SUCCESS', response=body), facts, push_report.MAX_BODY_BYTES)
+    except gemini_api.GeminiError as exc:
+        return None, dict(audit, reason=exc.reason)
     except (ValueError, TypeError, RecursionError):
         return None, dict(audit, reason='invalid_response')
     return rendered, dict(audit, status='complete', body_sha256=digest(rendered))

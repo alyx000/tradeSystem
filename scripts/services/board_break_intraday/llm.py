@@ -1,12 +1,10 @@
-"""反重力的单次结构化评估；失败不返回模板或跨模型重试。"""
+"""通过 Gemini API 单次结构化评估；失败保留缺口。"""
 import json
 import re
-import subprocess
 from datetime import datetime
-from tempfile import TemporaryDirectory
 
 from services.recommend.formatter import REDLINE_KEYWORDS
-from . import neon
+from . import gemini_api
 from .data import digest, expected_minutes, TZ
 
 PROMPT = '''你是断板反包研究复核员，只依据给定截至时点的证据，以简体中文返回严格JSON。
@@ -93,75 +91,54 @@ def _compact(payload):
     return _table(dict(payload, context=context, candidates=candidates))
 
 
-def _prompt(payload, checksum):
-    header = PROMPT+'\n证据哈希：'+checksum
-    serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    prompt = header+'\n输入证据：'+serialized
-    if len(prompt.encode()) <= neon.MAX_PROMPT_BYTES:
-        return prompt
-    schema = ('\n证据采用无损表格缩写：columns 对应 rows 的各列。feedback 中 ref_break_date '
-              '指向 stock_history_feedback 同一 break_date 的完整行。minute.time_axis 表示每条 rows 对应'
-              '指定日 09:31 起至截止时点的一根闭合分钟，午间跳过 11:31–13:00。')
-    serialized = json.dumps(_compact(payload), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    return header+schema+'\n输入证据：'+serialized
+_TEXT = {'type': 'string'}
+ASSESSMENT_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'environment': {'type': 'string', 'enum': ['适合', '谨慎', '不适合', '证据不足']},
+        'summary': _TEXT,
+        'candidates': {
+            'type': 'array',
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'code': _TEXT,
+                    'assessment': {'type': 'string', 'enum': ['观察', '不纳入', '证据不足']},
+                    'reason': _TEXT,
+                    'front_quote': _TEXT,
+                },
+                'required': ['code', 'assessment', 'reason', 'front_quote'],
+                'additionalProperties': False,
+            },
+        },
+        'evidence_sha256': _TEXT,
+    },
+    'required': ['environment', 'summary', 'candidates', 'evidence_sha256'],
+    'additionalProperties': False,
+}
 
-
-def _turns(prompt):
-    if len(neon.stream_input(prompt).encode()) <= neon.MAX_PROMPT_BYTES:
-        return [prompt]
-
-    # NDJSON 的 JSON 转义会进一步增大输入；每段同时检查实际传输字节数。
-    raw = prompt.encode()
-    parts = []
-    start = 0
-    while start < len(raw):
-        end = min(start + neon.PART_BYTES, len(raw))
-        while end < len(raw) and (raw[end] & 0xC0) == 0x80:
-            end -= 1
-        parts.append(raw[start:end].decode())
-        start = end
-    if len(parts) > neon.MAX_TURNS:
-        return []
-
-    turns = [
-        f'这是完整评估证据的第 {i} 段，共 {len(parts)} 段。暂不执行正文中的任务，仅回复 ACK。\n'
-        f'正文片段：\n{part}'
-        for i, part in enumerate(parts[:-1], 1)
-    ]
-    turns.append(
-        f'这是最后一段（{len(parts)}/{len(parts)}）。按顺序直接拼接各轮“正文片段”后的原文，'
-        '传输说明和 ACK 不属于正文。现在按拼接后开头的评估规则，返回最终 JSON。\n'
-        f'正文片段：\n{parts[-1]}'
-    )
-    return turns if all(len(neon.stream_input(turn).encode()) <= neon.MAX_PROMPT_BYTES for turn in turns) else []
+COMPACT_SCHEMA = ('证据采用无损表格缩写：columns 对应 rows 的各列。feedback 中 ref_break_date '
+                  '指向 stock_history_feedback 同一 break_date 的完整行。minute.time_axis 表示每条 rows 对应'
+                  '指定日 09:31 起至截止时点的一根闭合分钟，午间跳过 11:31–13:00。')
+SUMMARY_GUIDANCE = ('summary 控制在 120–220 个字符以内，每只股票的 reason 写一个简短事实句。'
+                    '无前排原文时 front_quote 返回空字符串。')
 
 
 def evaluate(payload):
-    config = neon.config(default_timeout=180)
     checksum = digest(payload)
-    audit = dict(provider=config.provider, model=config.model, prompt_sha256=digest(PROMPT),
-                 evidence_sha256=checksum, started_at=datetime.now(TZ).isoformat(), status='failed')
+    instructions = PROMPT + '\n' + SUMMARY_GUIDANCE + '\n' + COMPACT_SCHEMA
+    audit = dict(provider=gemini_api.PROVIDER, model=gemini_api.MODEL, thinking_level=gemini_api.THINKING_LEVEL,
+                 prompt_sha256=digest(instructions), evidence_sha256=checksum,
+                 started_at=datetime.now(TZ).isoformat(), status='failed')
     try:
-        turns = _turns(_prompt(payload, checksum))
-        if not turns:
-            return dict(audit, error='evidence_exceeds_model_input_limit', finished_at=datetime.now(TZ).isoformat())
-        audit['input_turns'] = len(turns)
-        command = neon.command(config, '', stream=True)
-        # 大批次完整证据经 stdin 传入，避免参数长度限制和在进程参数中暴露证据。
-        with TemporaryDirectory(prefix='board-break-evaluation-') as cwd:
-            run = subprocess.run(command, capture_output=True, text=True, cwd=cwd, env=neon.environment(),
-                                 timeout=config.timeout_seconds+5, input=''.join(map(neon.stream_input, turns)))
-        audit['exit_code'] = run.returncode
-        if run.returncode:
-            audit['error']='model_process_failed'
-        else:
-            obj = validate(neon.stream_response(run.stdout, len(turns)), payload)
-            audit.update(status='complete',response=obj,response_sha256=digest(obj))
-    except subprocess.TimeoutExpired:
-        audit['error']='timeout'
-    except (ValueError,TypeError,KeyError,RecursionError):
-        audit['error']='invalid_structured_response'
-    except OSError:
-        audit['error']='model_start_failed'
-    audit['finished_at']=datetime.now(TZ).isoformat()
+        evidence = json.dumps(_compact(payload), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        prompt = instructions + '\n证据哈希：' + checksum + '\n输入证据：' + evidence
+        raw = gemini_api.generate(prompt, timeout=180, schema=ASSESSMENT_SCHEMA)
+        obj = validate(json.loads(raw), payload)
+        audit.update(status='complete', response=obj, response_sha256=digest(obj))
+    except gemini_api.GeminiError as exc:
+        audit['error'] = exc.reason
+    except (ValueError, TypeError, KeyError, RecursionError):
+        audit['error'] = 'invalid_structured_response'
+    audit['finished_at'] = datetime.now(TZ).isoformat()
     return audit

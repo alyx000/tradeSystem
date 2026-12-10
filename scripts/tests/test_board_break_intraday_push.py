@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import requests
@@ -142,15 +141,15 @@ def test_delivery_uses_final_copy_once_and_keeps_rank_and_data_gaps(tmp_path, mo
 
     prose = draft(stage)
 
-    def run(command, **kwargs):
-        facts = json.loads(command[-1].split('\n\n', 1)[1])
+    def run(prompt, **kwargs):
+        facts = json.loads(prompt.split('\n\n', 1)[1])
         calls.append(facts['时点'])
         assert all(row['reason'] in facts['PK名次'][i]['排名依据'] for i, row in enumerate(r['pk']['rows']))
         assert gap in facts['数据缺口'][0]
-        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': prose}))
+        return prose
 
     monkeypatch.setattr(final_copy, 'generate', generate_copy)
-    monkeypatch.setattr(final_copy.subprocess, 'run', run)
+    monkeypatch.setattr(final_copy.gemini_api, 'generate', run)
     sent = deliver(tmp_path, r, pusher)
     assert sent['final_copy']['status'] == 'complete' and sent['final_copy']['used'] is True
     assert pusher.calls[0][1] == prose
@@ -235,21 +234,20 @@ def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, 
     if defect:
         text = text.replace(*revisions[defect])
 
-    def run(command, *, env, timeout, **kwargs):
-        prompt, payload = command[-1].split('\n\n', 1)
-        assert '本机的手写原文' not in payload and 'TUSHARE_TOKEN' not in env
+    def run(prompt, *, timeout, **kwargs):
+        prompt, payload = prompt.split('\n\n', 1)
+        assert '本机的手写原文' not in payload
         assert '{{' not in prompt and '原样' not in prompt and '每行' not in prompt
         facts = json.loads(payload)
         assert facts['汇总']['数值候选'] == 2 and facts['PK名次'][0]['代码'] == '600000.SH'
         assert '11:30' in facts['数据缺口'][0]
-        assert '--sandbox' in command and '--output-format' in command and timeout <= 9
-        assert command[command.index('--model') + 1] == 'gemini-4-neon-high'
-        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': text}))
+        assert timeout <= 9
+        return text
 
-    monkeypatch.setattr(final_copy.subprocess, 'run', run)
+    monkeypatch.setattr(final_copy.gemini_api, 'generate', run)
     generated, audit = generate_copy(r, 12)
-    assert audit['provider'] == 'antigravity'
-    assert audit['model'] == 'gemini-4-neon-high'
+    assert audit['provider'] == 'gemini'
+    assert (audit['model'], audit['thinking_level']) == ('gemini-4-neon', 'HIGH')
     if defect is None:
         assert audit['status'] == 'complete'
         assert generated == [text]
@@ -263,9 +261,8 @@ def test_accepts_another_layout_with_the_same_facts(monkeypatch):
     r['pk']['evidence']['candidates'] = [dict(**r['candidates'][0], support_evidence=dict(
         gap='11:30 分钟成交均价与高低价不符'))]
     prose = draft('open-review', alternative=True)
-    response = json.dumps({'status': 'SUCCESS', 'response': prose})
-    monkeypatch.setattr(final_copy.subprocess, 'run',
-                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=response))
+    monkeypatch.setattr(final_copy.gemini_api, 'generate',
+                        lambda *args, **kwargs: prose)
     assert generate_copy(r, 30)[0] == [prose]
 
 
@@ -289,9 +286,8 @@ def test_tied_ranks_and_stock_specific_gaps(monkeypatch, defect):
     elif defect == 'swapped_gap_times':
         prose = prose.replace('候选0（600000.SH）11:30', '候选0（600000.SH）14:05')
         prose = prose.replace('候选1（600001.SH）14:05', '候选1（600001.SH）11:30')
-    envelope = json.dumps({'status': 'SUCCESS', 'response': prose})
-    monkeypatch.setattr(final_copy.subprocess, 'run',
-                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=envelope))
+    monkeypatch.setattr(final_copy.gemini_api, 'generate',
+                        lambda *args, **kwargs: prose)
     assert generate_copy(r, 30)[0] == (None if defect else [prose])
 
 
@@ -300,13 +296,13 @@ def test_unknown_and_delayed_batches_cannot_gain_ranks(monkeypatch):
     summary = '延迟通知。数值候选1只，正式观察0只。\n第1名 候选0（600000.SH）。'
     unknown = '候选总数未计算，正式观察名单未确认。\n原尾盘批次失败或候选覆盖不完整。'
 
-    def run(command, **kwargs):
-        facts = json.loads(command[-1].split('\n\n', 1)[1])
+    def run(prompt, **kwargs):
+        facts = json.loads(prompt.split('\n\n', 1)[1])
         assert not facts['PK名次']
         text = summary if facts['延迟'] else unknown + '\n第1名 候选0（600000.SH）。'
-        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': text}))
+        return text
 
-    monkeypatch.setattr(final_copy.subprocess, 'run', run)
+    monkeypatch.setattr(final_copy.gemini_api, 'generate', run)
     assert generate_copy(r, 30, delayed=True)[1]['reason'] == 'invalid_response'
     r.update(status='source_failed', candidate_coverage=False, candidate_count=None, candidates=[],
              gaps=['原尾盘批次失败或候选覆盖不完整'])
@@ -315,8 +311,8 @@ def test_unknown_and_delayed_batches_cannot_gain_ranks(monkeypatch):
 
 def test_deeply_nested_model_response_falls_back(monkeypatch):
     response = '[' * 1100 + ']' * 1100
-    monkeypatch.setattr(final_copy.subprocess, 'run',
-                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=response))
+    monkeypatch.setattr(final_copy.gemini_api, 'generate',
+                        lambda *args, **kwargs: response)
     generated, audit = generate_copy(report(0), 30)
     assert generated is None and audit['reason'] == 'invalid_response'
 

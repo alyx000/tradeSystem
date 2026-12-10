@@ -12,7 +12,7 @@ LABELS = {'partial': '证据不完整', 'source_failed': '取数或前序批次�
           'skipped': '错过采集窗口', 'complete': '采集与评估已完成'}
 SOURCES = {'sina': '新浪', 'tdx': '通达信', 'tushare': 'Tushare', 'eastmoney': '东方财富'}
 MODEL_ERRORS = {'timeout': '超时', 'model_start_failed': '未能启动', 'model_process_failed': '进程失败',
-                'invalid_structured_response': '返回结果未通过结构校验',
+                'invalid_structured_response': '返回结果未通过结构校验', 'model_api_failed': 'Gemini API 调用失败',
                 'evidence_exceeds_model_input_limit': '证据超过反重力输入上限'}
 
 

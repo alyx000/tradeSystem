@@ -918,59 +918,29 @@ def test_cli_delivery_error_keeps_complete_manifest(wired, tmp_path, monkeypatch
     assert 'sensitive-url' not in response['delivery']['reason']
 
 
-def test_large_llm_evidence_transmitted_via_stdin(wired,tmp_path,monkeypatch):
-    r=run(wired,tmp_path);payload=r['model_input']
+def test_gemini_sends_complete_long_evidence_in_one_request(monkeypatch):
     field = 'verified evidence field ' * 8
-    payload['large_evidence'] = [{field: value} for value in range(6000)]
-    assert len(json.dumps(payload).encode()) > 1048576
-    obj=deepcopy(r['evaluation']['response']);obj['evidence_sha256']=data.digest(payload)
-    monkeypatch.setenv('LLM_PROVIDER', 'openai')
-    monkeypatch.setenv('LLM_MODEL', 'unchanged-model')
-    monkeypatch.setenv('ANTIGRAVITY_MODEL', 'gemini-4-neon-low')
-    monkeypatch.setenv('TUSHARE_TOKEN', 'private-value')
-    def launch(command,**kw):
-        assert command[command.index('--model')+1]=='gemini-4-neon-high'
-        assert '--sandbox' in command and '--prompt' not in command and sum(map(len,command))<1000
-        assert 'TUSHARE_TOKEN' not in kw['env']
-        event=json.loads(kw['input'])
-        assert event['event']=='user'
-        prompt=''.join(block['text'] for block in event['message']['content'])
-        assert len(prompt.encode()) <= llm.neon.MAX_PROMPT_BYTES
-        packed=json.loads(prompt.split('输入证据：',1)[1])['large_evidence']
-        assert [dict(zip(packed['columns'], values)) for values in packed['rows']] == payload['large_evidence']
-        result=dict(event='result',result=dict(status='SUCCESS',response=json.dumps(obj)))
-        return SimpleNamespace(returncode=0,stdout=json.dumps(result))
-    monkeypatch.setattr(llm.subprocess,'run',launch)
-    audit=llm.evaluate(payload)
-    assert (audit['status'],audit['provider'],audit['model'])==('complete','antigravity','gemini-4-neon-high')
-
-
-def test_uncompressible_evidence_is_never_sent_truncated(monkeypatch):
-    payload = {'context': {}, 'candidates': [], 'too_large': '证据' * 100000}
-    monkeypatch.setattr(llm.subprocess, 'run', lambda *args, **kwargs: pytest.fail('不发送截断证据'))
-    audit = llm.evaluate(payload)
-    assert audit['status'] == 'failed' and audit['error'] == 'evidence_exceeds_model_input_limit'
-    assert audit['evidence_sha256'] == data.digest(payload)
-
-
-def test_oversized_evidence_is_received_in_order_before_evaluation(monkeypatch):
-    payload = {'context': {}, 'candidates': [], 'detail': '量价证据' * 22000}
+    payload = {
+        'context': {}, 'candidates': [], 'detail': '量价证据' * 22000,
+        'large_evidence': [{field: value} for value in range(6000)],
+    }
     response = dict(environment='谨慎', summary='已核验。', candidates=[], evidence_sha256=data.digest(payload))
+    calls = []
 
-    def launch(command, **kwargs):
-        events = kwargs['input'].strip().split('\n')
-        assert len(events) == 3 and all(len(event.encode()) < llm.neon.MAX_PROMPT_BYTES for event in events)
-        prompts = [json.loads(event)['message']['content'][0]['text'] for event in events]
-        full = ''.join(turn.split('正文片段：\n', 1)[1] for turn in prompts)
-        assert json.loads(full.split('输入证据：', 1)[1]) == payload
-        return SimpleNamespace(returncode=0, stdout='\n'.join(
-            json.dumps(dict(event='result', result=dict(status='SUCCESS', response=text)))
-            for text in ['ACK', 'ACK', json.dumps(response)]
-        ))
+    def generate(prompt, *, timeout, schema):
+        calls.append(timeout)
+        packed = json.loads(prompt.split('输入证据：', 1)[1])
+        assert packed['detail'] == payload['detail']
+        table = packed['large_evidence']
+        assert [dict(zip(table['columns'], values)) for values in table['rows']] == payload['large_evidence']
+        assert schema['properties']['candidates']['items']['additionalProperties'] is False
+        return json.dumps(response)
 
-    monkeypatch.setattr(llm.subprocess, 'run', launch)
+    monkeypatch.setattr(llm.gemini_api, 'generate', generate)
     audit = llm.evaluate(payload)
-    assert audit['status'] == 'complete' and audit['input_turns'] == 3
+    assert calls == [180]
+    assert (audit['status'], audit['provider'], audit['model'], audit['thinking_level']) == (
+        'complete', 'gemini', 'gemini-4-neon', 'HIGH')
 
 
 @pytest.mark.parametrize('module_name',['openai_responses','lmstudio'])
@@ -1021,16 +991,13 @@ def test_environment_model_receives_two_distinct_breadth_denominators(
 
     payload = {'context': ctx, 'candidates': []}
     response = dict(environment='谨慎', summary='已核对收盘广度。', candidates=[], evidence_sha256=data.digest(payload))
-    def capture(command, **kwargs):
-        payload = json.loads(kwargs['input'])
-        prompt = ''.join(block['text'] for block in payload['message']['content'])
+    def capture(prompt, **kwargs):
         assert facts['summary'] in prompt and 'advance_ratio' not in prompt
         assert 'advance_decline_multiple' in prompt and 'advance_share_pct' in prompt
-        result = dict(event='result', result=dict(status='SUCCESS', response=json.dumps(response)))
-        return SimpleNamespace(returncode=0, stdout=json.dumps(result))
-    monkeypatch.setattr(llm.subprocess, 'run', capture)
+        return json.dumps(response)
+    monkeypatch.setattr(llm.gemini_api, 'generate', capture)
     audit = llm.evaluate(payload)
-    assert audit['status'] == 'complete' and audit['prompt_sha256'] == data.digest(llm.PROMPT)
+    assert audit['status'] == 'complete'
 
 
 @pytest.mark.parametrize('update', [
