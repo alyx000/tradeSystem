@@ -8,12 +8,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.board_break_intraday import data, llm, opening_comparison, service, store
+from services.board_break_intraday import data, final_copy, llm, opening_comparison, service, store
 from providers.base import DataResult
 
 DAY='2026-11-12'
 NEXT='2026-11-13'
 CODE='600715.SH'
+
+
+@pytest.fixture(autouse=True)
+def no_live_copy_generation(monkeypatch):
+    monkeypatch.setattr(final_copy, 'generate', lambda *args, **kwargs: (None, None))
 
 
 def minutes(day=DAY,cutoff='09:40',price=10.5):

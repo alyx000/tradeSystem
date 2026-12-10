@@ -1,18 +1,20 @@
-"""在正式五分钟 PK 完成后，用 Antigravity 生成钉钉首屏摘要。"""
+"""用已核验的扫描事实撰写和复核钉钉简报。"""
+from collections import Counter
 from dataclasses import replace
+from datetime import datetime
 import json
 import os
-import re
 import subprocess
 from tempfile import TemporaryDirectory
 
 from utils.llm_cli import build_prompt_command, resolve_config
 
-from .data import digest
+from .data import TZ, digest
+from . import copy_check, push_report, status_report
 
 
 MAX_SECONDS = 45
-DEFAULT_MODEL = 'gemini-4-neon-high'
+DEFAULT_MODEL = 'gemini-4-neon-low'
 SAFE_ENV = frozenset({
     'HOME', 'USER', 'LOGNAME', 'SHELL', 'PATH', 'TMPDIR', 'LANG', 'TERM',
     'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy',
@@ -22,78 +24,113 @@ SETTINGS = {
     'allowNonWorkspaceAccess': False, 'toolPermission': 'strict', 'agentMode': '',
     'permissions': {'allow': [], 'deny': ['read_file(*)', 'write_file(*)', 'command(*)', 'mcp(*)', 'read_url(*)']},
 }
-CONNECTIVES = re.compile(r'(?:本期|本轮|本次|开盘复核|复核结果|其中|同时|目前|当期|截至时点|结果显示|[，。！、（）· ]){0,40}')
 
 
-def _facts(result):
-    evaluation = result.get('evaluation') or {}
+def _facts(result, delayed):
+    candidates = result['candidates']
+    codes = {stock['code'] for stock in candidates}
+    unverified = result.get('unverified') or []
+    verified = (result.get('candidate_coverage') is True and not unverified
+                and result.get('candidate_count') == len(candidates) == len(codes))
     pk = result.get('pk') or {}
-    candidates = result.get('candidates') or []
-    if (result.get('stage') != 'open-review-5m' or result.get('mode') != 'live'
-            or result['status'] not in ('complete', 'partial') or not result['candidate_coverage']
-            or result.get('unverified') or not candidates or result['candidate_count'] != len(candidates)
-            or pk.get('status') != 'complete' or evaluation.get('status') != 'complete'):
-        return {}
-    codes = {row['code'] for row in candidates}
-    verdicts = (evaluation.get('response') or {})
     rows = pk.get('rows') or []
-    if (len(codes) != len(candidates) or len(rows) != len(codes) or {row['code'] for row in rows} != codes
-            or {row['code'] for row in verdicts.get('candidates', [])} != codes
-            or not set(result['selected_codes']) <= codes):
-        return {}
-    environment = verdicts.get('environment')
-    if environment not in ('适合', '谨慎', '不适合', '证据不足'):
-        return {}
-    facts = {
-        '候选': f"数值候选 {len(candidates)} 只，PK 已完成",
-        '环境': f'环境评估「{environment}」',
-        '观察': ('正式观察名单未确认' if result['status'] == 'partial'
-                 else f"正式观察 {len(result['selected_codes'])} 只"),
+    ranked = (verified and codes and pk.get('status') == 'complete'
+              and len(rows) == len(codes) and {row['code'] for row in rows} == codes)
+    selected = set(result.get('selected_codes') or [])
+    totals = {
+        '数值候选': len(candidates) if verified else None,
+        '正式观察': len(selected) if result['status'] == 'complete' else None,
     }
+    if candidates and not verified:
+        totals['初筛通过'] = len(candidates)
     if result.get('excluded'):
-        facts['排除'] = f"已核验排除 {len(result['excluded'])} 只"
-    return facts
+        totals['已核验排除'] = len(result['excluded'])
+    if unverified:
+        totals['待核'] = len(unverified)
+    if ranked and not delayed and type(pk.get('total')) is int:
+        totals['PK场次'] = pk['total']
+    pk_status = '已完成' if ranked else '无需 PK' if verified and not codes else 'PK 排名未计算'
+
+    evaluation = result.get('evaluation') or {}
+    response = (evaluation.get('response') or {}) if evaluation.get('status') == 'complete' else {}
+    sector = (pk.get('evidence') or {}).get('sector') or {}
+    stamp = sector.get('captured_at')
+    sector_time = datetime.fromisoformat(stamp).astimezone(TZ).strftime('%H:%M:%S') if stamp and not delayed else None
+    omissions = status_report.pending_lines(result)
+    for gap in result.get('gaps', []):
+        if unverified and gap == f'{len(unverified)}只原始对象证据未完成，候选总数未计算':
+            continue
+        if gap == 'LLM未完成有效结构化评估':
+            if evaluation.get('status') == 'not_run':
+                gap = '模型未运行'
+            elif evaluation.get('error') in status_report.MODEL_ERRORS:
+                gap = '模型评估' + status_report.MODEL_ERRORS[evaluation['error']]
+        omissions.append(gap)
+    if ranked and len(rows) > 1 and not stamp and not delayed:
+        omissions.append(sector.get('reason') or '行业快照未取得')
+    if not delayed:
+        omissions.extend(line.removeprefix('缺口｜') for line in push_report.data_gap_lines(pk))
+
+    ranking = []
+    if ranked and not delayed:
+        tied = Counter(row['rank'] for row in rows)
+        standings = {row['code']: row for row in rows}
+        opponents = push_report._opponents(pk)
+        industries = sector.get('by_code') or {}
+        verdicts = {row['code']: row['assessment'] for row in response.get('candidates', [])}
+        for row in rows:
+            code, rank = row['code'], row['rank']
+            assessment = verdicts.get(code, '观察判断未核验')
+            if assessment == '观察':
+                assessment = '纳入正式观察' if code in selected else '仅本轮观察'
+            ranking.append(dict(
+                名次=rank, 并列=tied[rank] > 1, 名称=row['name'], 代码=code,
+                胜场=row['wins'], 负场=row['losses'], 观察=assessment,
+                排名依据=push_report._rank_basis(row, opponents[code], standings, industries),
+            ))
+
+    first_screen = push_report.comparison_lines(result) if not delayed else []
+    if not delayed and result['status'] == 'complete' and not selected:
+        explanation = push_report._empty_observation(result, response) if response and candidates else ''
+        if explanation:
+            first_screen.append(explanation.removeprefix('观察为空｜'))
+        elif not candidates:
+            first_screen.append('本期无数值候选可供观察')
+    comparison = (result.get('opening_comparison') or {}) if not delayed else {}
+    missing_compared = len(comparison.get('gaps') or [])
+    if comparison.get('status') == 'unavailable':
+        omissions.extend(push_report.comparison_lines(result))
+    return {
+        '日期': result['date'], '时点': result['cutoff'][11:16], '阶段': push_report.STAGES[result['stage']],
+        '状态': status_report.LABELS[result['status']], '延迟': delayed, '汇总': totals, 'PK状态': pk_status,
+        '环境评估': response.get('environment') if not delayed else None, '行业快照': sector_time,
+        '数据缺口': list(dict.fromkeys(omissions)), 'PK名次': ranking, '补充事实': first_screen,
+        **({'跨时点缺可比分钟的股票数': missing_compared} if missing_compared else {}),
+    }
 
 
-def _validated_text(envelope, facts):
-    if not isinstance(envelope, dict) or envelope.get('status') != 'SUCCESS':
-        raise ValueError('生成失败')
-    template = envelope.get('response')
-    if not isinstance(template, str) or len(template) > 100:
-        raise ValueError('摘要结构非法')
-    template = template.strip().replace('：', '，').replace('；', '，')
-    remainder = template
-    for key in facts:
-        slot = '{{' + key + '}}'
-        if template.count(slot) != 1:
-            raise ValueError('事实占位符缺失或重复')
-        remainder = remainder.replace(slot, '')
-    # 衔接语由模型生成，结论、数字与观察状态由程序填入。
-    if not CONNECTIVES.fullmatch(remainder):
-        raise ValueError('摘要加入了未核验判断')
-    for key, value in facts.items():
-        template = template.replace('{{' + key + '}}', value)
-    return template
-
-
-def generate(result, remaining_seconds):
-    facts = _facts(result)
-    if not facts:
-        return None, None
+def generate(result, remaining_seconds, delayed=False):
+    """将本次核验事实交给反重力，合格正文直接用于发送。"""
+    facts = _facts(result, delayed)
+    audit = dict(provider='antigravity', status='fallback', evidence_sha256=digest(facts))
     budget = min(MAX_SECONDS, int(remaining_seconds) - 3)
     if budget < 5:
-        return None, {'provider': 'antigravity', 'status': 'fallback', 'reason': 'insufficient_time'}
+        return None, dict(audit, reason='insufficient_time')
+    prompt = (
+        '请用这些已核验的扫描结果写一条精简、适合钉钉阅读的简报。按你觉得清楚的方式组织，'
+        '交代本期汇总、每只股票的 PK 名次和并列关系、已知缺口及原因。汇总里的空值表示尚未核实。'
+        '补充事实可以省略，跨时点缺可比分钟的股票数如有则交代。正文避免重复数字和展开逐场依据。'
+        '保持原事实，不补猜，不给交易建议。直接给正文。\n\n'
+        + json.dumps(facts, ensure_ascii=False)
+    )
+    if len(prompt.encode()) > 48_000:
+        return None, dict(audit, reason='input_too_large')
     config = resolve_config(provider='antigravity', default_timeout=MAX_SECONDS)
     config = replace(config, model=config.model or DEFAULT_MODEL,
                      timeout_seconds=min(budget, max(1, config.timeout_seconds)))
-    prompt = ('请为开盘五分钟复核写一条简体中文钉钉首屏摘要。仅输出一行纯文本。按候选、排除（若有）、'
-              '环境、观察的顺序编排。每个输入事实用同名的双花括号占位符表示，恰好出现一次，'
-              '程序将回填真实内容。衔接只用「本期」「本轮」「本次」「开盘复核」「复核结果」「其中」「同时」'
-              '「目前」「当期」「截至时点」「结果显示」和中文标点。禁止调用工具或添加新判断。\n'
-              '输入事实：' + json.dumps(facts, ensure_ascii=False))
+    audit['model'] = config.model
     command = build_prompt_command(config, prompt, sandbox=True)
     command[1:1] = ['--disable-slash-commands', '--settings', json.dumps(SETTINGS), '--output-format', 'json']
-    audit = dict(provider='antigravity', model=config.model, status='fallback', evidence_sha256=digest(facts))
     try:
         env = {key: value for key, value in os.environ.items() if key in SAFE_ENV}
         with TemporaryDirectory(prefix='board-break-final-copy-') as cwd:
@@ -101,11 +138,11 @@ def generate(result, remaining_seconds):
                                   capture_output=True, text=True, timeout=config.timeout_seconds)
         if proc.returncode:
             return None, dict(audit, reason='model_process_failed')
-        summary = _validated_text(json.loads(proc.stdout), facts)
+        rendered = copy_check.check(json.loads(proc.stdout), facts, push_report.MAX_BODY_BYTES)
     except subprocess.TimeoutExpired:
         return None, dict(audit, reason='timeout')
     except OSError:
         return None, dict(audit, reason='model_start_failed')
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None, dict(audit, reason='invalid_response')
-    return summary, dict(audit, status='complete', summary=summary, summary_sha256=digest(summary))
+    return rendered, dict(audit, status='complete', body_sha256=digest(rendered))

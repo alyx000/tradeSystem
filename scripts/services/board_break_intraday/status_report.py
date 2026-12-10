@@ -4,7 +4,7 @@ from datetime import datetime
 import re
 
 from .data import EvidenceError, TZ
-from .push_report import MAX_BODY_BYTES, STAGES, compact_rank_lines, comparison_lines
+from .push_report import MAX_BODY_BYTES, STAGES, compact_rank_lines, comparison_lines, data_gap_lines
 from .windows import OPEN_STAGES
 
 
@@ -41,7 +41,18 @@ def _source_reason(stock):
     return '，'.join(dict.fromkeys(coverage_details + failures)) or stock.get('reason') or '证据未通过核验'
 
 
-def messages(result, *, delayed, headline=None):
+def pending_lines(result):
+    return [
+        f"{label}　{stock['name']}（{stock['code']}）　{_source_reason(stock)}"
+        for label, rows in (
+            ('待核', result.get('unverified') or []),
+            ('前一交易日尾盘待核', (result.get('parent_validation') or {}).get('unverified', [])),
+        )
+        for stock in rows
+    ]
+
+
+def messages(result, *, delayed):
     status = result['status']
     if status not in LABELS or (status == 'complete' and not delayed):
         raise EvidenceError('运行状态不适用盘中状态通知')
@@ -58,7 +69,7 @@ def messages(result, *, delayed, headline=None):
     ranked = (verified and candidates and pk.get('status') == 'complete'
               and len(rows) == len(codes) and {row['code'] for row in rows} == codes)
     label = LABELS[status]
-    if compact and verified and status == 'partial' and not headline:
+    if compact and verified and status == 'partial':
         label = '候选已核验 · 正式观察名单未确认'
     elif status == 'partial' and unverified:
         label = '候选证据未核全 · PK 排名未计算'
@@ -83,9 +94,8 @@ def messages(result, *, delayed, headline=None):
             counts.append('PK 已完成')
         if environment:
             counts.append(f'环境「{environment}」')
-    blocks = [headline or ' · '.join(counts)]
-    for stock in unverified:
-        blocks.append(f"待核　{stock['name']}（{stock['code']}）　{_source_reason(stock)}")
+    blocks = [' · '.join(counts)]
+    blocks.extend(pending_lines(result))
     comparison = comparison_lines(result) if not delayed else []
     blocks.extend(comparison[:1])
     coverage_gap = f'{len(unverified)}只原始对象证据未完成，候选总数未计算'
@@ -144,6 +154,7 @@ def messages(result, *, delayed, headline=None):
                     verdict = verdicts.get(row['code'])
                     if verdict:
                         blocks.append(f"本轮评估为{verdict['assessment']}。{verdict['reason']}")
+            blocks.extend(data_gap_lines(pk))
         if candidates and (not ranked or delayed):
             blocks.append('初筛名单和逐股凭据见本地报告。')
 

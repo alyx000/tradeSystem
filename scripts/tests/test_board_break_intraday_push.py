@@ -6,13 +6,13 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from services.board_break_intraday import data, final_copy, push_report, store
+from services.board_break_intraday import data, final_copy, push_report, status_report, store
 from services.board_break_intraday.final_copy import generate as generate_copy
 
 
 @pytest.fixture(autouse=True)
 def no_live_copy_generation(monkeypatch):
-    monkeypatch.setattr(final_copy, 'generate', lambda result, remaining: (None, None))
+    monkeypatch.setattr(final_copy, 'generate', lambda *args, **kwargs: (None, None))
 
 
 def report(count=2, stage='tail'):
@@ -131,21 +131,32 @@ def test_opening_windows_send_independently_and_each_only_once(tmp_path):
     assert len(pusher.calls) == 2
 
 
-def test_five_minute_delivery_uses_final_copy_once_and_keeps_rank(tmp_path, monkeypatch):
-    r, pusher = report(stage='open-review-5m'), Pusher()
-    headline = '本轮数值候选 2 只，PK 已完成，环境评估「谨慎」，正式观察 0 只。'
+@pytest.mark.parametrize('stage', ['open-review-5m', 'open-review', 'tail'])
+def test_delivery_uses_final_copy_once_and_keeps_rank_and_data_gaps(tmp_path, monkeypatch, stage):
+    r, pusher = report(stage=stage), Pusher()
+    source = r['pk']['rows'][0]
+    gap = '11:30 分钟成交均价与高低价不符'
+    r['pk']['evidence']['candidates'] = [dict(code=source['code'], name=source['name'],
+                                              support_evidence=dict(gap=gap))]
     calls = []
 
-    def generate(result, remaining):
-        calls.append((result['pk']['status'], remaining))
-        return headline, dict(provider='antigravity', status='complete', summary=headline)
+    prose = draft(stage)
 
-    monkeypatch.setattr(final_copy, 'generate', generate)
+    def run(command, **kwargs):
+        facts = json.loads(command[-1].split('\n\n', 1)[1])
+        calls.append(facts['时点'])
+        assert all(row['reason'] in facts['PK名次'][i]['排名依据'] for i, row in enumerate(r['pk']['rows']))
+        assert gap in facts['数据缺口'][0]
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': prose}))
+
+    monkeypatch.setattr(final_copy, 'generate', generate_copy)
+    monkeypatch.setattr(final_copy.subprocess, 'run', run)
     sent = deliver(tmp_path, r, pusher)
-    assert sent['final_copy'] == dict(provider='antigravity', status='complete', summary=headline, used=True)
-    assert headline in pusher.calls[0][1] and '第1名' in pusher.calls[0][1]
+    assert sent['final_copy']['status'] == 'complete' and sent['final_copy']['used'] is True
+    assert pusher.calls[0][1] == prose
+    (tmp_path / 'delivery' / f"{r['date']}-{stage}.json").unlink()
     assert deliver(tmp_path, r, pusher)['status'] == 'already_attempted'
-    assert calls == [('complete', 600)] and len(pusher.calls) == 1
+    assert calls == [r['cutoff'][11:16]] and len(pusher.calls) == 1
 
 
 @pytest.mark.parametrize('elapsed', [timedelta(seconds=601), timedelta(days=1)])
@@ -160,10 +171,10 @@ def test_five_minute_generated_copy_is_discarded_after_rank_window(tmp_path, mon
         def now(cls, tz=None):
             return stamp
 
-    def generate(result, remaining):
+    def generate(result, remaining, delayed):
         nonlocal stamp
         stamp = cutoff + elapsed
-        return '不应发送的实时摘要', dict(provider='antigravity', status='complete')
+        return ['不应发送的实时摘要'], dict(provider='antigravity', status='complete')
 
     monkeypatch.setattr(final_copy, 'generate', generate)
     monkeypatch.setattr(store, 'datetime', Clock)
@@ -177,32 +188,183 @@ def test_five_minute_generated_copy_is_discarded_after_rank_window(tmp_path, mon
         assert '不应发送的实时摘要' not in pusher.calls[0][1]
 
 
-@pytest.mark.parametrize('reply,expected', [
-    ('本轮{{候选}}，{{环境}}，{{观察}}。', 'complete'),
-    ('本轮：{{候选}}；{{环境}}；{{观察}}。', 'complete'),
-    ('本轮{{候选}}，{{环境}}，推荐买入，{{观察}}。', 'fallback'),
-    ('本轮{{候选}}，{{环境}}。', 'fallback'),
+def draft(stage, alternative=False):
+    stamp = {'open-review-5m': '09:32:12', 'open-review': '09:38:12', 'tail': '14:46:36'}[stage]
+    gap = '候选0（600000.SH）11:30 分钟成交均价与高低价不符，量价承接未计算。'
+    if alternative:
+        return (
+            f'环境谨慎。行业采样快照 {stamp}。\n'
+            '正式观察0只，2只数值候选。\n\n'
+            '2. 候选1\n1. 候选0\n\n' + gap
+        )
+    return (
+        f'本轮环境谨慎，数值候选 2 只，未纳入正式观察。行业快照 {stamp}。\n\n'
+        '第1名 **候选0（600000.SH）**：1胜0负。\n'
+        '第2名 **候选1（600001.SH）**：0胜1负。\n\n' + gap
+    )
+
+
+@pytest.mark.parametrize('stage', ['open-review-5m', 'open-review', 'tail'])
+@pytest.mark.parametrize('defect', [
+    None, 'count', 'negated_count', 'swap', 'code', 'tie', 'score', 'gap', 'minute',
+    'extra_number', 'extra_chinese_number', 'recommendation',
 ])
-def test_final_copy_sends_only_allowed_facts_and_checks_model_output(monkeypatch, reply, expected):
-    r = report(stage='open-review-5m')
-    r['context'] = dict(handwritten=dict(raw='仅留本机的手写原文'))
+def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, defect):
+    r = report(stage=stage)
+    r['context'] = dict(handwritten=dict(raw='仅留本机的手写原文', date='2026-11-26'))
+    r['pk']['total'] = 1
+    r['pk']['evidence']['candidates'] = [dict(**r['candidates'][0], support_evidence=dict(
+        gap='11:30 分钟成交均价与高低价不符'))]
     monkeypatch.setenv('TUSHARE_TOKEN', 'local-test-secret')
     monkeypatch.setenv('LLM_PROVIDER', 'openai')
+    text = draft(stage)
+    revisions = {
+        'count': ('数值候选 2 只', '数值候选 0 只'),
+        'negated_count': ('数值候选 2 只', '并非是数值候选 2 只'),
+        'swap': ('第1名 **候选0', '第2名 **候选0'),
+        'code': ('600000.SH）**：1胜', '600001.SH）**：1胜'),
+        'tie': ('第1名 **候选0', '并列第1名 **候选0'),
+        'score': ('1胜0负', '0胜1负'),
+        'gap': ('量价承接未计算。', '无缺口。'),
+        'minute': ('11:30', '11:31'),
+        'extra_number': ('本轮环境谨慎', '本轮环境谨慎，涨幅2%'),
+        'extra_chinese_number': ('本轮环境谨慎', '本轮环境谨慎，胜率百分之九十'),
+        'recommendation': ('本轮环境谨慎', '本轮环境谨慎，建议买入'),
+    }
+    if defect:
+        text = text.replace(*revisions[defect])
 
     def run(command, *, env, timeout, **kwargs):
-        assert '本机的手写原文' not in command[-1]
-        assert '600000.SH' not in command[-1] and 'TUSHARE_TOKEN' not in env
-        assert '--sandbox' in command and '--disable-slash-commands' in command and '--output-format' in command
-        assert timeout <= 9
-        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': reply}))
+        prompt, payload = command[-1].split('\n\n', 1)
+        assert '本机的手写原文' not in payload and 'TUSHARE_TOKEN' not in env
+        assert '{{' not in prompt and '原样' not in prompt and '每行' not in prompt
+        facts = json.loads(payload)
+        assert facts['汇总']['数值候选'] == 2 and facts['PK名次'][0]['代码'] == '600000.SH'
+        assert '11:30' in facts['数据缺口'][0]
+        assert '--sandbox' in command and '--output-format' in command and timeout <= 9
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': text}))
 
     monkeypatch.setattr(final_copy.subprocess, 'run', run)
-    headline, audit = generate_copy(r, 12)
-    assert audit['provider'] == 'antigravity' and audit['status'] == expected
-    if expected == 'complete':
-        assert headline.replace('本轮，', '本轮') == '本轮数值候选 2 只，PK 已完成，环境评估「谨慎」，正式观察 0 只。'
+    generated, audit = generate_copy(r, 12)
+    assert audit['provider'] == 'antigravity'
+    if defect is None:
+        assert audit['status'] == 'complete'
+        assert generated == [text]
+        assert audit['body_sha256'] == data.digest(generated)
     else:
-        assert headline is None and audit['reason'] == 'invalid_response'
+        assert generated is None and audit['reason'] == 'invalid_response'
+
+
+def test_accepts_another_layout_with_the_same_facts(monkeypatch):
+    r = report(stage='open-review')
+    r['pk']['evidence']['candidates'] = [dict(**r['candidates'][0], support_evidence=dict(
+        gap='11:30 分钟成交均价与高低价不符'))]
+    prose = draft('open-review', alternative=True)
+    response = json.dumps({'status': 'SUCCESS', 'response': prose})
+    monkeypatch.setattr(final_copy.subprocess, 'run',
+                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=response))
+    assert generate_copy(r, 30)[0] == [prose]
+
+
+@pytest.mark.parametrize('defect', [None, 'orphan_score', 'swapped_gap_times'])
+def test_tied_ranks_and_stock_specific_gaps(monkeypatch, defect):
+    r = report(stage='tail')
+    for row in r['pk']['rows']:
+        row.update(rank=1, wins=1, losses=1)
+    r['pk']['evidence']['candidates'] = [
+        dict(stock, support_evidence={'gap': f'{minute} 分钟成交均价与高低价不符'})
+        for stock, minute in zip(r['candidates'], ('11:30', '14:05'))
+    ]
+    prose = (
+        '环境评估谨慎；行业快照14:46:36。候选2只，正式观察0只。\n'
+        '并列第1（1胜1负）\n- 候选0（600000.SH）\n- 候选1（600001.SH）\n'
+        '候选0（600000.SH）11:30 量价承接未计算，分钟成交均价与高低价不符；'
+        '候选1（600001.SH）14:05 量价承接未计算，分钟成交均价与高低价不符'
+    )
+    if defect == 'orphan_score':
+        prose = '并列第1（9胜9负）\n' + prose
+    elif defect == 'swapped_gap_times':
+        prose = prose.replace('候选0（600000.SH）11:30', '候选0（600000.SH）14:05')
+        prose = prose.replace('候选1（600001.SH）14:05', '候选1（600001.SH）11:30')
+    envelope = json.dumps({'status': 'SUCCESS', 'response': prose})
+    monkeypatch.setattr(final_copy.subprocess, 'run',
+                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=envelope))
+    assert generate_copy(r, 30)[0] == (None if defect else [prose])
+
+
+def test_unknown_and_delayed_batches_cannot_gain_ranks(monkeypatch):
+    r = report(1, 'open-review')
+    summary = '延迟通知。数值候选1只，正式观察0只。\n第1名 候选0（600000.SH）。'
+    unknown = '候选总数未计算，正式观察名单未确认。\n原尾盘批次失败或候选覆盖不完整。'
+
+    def run(command, **kwargs):
+        facts = json.loads(command[-1].split('\n\n', 1)[1])
+        assert not facts['PK名次']
+        text = summary if facts['延迟'] else unknown + '\n第1名 候选0（600000.SH）。'
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': text}))
+
+    monkeypatch.setattr(final_copy.subprocess, 'run', run)
+    assert generate_copy(r, 30, delayed=True)[1]['reason'] == 'invalid_response'
+    r.update(status='source_failed', candidate_coverage=False, candidate_count=None, candidates=[],
+             gaps=['原尾盘批次失败或候选覆盖不完整'])
+    assert generate_copy(r, 30)[1]['reason'] == 'invalid_response'
+
+
+def test_deeply_nested_model_response_falls_back(monkeypatch):
+    response = '[' * 1100 + ']' * 1100
+    monkeypatch.setattr(final_copy.subprocess, 'run',
+                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=response))
+    generated, audit = generate_copy(report(0), 30)
+    assert generated is None and audit['reason'] == 'invalid_response'
+
+
+def test_notice_discloses_only_each_specific_missing_metric():
+    payload = report()
+    candidate = payload['candidates'][0]
+    payload['pk']['evidence']['candidates'] = [dict(
+        **candidate, support_evidence={'direction_gap': '首笔前无成交收价'},
+        trend_evidence={'high_gap': '窗口内出现零量额冲突'})]
+    body, = push_report.messages(payload)
+    assert '上涨分钟成交额占比未计算' in body
+    assert '窗口距高点幅度未计算' in body
+    assert '量价承接未计算' not in body and '窗口走势未计算' not in body
+
+
+def test_missing_parent_keeps_original_stock_and_missing_minute(tmp_path):
+    r, pusher = report(0, 'open-review'), Pusher()
+    r.update(status='source_failed', candidate_coverage=False, candidate_count=None,
+             gaps=['原尾盘批次失败或候选覆盖不完整'],
+             parent_validation=dict(unverified=[dict(code='001255.SZ', name='博菲电气', source_attempts=[
+                 dict(source='tdx:1min', reason='分钟覆盖229/230，首缺2026-11-26 11:30:00')])]))
+    sent = deliver(tmp_path, r, pusher)
+    body = pusher.calls[0][1]
+    assert sent['message_kind'] == 'status'
+    assert '原尾盘批次失败或候选覆盖不完整' in body
+    assert '前一交易日尾盘待核　博菲电气（001255.SZ）' in body
+    assert '229/230，首缺 11:30' in body and '0 只' not in body
+
+
+@pytest.mark.parametrize('status,elapsed', [('source_failed', 0), ('complete', 601), ('complete', 0)])
+def test_status_and_empty_notice_preserve_verified_text_on_generation_failure(tmp_path, monkeypatch, status, elapsed):
+    r, pusher = report(0, 'open-review'), Pusher()
+    if status == 'source_failed':
+        r.update(status=status, candidate_count=None, candidate_coverage=False,
+                 gaps=['原尾盘批次失败或候选覆盖不完整'])
+    manifest = store.save(tmp_path, r, '已核验报告')
+    now = datetime.fromisoformat(r['cutoff']) + timedelta(seconds=elapsed)
+    captured = []
+
+    def generate(result, remaining, delayed):
+        captured.extend(push_report.messages(result) if result['status'] == 'complete' and not delayed
+                        else status_report.messages(result, delayed=delayed))
+        return None, dict(provider='antigravity', status='fallback', reason='timeout')
+
+    monkeypatch.setattr(final_copy, 'generate', generate)
+    receipt = store.deliver(tmp_path, manifest, 'USER', lambda: pusher, now=now)
+    assert receipt['status'] == 'sent' and receipt['final_copy']['used'] is False
+    assert [body for _, body in pusher.calls] == captured
+    expected = '候选总数未计算' if status == 'source_failed' else '延迟通知' if elapsed else '数值候选 0 只'
+    assert expected in captured[0]
 
 
 @pytest.mark.parametrize('status', ['complete', 'partial'])
@@ -325,7 +487,7 @@ def test_check_window_before_first_and_each_subsequent_page(tmp_path, monkeypatc
     for row in r['pk']['rows']:
         row['reason'] += '行业数据相近，承接与走势同向。' * 24
     cutoff = datetime.fromisoformat(r['cutoff'])
-    ticks = iter([cutoff] * (1 + pages_before_timeout))
+    ticks = iter([cutoff] * (2 + pages_before_timeout))
     expired = cutoff + timedelta(seconds=601)
     class Clock(datetime):
         @classmethod
@@ -374,6 +536,7 @@ def test_recheck_clock_after_saving_delivery_intent(tmp_path, monkeypatch, elaps
         assert len(pusher.calls) == 1 and '延迟通知' in pusher.calls[0][1] and '第1名' not in pusher.calls[0][1]
         intent = json.loads((tmp_path / 'delivery' / f"{r['date']}-open-review-5m.json").read_text())
         assert intent['message_kind'] == 'status' and intent['pages_total'] == receipt['pages_total']
+
 
 
 def test_interrupted_delivery_keeps_its_slot_marker(tmp_path):
@@ -432,6 +595,7 @@ def test_partial_ranked_status_explains_missing_sector_snapshot(tmp_path, stage)
     assert '第1名' in body and '第2名' in body
 
 
+
 def test_opening_status_separates_verified_prices_from_unconfirmed_watchlist(tmp_path):
     r, pusher = report(2, 'open-review'), Pusher()
     a, b = [stock['code'] for stock in r['candidates']]
@@ -469,7 +633,8 @@ def test_no_batch_reports_status_and_no_false_zero(tmp_path, stage, status, gap,
     assert ('延迟通知' in body) == (minutes > 10)
 
 
-def test_holiday_and_noncurrent_batches_do_not_post_or_consume_slot(tmp_path):
+def test_holiday_and_noncurrent_batches_do_not_post_or_consume_slot(tmp_path, monkeypatch):
+    monkeypatch.setattr(final_copy, 'generate', lambda *args, **kwargs: pytest.fail('休市或历史批次不应调用生成'))
     r, pusher = report(0), Pusher()
     r.update(status='skipped', gaps=['目标日为已核验休市日'])
     assert deliver(tmp_path, r, pusher)['status'] == 'not_sent'

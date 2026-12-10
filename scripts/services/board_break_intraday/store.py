@@ -1,6 +1,6 @@
 """不可覆盖的运行批次、哈希交接与推送去重；只写独立报告目录。"""
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 import fcntl
 import hashlib
 import json
@@ -161,24 +161,31 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
     marker = folder/(key+'.json')
     done = folder/(key+'-result.json')
     with lock(root, 'delivery-'+key):
-        if marker.exists():
+        if marker.exists() or done.exists():
             # 在网络调用前落发送意图：超时/崩溃后的不确定送达不自动重发。
             return dict(status='already_attempted', receipt=str(done if done.is_file() else marker))
         pusher = pusher_factory() if pusher_factory else ReceiptPusher({})
         if not pusher.initialize():
             return dict(status='failed', reason='钉钉配置缺失')
-        copy_audit = None
-        if result['stage'] == 'open-review-5m' and not delayed:
-            remaining = 600 - ((now or datetime.now(TZ)) - cutoff).total_seconds()
-            headline, copy_audit = final_copy.generate(result, remaining)
-            if headline:
-                pages = (push_report.messages(result, headline=headline) if live_ranking
-                         else status_report.messages(result, delayed=False, headline=headline))
+        copy_clock = now or datetime.now(TZ)
+        elapsed = (copy_clock - cutoff).total_seconds()
+        if not delayed and elapsed > 600:
+            delayed = True
+            live_ranking = False
+            pages = status_report.messages(result, delayed=True)
+        if delayed:
+            midnight = (cutoff + timedelta(days=1)).replace(hour=0, minute=0, second=0)
+            remaining = (midnight - copy_clock).total_seconds()
+        else:
+            remaining = 600 - elapsed
+        generated, copy_audit = final_copy.generate(result, remaining, delayed)
+        if generated:
+            pages = generated
         receipt = dict(status='attempting', input_by=input_by, at=clock.isoformat(),
                        manifest_sha256=manifest_hash, pages_total=len(pages),
                        report_status=result['status'], message_kind='report' if live_ranking else 'status')
         if copy_audit:
-            receipt['final_copy'] = dict(copy_audit, used=bool(headline))
+            receipt['final_copy'] = dict(copy_audit, used=bool(generated))
         with marker.open('xb') as stream:
             stream.write(encode(receipt))
             stream.flush()

@@ -170,6 +170,21 @@ def _empty_observation(result, response):
     return '观察为空｜' + reason
 
 
+def data_gap_lines(pk):
+    lines = []
+    for row in (pk.get('evidence') or {}).get('candidates', []):
+        for field, key, label in (
+            ('support_evidence', 'gap', '量价承接'),
+            ('support_evidence', 'direction_gap', '上涨分钟成交额占比'),
+            ('trend_evidence', 'gap', '窗口走势'),
+            ('trend_evidence', 'high_gap', '窗口距高点幅度'),
+        ):
+            reason = (row.get(field) or {}).get(key)
+            if reason:
+                lines.append(f"缺口｜{row['name']}（{row['code']}） {label}未计算。{reason}")
+    return lines
+
+
 def _paginate_rank_blocks(header, blocks):
     pages = []
     page = header
@@ -188,7 +203,7 @@ def _paginate_rank_blocks(header, blocks):
     return [page + f'\n\n第 {i}/{len(pages)} 条' for i, page in enumerate(pages, 1)]
 
 
-def messages(result, *, headline=None):
+def messages(result):
     stage = result['stage']
     pk = result.get('pk') or {}
     rows = pk.get('rows', [])
@@ -223,7 +238,7 @@ def messages(result, *, headline=None):
         sector_line = '单只候选，无需行业对比。'
     else:
         sector_line = sector.get('reason') or '行业快照未取得。'
-    headline = headline or f"环境评估「{response['environment']}」 · 数值候选 {count} 只 · 正式观察 {len(selected)} 只"
+    headline = f"环境评估「{response['environment']}」 · 数值候选 {count} 只 · 正式观察 {len(selected)} 只"
     header += f'\n\n**{headline}**'
     empty_reason = _empty_observation(result, response)
     if stage == 'open-review-5m':
@@ -231,7 +246,7 @@ def messages(result, *, headline=None):
             empty_reason = ''
         header = '\n\n'.join(filter(None, [header, empty_reason, sector_line]))
         lines = compact_rank_lines(pk, verdicts, selected, response['environment'])
-        return _paginate_rank_blocks(header, ('\n\n' + line for line in lines))
+        return _paginate_rank_blocks(header, ('\n\n' + line for line in lines + data_gap_lines(pk)))
     overview = comparison_lines(result)
     header = '\n\n'.join(filter(None, [header, *overview[:1], empty_reason, *overview[1:], sector_line]))
 
@@ -259,4 +274,5 @@ def messages(result, *, headline=None):
         observation = observation.replace('handwritten.raw', '手写复盘原文').replace('；', '。')
         blocks.append(f"\n\n**{rank_label}　{row['name']}（{code}） · {record}**"
                       f"\n\n- PK｜{reason}。\n- 观察｜{assessment}。{observation}")
+    blocks.extend('\n\n' + line for line in data_gap_lines(pk))
     return _paginate_rank_blocks(header, blocks)
