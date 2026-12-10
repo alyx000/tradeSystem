@@ -217,6 +217,7 @@ def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, 
         gap='11:30 分钟成交均价与高低价不符'))]
     monkeypatch.setenv('TUSHARE_TOKEN', 'local-test-secret')
     monkeypatch.setenv('LLM_PROVIDER', 'openai')
+    monkeypatch.setenv('ANTIGRAVITY_MODEL', 'gemini-4-neon-low')
     text = draft(stage)
     revisions = {
         'count': ('数值候选 2 只', '数值候选 0 只'),
@@ -242,11 +243,13 @@ def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, 
         assert facts['汇总']['数值候选'] == 2 and facts['PK名次'][0]['代码'] == '600000.SH'
         assert '11:30' in facts['数据缺口'][0]
         assert '--sandbox' in command and '--output-format' in command and timeout <= 9
+        assert command[command.index('--model') + 1] == 'gemini-4-neon-high'
         return SimpleNamespace(returncode=0, stdout=json.dumps({'status': 'SUCCESS', 'response': text}))
 
     monkeypatch.setattr(final_copy.subprocess, 'run', run)
     generated, audit = generate_copy(r, 12)
     assert audit['provider'] == 'antigravity'
+    assert audit['model'] == 'gemini-4-neon-high'
     if defect is None:
         assert audit['status'] == 'complete'
         assert generated == [text]

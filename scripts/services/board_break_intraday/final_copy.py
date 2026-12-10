@@ -3,29 +3,14 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime
 import json
-import os
 import subprocess
 from tempfile import TemporaryDirectory
 
-from utils.llm_cli import build_prompt_command, resolve_config
-
 from .data import TZ, digest
-from . import copy_check, push_report, status_report
+from . import copy_check, neon, push_report, status_report
 
 
-MAX_SECONDS = 45
-DEFAULT_MODEL = 'gemini-4-neon-low'
-SAFE_ENV = frozenset({
-    'HOME', 'USER', 'LOGNAME', 'SHELL', 'PATH', 'TMPDIR', 'LANG', 'TERM',
-    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy',
-    'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
-})
-SETTINGS = {
-    'allowNonWorkspaceAccess': False, 'toolPermission': 'strict', 'agentMode': '',
-    'permissions': {'allow': [], 'deny': ['read_file(*)', 'write_file(*)', 'command(*)', 'mcp(*)', 'read_url(*)']},
-}
-
-
+MAX_SECONDS = 120
 def _facts(result, delayed):
     candidates = result['candidates']
     codes = {stock['code'] for stock in candidates}
@@ -125,16 +110,13 @@ def generate(result, remaining_seconds, delayed=False):
     )
     if len(prompt.encode()) > 48_000:
         return None, dict(audit, reason='input_too_large')
-    config = resolve_config(provider='antigravity', default_timeout=MAX_SECONDS)
-    config = replace(config, model=config.model or DEFAULT_MODEL,
-                     timeout_seconds=min(budget, max(1, config.timeout_seconds)))
+    config = neon.config(default_timeout=MAX_SECONDS)
+    config = replace(config, timeout_seconds=min(budget, max(1, config.timeout_seconds)))
     audit['model'] = config.model
-    command = build_prompt_command(config, prompt, sandbox=True)
-    command[1:1] = ['--disable-slash-commands', '--settings', json.dumps(SETTINGS), '--output-format', 'json']
+    command = neon.command(config, prompt)
     try:
-        env = {key: value for key, value in os.environ.items() if key in SAFE_ENV}
         with TemporaryDirectory(prefix='board-break-final-copy-') as cwd:
-            proc = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            proc = subprocess.run(command, cwd=cwd, env=neon.environment(), stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=config.timeout_seconds)
         if proc.returncode:
             return None, dict(audit, reason='model_process_failed')
