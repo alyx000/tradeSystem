@@ -1,4 +1,4 @@
-"""09:25 盘前竞价速览渲染器（一屏精简钉钉版 + 完整本地归档版）。"""
+"""09:25 盘前竞价速览渲染器（手机钉钉精简排版版 + 完整本地归档版）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -22,7 +22,7 @@ def _fmt_amt_wan(val: Any) -> str:
     return f"{num:.0f}万"
 
 
-def _fmt_unmatched(val: Any, price: Any = None) -> str:
+def _fmt_unmatched(val: Any, price: Any = None, *, min_yuan: float = 0.0) -> str:
     if val is None:
         return ""
     num = float(val)
@@ -31,11 +31,17 @@ def _fmt_unmatched(val: Any, price: Any = None) -> str:
     side = "买余" if num > 0 else "卖余"
     if price is not None and float(price) > 0:
         yuan = abs(num) * 100.0 * float(price)
+        if yuan < min_yuan:
+            return ""
         if yuan >= 1e8:
-            return f"{side}{yuan / 1e8:.1f}亿"
+            return f"{side} {yuan / 1e8:.1f}亿"
         if yuan >= 1e6:
-            return f"{side}{yuan / 1e4:.0f}万"
-    return f"{side}{abs(num):.0f}手"
+            return f"{side} {yuan / 1e4:.0f}万"
+        if min_yuan > 0:
+            return ""
+    elif min_yuan > 0:
+        return ""
+    return f"{side} {abs(num):.0f}手"
 
 
 def _truncate_utf8(text: str, limit: int = MAX_DINGTALK_BYTES) -> str:
@@ -57,72 +63,98 @@ def _truncate_utf8(text: str, limit: int = MAX_DINGTALK_BYTES) -> str:
 
 
 def _render_compact(report: dict[str, Any], title: str, report_path: str | None) -> str:
-    """手机钉钉一屏精简版（~10–14 行，10 秒扫完核心事实）。"""
-    lines = [f"### {title} [事实]"]
-    if report.get("mode") == "historical_replay":
-        lines.append("> 历史回放（无当日终态快照）")
+    """手机钉钉易读精简版：分段留白 + 分隔线 + 关键数字加粗 + 过滤小额噪音。"""
+    blocks: list[str] = []
 
-    # 1. 短线风向标（压成 1 行）
+    header = [f"### {title}"]
+    if report.get("mode") == "historical_replay":
+        header.append("> 历史回放模式（无当日终态快照）")
+    blocks.append("\n".join(header))
+
+    # 1. 短线风向标（每行最多 3 只，避免手机端折行割裂）
     bench = report.get("benchmark") or {}
+    b_lines = ["**一、短线风向标**"]
     if bench.get("status") == "complete" and bench.get("items"):
         items = bench["items"][:6]
-        b_str = "、".join(f"{it['name']}({_fmt_pct(it.get('auction_pct'))})" for it in items)
-        lines.append(f"**一、风向标**：{b_str}")
+        for i in range(0, len(items), 3):
+            chunk = items[i:i + 3]
+            row_text = " · ".join(f"{it['name']} **{_fmt_pct(it.get('auction_pct'))}**" for it in chunk)
+            b_lines.append(f"> {row_text}")
     else:
-        lines.append(f"**一、风向标**：待核（{bench.get('error') or '暂无数据'}）")
+        b_lines.append(f"> 待核（{bench.get('error') or '暂无数据'}）")
+    blocks.append("\n".join(b_lines))
 
-    # 2. 昨日涨停梯队竞价（压成 1～2 行）
+    # 2. 昨日涨停梯队竞价
     lu = report.get("prior_limit_up") or {}
+    lu_lines = []
     if lu.get("status") in ("complete", "partial") and lu.get("all"):
         a = lu["all"]
         c = lu.get("consecutive") or {}
         f = lu.get("first_board") or {}
-        parts = [f"非ST({a['observed']}只) 红{a['red_ratio_pct']}%/中{_fmt_pct(a['median_pct'])}"]
+        lu_lines.append(f"**二、昨涨停竞价（{a['observed']}只）**")
+        lu_lines.append(
+            f"> 红盘 **{a['red_ratio_pct']}%** ｜ 中位 **{_fmt_pct(a['median_pct'])}** ｜ "
+            f"涨停 **{a['limit_up_count']}** / 深水 **{a['deep_drop_count']}**"
+        )
+        sub_parts = []
         if c.get("observed"):
-            parts.append(f"连板({c['observed']}) 红{c['red_ratio_pct']}%/中{_fmt_pct(c['median_pct'])}")
+            sub_parts.append(f"连板({c['observed']})：红 **{c['red_ratio_pct']}%** / 中 **{_fmt_pct(c['median_pct'])}**")
         if f.get("observed"):
-            parts.append(f"首板({f['observed']}) 红{f['red_ratio_pct']}%/中{_fmt_pct(f['median_pct'])}")
-        parts.append(f"竞价涨停{a['limit_up_count']}/深水{a['deep_drop_count']}")
-        lines.append("**二、昨涨停竞价**：" + "｜".join(parts))
+            sub_parts.append(f"首板({f['observed']})：红 **{f['red_ratio_pct']}%** / 中 **{_fmt_pct(f['median_pct'])}**")
+        if sub_parts:
+            lu_lines.append("> " + " ｜ ".join(sub_parts))
 
         consec_rows = lu.get("consecutive_rows") or []
-        top_consec = [r for r in consec_rows if (r.get("limit_times") or 0) >= 3][:4]
-        if not top_consec:
-            top_consec = consec_rows[:4]
+        top_consec = [r for r in consec_rows if (r.get("limit_times") or 0) >= 3][:4] or consec_rows[:4]
         if top_consec:
-            segs = []
+            lu_lines.append("")
             for r in top_consec:
-                extra = _fmt_unmatched(r.get("auction_unmatched"), r.get("auction_price"))
-                if not extra and (r.get("auction_yesterday_ratio_pct") or 0) >= 20:
-                    extra = f"昨量{r['auction_yesterday_ratio_pct']:.0f}%"
-                tail = f"/{extra}" if extra else ""
-                segs.append(f"{r['limit_times']}板 {r['name']}({_fmt_pct(r.get('auction_pct'))}{tail})")
-            lines.append("- 高标：" + "、".join(segs))
+                notes: list[str] = []
+                um = _fmt_unmatched(r.get("auction_unmatched"), r.get("auction_price"), min_yuan=1_000_000.0)
+                if um:
+                    notes.append(um)
+                if (r.get("auction_yesterday_ratio_pct") or 0) >= 20:
+                    notes.append(f"昨量 {r['auction_yesterday_ratio_pct']:.0f}%")
+                tail = f"（{' · '.join(notes)}）" if notes else ""
+                lu_lines.append(f"- {r['limit_times']}板 {r['name']} **{_fmt_pct(r.get('auction_pct'))}**{tail}")
     elif lu.get("status") == "skipped":
-        lines.append(f"**二、昨涨停竞价**：{lu.get('reason') or '已跳过'}")
+        lu_lines.append("**二、昨涨停竞价**")
+        lu_lines.append(f"> {lu.get('reason') or '已跳过'}")
     else:
-        lines.append(f"**二、昨涨停竞价**：待核（{lu.get('reason') or '不可用'}）")
+        lu_lines.append("**二、昨涨停竞价**")
+        lu_lines.append(f"> 待核（{lu.get('reason') or '不可用'}）")
+    blocks.append("\n".join(lu_lines))
 
-    # 3. 持仓与重点锚点（持仓必显 + 锚点/关注仅留极端异动，最多 5 只）
+    # 3. 持仓与重点异动
     pool = report.get("my_pool") or {}
     rows = pool.get("rows") or []
     holdings = [r for r in rows if r.get("is_holding")]
     others = [r for r in rows if not r.get("is_holding")]
 
-    lines.append("**三、持仓与重点异动**")
+    p_lines = ["**三、持仓与重点异动**"]
     if holdings:
-        h_segs = []
-        for r in holdings[:8]:
-            sig = r["signals"][0] if r.get("signals") else ""
-            um = _fmt_unmatched(r.get("auction_unmatched"), r.get("auction_price"))
-            extras = [x for x in (sig, um if abs(float(r.get("auction_unmatched") or 0)) >= 1000 else "") if x]
-            tail = ("/" + "/".join(extras)) if extras else ""
-            h_segs.append(f"{r['name']}({_fmt_pct(r.get('auction_pct'))}{tail})")
-        lines.append("- 持仓：" + "、".join(h_segs))
+        # 持仓按信号优先级 + |涨幅| 排序，每票单独 1 行避免折行混乱
+        holdings_sorted = sorted(
+            holdings,
+            key=lambda r: (
+                not any(s in _HIGH_PRIORITY_SIGNALS for s in (r.get("signals") or [])),
+                not bool(r.get("signals")),
+                -(abs(float(r["auction_pct"])) if r.get("auction_pct") is not None else -1.0),
+                r["code"],
+            ),
+        )
+        for r in holdings_sorted[:8]:
+            tags: list[str] = []
+            if r.get("signals"):
+                tags.append("、".join(r["signals"][:2]))
+            um = _fmt_unmatched(r.get("auction_unmatched"), r.get("auction_price"), min_yuan=2_000_000.0)
+            if um:
+                tags.append(um)
+            tail = f" ｜ {' · '.join(tags)}" if tags else ""
+            p_lines.append(f"- [持仓] {r['name']} **{_fmt_pct(r.get('auction_pct'))}**{tail}")
     else:
-        lines.append("- 持仓：无")
+        p_lines.append("- [持仓] 无")
 
-    # 锚点/关注只保留极端涨跌(|pct|>=5%)或高信号(涨停撤单/剩余大/大幅高开低开)，防刷屏
     key_others = [
         r for r in others
         if (r.get("auction_pct") is not None and abs(float(r["auction_pct"])) >= 5.0)
@@ -132,65 +164,53 @@ def _render_compact(report: dict[str, Any], title: str, report_path: str | None)
         key_others = [r for r in others if r.get("highlighted")]
     key_others.sort(key=lambda r: -(abs(float(r["auction_pct"])) if r.get("auction_pct") is not None else -1.0))
     if key_others:
-        o_segs = []
-        for r in key_others[:5]:
+        p_lines.append("")
+        for r in key_others[:4]:
             sig = next((s for s in (r.get("signals") or []) if s in _HIGH_PRIORITY_SIGNALS), "") or (
                 r["signals"][0] if r.get("signals") else ""
             )
-            tail = f"/{sig}" if sig else ""
-            o_segs.append(f"{r['name']}({_fmt_pct(r.get('auction_pct'))}{tail})")
-        more = f" 等{len(key_others)}只" if len(key_others) > 5 else ""
-        lines.append("- 关注/锚点：" + "、".join(o_segs) + more)
+            amt = _fmt_amt_wan(r.get("auction_amount_wan")) if (r.get("auction_amount_wan") or 0) >= 3000 else ""
+            meta = " · ".join(x for x in (sig, amt) if x)
+            tail = f" ｜ {meta}" if meta else ""
+            p_lines.append(f"- [锚点] {r['name']} **{_fmt_pct(r.get('auction_pct'))}**{tail}")
+    blocks.append("\n".join(p_lines))
 
-    # 4. 全市场稀缺异动（仅 4 类核心稀缺信号，压成 3 行，每类最多 3 只）
+    # 4. 全市场稀缺异动（剔 ST，4 类各占 1 行）
     rare = report.get("rare_signals") or {}
     by_code = {b.get("warn_type"): b for b in (rare.get("buckets") or []) if isinstance(b, dict)}
-    rare_lines: list[str] = []
+    r_lines: list[str] = []
 
-    def _top_brief(wt: str, cap: int = 3) -> tuple[dict[str, Any] | None, str]:
+    for wt, cap in (("68712", 2), ("68721", 2), ("68722", 2), ("68715", 3)):
         blk = by_code.get(wt)
         if not blk or blk.get("status") != "complete":
-            return blk, ""
+            continue
         its = (blk.get("items") or [])[:cap]
         if not its:
-            return blk, ""
-        return blk, "、".join(f"{it['name']}({_fmt_pct(it.get('bid_pct'))}/{_fmt_amt_wan(it.get('bid_amount_wan'))})" for it in its)
+            continue
+        summary = " · ".join(
+            f"{it['name']} {_fmt_pct(it.get('bid_pct'))} ({_fmt_amt_wan(it.get('bid_amount_wan'))})"
+            for it in its
+        )
+        r_lines.append(f"- **{blk['label']}({blk.get('raw_total')})**：{summary}")
 
-    b_cancel, s_cancel = _top_brief("68712", 3)
-    if s_cancel:
-        rare_lines.append(f"- 涨停撤单({b_cancel.get('raw_total')})：{s_cancel}")
+    if r_lines:
+        blocks.append("**四、全市场稀缺异动（剔ST）**\n" + "\n".join(r_lines))
 
-    _, s_buy = _top_brief("68721", 2)
-    _, s_sell = _top_brief("68722", 2)
-    rem_parts = []
-    if s_buy:
-        rem_parts.append(f"买 {s_buy}")
-    if s_sell:
-        rem_parts.append(f"卖 {s_sell}")
-    if rem_parts:
-        rare_lines.append("- 盘口剩余大：" + "；".join(rem_parts))
-
-    b_high, s_high = _top_brief("68715", 3)
-    if s_high:
-        rare_lines.append(f"- 大幅高开({b_high.get('raw_total')})：{s_high}")
-
-    if rare_lines:
-        lines.append("**四、全市场稀缺异动（剔ST）**")
-        lines.extend(rare_lines)
-
+    footer_lines: list[str] = []
     if report.get("gaps"):
-        lines.append("> 缺口：" + "；".join(report["gaps"][:2]))
-
-    footer = "> 客观事实整理，不构成买卖建议。"
+        footer_lines.append("> 缺口：" + "；".join(report["gaps"][:2]))
+    note = "*客观竞价事实整理，不构成买卖建议。*"
     if report_path:
-        footer += f" 完整版：`{report_path}`"
-    lines.append(footer)
+        note += f" 完整版：`{report_path.split('/')[-1]}`"
+    footer_lines.append(note)
+    blocks.append("\n".join(footer_lines))
 
-    return _truncate_utf8("\n".join(lines).strip() + "\n", MAX_DINGTALK_BYTES)
+    body = "\n\n---\n\n".join(blocks[:1] + blocks[1:-1]) + "\n\n---\n\n" + blocks[-1] + "\n"
+    return _truncate_utf8(body, MAX_DINGTALK_BYTES)
 
 
 def render_markdown(report: dict[str, Any], *, compact: bool = False, report_path: str | None = None) -> tuple[str, str]:
-    """返回 (title, markdown_body)。compact=True 为手机一屏钉钉精简版，无 HTML 标签。"""
+    """返回 (title, markdown_body)。compact=True 为手机钉钉精简排版版，无 HTML 标签。"""
     day = report.get("trade_date", "")
     title = f"盘前竞价速览 · {day}"
     if compact:
