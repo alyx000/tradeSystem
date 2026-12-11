@@ -141,12 +141,14 @@ def test_same_day_wait_ready_push_dedup_and_rare_signals(tmp_path):
 
     def opp_fn(d, warn_types=None, thscodes=None, **kw):
         if thscodes:
+            # 旧 watchlist 中的 300308.SZ 不应再出现在请求中
+            assert "300308.SZ" not in thscodes
             return DataResult(
                 data={
                     "trade_date": d,
                     "total": 1,
                     "items": [
-                        {"thscode": "300308.SZ", "name": "中际旭创", "warn_type": "68713", "warn_name": "竞价抢筹", "bid_price": 150.0, "bid_change_ratio": 0.042, "bid_amount": 48000000, "previous_amount": 2000000000}
+                        {"thscode": "920185.BJ", "name": "贝特瑞", "warn_type": "68713", "warn_name": "竞价抢筹", "bid_price": 17.0, "bid_change_ratio": 0.036, "bid_amount": 5200000, "previous_amount": 100000000}
                     ],
                 },
                 source="hithink:auction_opportunities",
@@ -194,8 +196,8 @@ def test_same_day_wait_ready_push_dedup_and_rare_signals(tmp_path):
     assert "盘前竞价速览 · 2026-12-11" in title
     assert len(body.encode("utf-8")) <= MAX_DINGTALK_BYTES
     assert "西安饮食" in body
-    assert "贝特瑞" in body  # BJ holding included!
-    assert "中际旭创" in body and "竞价抢筹" in body
+    assert "贝特瑞" in body and "竞价抢筹" in body  # BJ holding included!
+    assert "中际旭创" not in body  # legacy watchlist excluded!
     assert "摩恩电气" in body and "小成交过滤" not in body  # filtered by min amount!
     assert "贵州茅台" in body
     assert "---" in body  # 分区视觉留白与分隔线

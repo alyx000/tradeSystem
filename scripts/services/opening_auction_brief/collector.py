@@ -138,7 +138,7 @@ def _extract_handwritten_anchors(section_text: str) -> list[tuple[str, str, str]
 
 
 def _load_my_pool(conn, day: str, prev_day: str, archive_root: Path = DEFAULT_ARCHIVE) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """读取 active holdings + watching watchlist + 前夜手写复盘 L1情绪核心/L2最票表。"""
+    """读取 active holdings + 前夜手写复盘 L1情绪核心/L2最票表（不读旧版 watchlist）。"""
     pool: dict[str, dict[str, Any]] = {}
     gaps: list[str] = []
 
@@ -156,16 +156,6 @@ def _load_my_pool(conn, day: str, prev_day: str, archive_root: Path = DEFAULT_AR
                 add(c, str(row.get("stock_name") or "").strip(), "持仓")
     except Exception as exc:
         gaps.append(f"持仓读取失败({type(exc).__name__})")
-
-    try:
-        for row in Q.get_watchlist(conn, status="watching"):
-            c = to_thscode(row.get("stock_code"))
-            if c:
-                tier = str(row.get("tier") or "").strip().lower()
-                role = "核心关注" if tier in ("tier1", "core", "核心") else "关注池"
-                add(c, str(row.get("stock_name") or "").strip(), role)
-    except Exception as exc:
-        gaps.append(f"关注池读取失败({type(exc).__name__})")
 
     try:
         cutoff = datetime.combine(date.fromisoformat(day), dtime(9, 25), TZ)

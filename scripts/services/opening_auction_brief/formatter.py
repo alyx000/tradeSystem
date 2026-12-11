@@ -125,13 +125,13 @@ def _render_compact(report: dict[str, Any], title: str, report_path: str | None)
         lu_lines.append(f"> 待核（{lu.get('reason') or '不可用'}）")
     blocks.append("\n".join(lu_lines))
 
-    # 3. 持仓与重点异动
+    # 3. 持仓与 L1/L2 核心异动
     pool = report.get("my_pool") or {}
     rows = pool.get("rows") or []
     holdings = [r for r in rows if r.get("is_holding")]
     others = [r for r in rows if not r.get("is_holding")]
 
-    p_lines = ["**三、持仓与重点异动**"]
+    p_lines = ["**三、持仓与 L1/L2 核心**"]
     if holdings:
         # 持仓按信号优先级 + |涨幅| 排序，每票单独 1 行避免折行混乱
         holdings_sorted = sorted(
@@ -262,12 +262,12 @@ def render_markdown(report: dict[str, Any], *, compact: bool = False, report_pat
     else:
         lines.append(f"- 待核（{lu.get('reason') or '昨日涨停竞价不可用'}）")
 
-    # 3. 自选池（持仓 + 关注池 + 手写锚点）全量明细
+    # 3. 持仓与 L1/L2 核心全量明细
     pool = report.get("my_pool") or {}
     rows = pool.get("rows") or []
-    lines.append(f"\n**三、持仓 / 关注 / 锚点竞价体检（共 {pool.get('total', 0)} 只，重点异动 {pool.get('highlighted_count', 0)} 只）**")
+    lines.append(f"\n**三、持仓与 L1/L2 核心竞价体检（共 {pool.get('total', 0)} 只，重点异动 {pool.get('highlighted_count', 0)} 只）**")
     if not rows:
-        lines.append("- 当前无活跃持仓/关注池/手写锚点。")
+        lines.append("- 当前无活跃持仓或前夜 L1/L2 核心。")
     else:
         for r in rows:
             role_str = "/".join(r.get("roles") or [])
