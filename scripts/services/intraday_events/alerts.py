@@ -4,6 +4,7 @@ from math import isclose, isfinite
 from statistics import median
 
 from services.intraday_monitor.guards import shanghai_now
+from .anomaly_context import format_hithink_context_line
 from .sector_coverage import select_sectors
 
 ANCHOR_ALERT_PCT = 2.0
@@ -183,6 +184,9 @@ def format_alert(captured_at, alert):
             detail = f"{row['price']:.2f} 元，{reason}。" if reason else ''
             text = f'{detail}{interval}，{position}'
         lines.append(f"**{row['name']}（{row['code']}）**　{text}" + _previous_price_text(row, local))
+        ht_line = format_hithink_context_line(row)
+        if ht_line:
+            lines.append(ht_line)
     for row in sectors[:3]:
         sample = '已归类样本' if row.get('unmapped_count') else ''
         reason = row['reason']

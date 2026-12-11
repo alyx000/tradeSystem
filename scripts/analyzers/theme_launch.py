@@ -22,6 +22,8 @@ LEGACY_SCHEMA = 'theme-launch-v1'
 SCHEMA = 'theme-launch-v2'
 MARKER = 'data-theme-launch'
 SOURCE = 'tushare:ths_member:snapshot'
+HITHINK_SOURCE = 'hithink:ths_member:snapshot'
+MEMBER_SOURCES = (SOURCE, HITHINK_SOURCE)
 NOTE = ('[事实] 仅观察当日题材榜前10名，榜单不代表首次启动；同股可属于多个题材，各题材不能相加。'
         '涨停按非ST、非退市A股及常规10/20/30cm分组，板型不等于特殊交易日实际限制。'
         '成交额为沪深成员（含ST）按采集当日成分快照比较两日，非历史成分、非资金净流入。'
@@ -201,7 +203,7 @@ def calculate(day, previous, evidence, *, schema=SCHEMA):
         themes = rankings(evidence.get('ranking'), day)
         if evidence.get('limit_up_date') != day or evidence.get('previous_limit_up_date') != previous:
             raise ValueError('两日涨停名单来源日错位')
-        if evidence.get('membership_source') != SOURCE:
+        if evidence.get('membership_source') not in MEMBER_SOURCES:
             raise ValueError('题材成员来源未核验')
         try:
             up = {r['code']: r for r in sf._cohort(evidence.get('limit_up'))}
@@ -307,7 +309,7 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, now=None, suspended=
             raise ValueError('当批盘后日期不匹配')
         selected = rankings(raw.get('limit_cpt_list'), day)
         response = registry.call('get_theme_member_snapshot', day, [r['code'] for r in selected])
-        if not response.success or response.source != SOURCE:
+        if not response.success or response.source not in MEMBER_SOURCES:
             raise ValueError('题材成员采集失败或来源未核验')
         previous = _envelope(daily_dir, days[-2], {})
         prior_raw = previous.get('raw_data', {}) if isinstance(previous, dict) else {}

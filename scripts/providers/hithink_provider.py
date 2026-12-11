@@ -33,9 +33,13 @@ logger = logging.getLogger(__name__)
 HITHINK_BASE_URL = "https://fuyao.aicubes.cn"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _CODE_RE = re.compile(r"^\d{6}\.(SH|SZ|BJ)$")
+_INDEX_CODE_RE = re.compile(r"^[0-9A-Za-z]{4,12}\.[A-Za-z]{2,4}$")
+_TI_CODE_RE = re.compile(r"^\d{6}\.TI$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _COMPACT_DATE_RE = re.compile(r"^\d{8}$")
 _AUCTION_BATCH_SIZE = 100
+_ANOMALY_STOCK_BATCH_SIZE = 50
+_THS_INDEX_TAGS = ("cn_concept", "region", "tszs", "industry")
 _DEFAULT_TIMEOUT = (4, 15)
 _MAX_RATE_LIMIT_RETRIES = 2
 
@@ -137,6 +141,12 @@ class HithinkProvider(DataProvider):
             "get_anomaly_analysis_range",
             "get_dragon_tiger_hithink",
             "get_abnormal_monitor_list",
+            "get_intraday_anomaly_stocks",
+            "get_skyrocket_list",
+            "get_ths_index_catalog_hithink",
+            "get_ths_index_constituents_hithink",
+            "get_concept_catalog_snapshot",
+            "get_theme_member_snapshot",
         ]
 
     def _ensure_key(self) -> str:
@@ -583,3 +593,243 @@ class HithinkProvider(DataProvider):
             )
         except Exception as exc:
             return DataResult(data=None, source=source, error=str(exc))
+
+    # ------------------------------------------------------------------
+    # 盘中实时异动归因与小时人气飙升榜
+    # ------------------------------------------------------------------
+    def get_intraday_anomaly_stocks(self, codes: list[str]) -> DataResult:
+        """按股票代码批量查询当日实时异动归因（自动按 50 码分批）。"""
+        source = "hithink:anomaly_analysis_stock"
+        try:
+            ordered: list[str] = []
+            seen: set[str] = set()
+            for raw in codes or []:
+                code = normalize_thscode(raw)
+                if code not in seen:
+                    seen.add(code)
+                    ordered.append(code)
+            if not ordered:
+                return DataResult(data=None, source=source, error="codes 不能为空")
+
+            items: list[dict[str, Any]] = []
+            timestamp: int | None = None
+            for i in range(0, len(ordered), _ANOMALY_STOCK_BATCH_SIZE):
+                chunk = ordered[i:i + _ANOMALY_STOCK_BATCH_SIZE]
+                data, _ = self._get(
+                    "/api/a-share/special-data/anomaly-analysis-stock",
+                    {"thscodes": ",".join(chunk)},
+                )
+                if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+                    raise RuntimeError("盘中个股异动归因响应结构异常")
+                if timestamp is None:
+                    timestamp = data.get("timestamp")
+                items.extend(data["item"])
+
+            return DataResult(
+                data={"timestamp": timestamp, "count": len(items), "items": items},
+                source=source,
+                data_type=DataType.OPINION,
+                confidence=Confidence.MEDIUM,
+                timeliness=Timeliness.REALTIME,
+                note="同花顺当日实时异动归因（来源陈述）",
+            )
+        except Exception as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+
+    def get_skyrocket_list(self, period: str = "hour", limit: int = 50) -> DataResult:
+        """同花顺人气飙升榜（hour=小时榜 / day=日榜）。"""
+        source = "hithink:skyrocket_list"
+        if period not in ("hour", "day"):
+            return DataResult(data=None, source=source, error=f"无效 period: {period}")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+            return DataResult(data=None, source=source, error=f"无效 limit: {limit}")
+        try:
+            data, _ = self._get(
+                "/api/a-share/special-data/skyrocket-list",
+                {"period": period, "limit": limit},
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+                raise RuntimeError("同花顺飙升榜响应结构异常")
+            return DataResult(
+                data={
+                    "period": period,
+                    "timestamp": data.get("timestamp"),
+                    "count": len(data["item"]),
+                    "items": data["item"],
+                },
+                source=source,
+                timeliness=Timeliness.REALTIME,
+            )
+        except Exception as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+
+    # ------------------------------------------------------------------
+    # 同花顺一手指数/板块目录与成分（支持概念/地域/特色指数/行业）
+    # ------------------------------------------------------------------
+    def get_ths_index_catalog_hithink(self, tag: str = "cn_concept") -> DataResult:
+        """查询同花顺一手板块/指数目录（cn_concept / region / tszs / industry）。"""
+        norm_tag = str(tag or "").strip().lower()
+        source = f"hithink:ths_index_list:{norm_tag}"
+        if norm_tag not in _THS_INDEX_TAGS:
+            return DataResult(data=None, source=source, error=f"无效 tag: {tag}")
+        try:
+            data, _ = self._get("/api/a-share-index/catalog/ths-index-list", {"tag": norm_tag})
+            if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+                raise RuntimeError("同花顺指数目录响应结构异常")
+            items: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for row in data["item"]:
+                if not isinstance(row, dict):
+                    raise RuntimeError("同花顺指数目录行格式非法")
+                code = str(row.get("thscode") or "").strip().upper()
+                name = str(row.get("name") or "").strip()
+                if not code or not _INDEX_CODE_RE.fullmatch(code) or code in seen or not name:
+                    raise RuntimeError(f"同花顺指数目录身份冲突或缺失: {code!r}")
+                seen.add(code)
+                items.append({"thscode": code, "name": name})
+            if not items:
+                raise RuntimeError("同花顺指数目录为空")
+            return DataResult(
+                data={
+                    "tag": norm_tag,
+                    "timestamp": data.get("timestamp"),
+                    "count": len(items),
+                    "items": items,
+                },
+                source=source,
+            )
+        except Exception as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+
+    def get_ths_index_constituents_hithink(self, thscode: str) -> DataResult:
+        """查询单只同花顺指数/板块当前成分股清单。"""
+        source = "hithink:ths_stock_list"
+        code = str(thscode or "").strip().upper()
+        if not code or "," in code or not _INDEX_CODE_RE.fullmatch(code):
+            return DataResult(data=None, source=source, error=f"非法指数代码: {thscode!r}")
+        try:
+            data, _ = self._get("/api/a-share-index/constituents/ths-stock-list", {"thscode": code})
+            if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+                raise RuntimeError("同花顺指数成分响应结构异常")
+            items: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for row in data["item"]:
+                if not isinstance(row, dict):
+                    raise RuntimeError("同花顺指数成分行格式非法")
+                m_code = str(row.get("thscode") or "").strip().upper()
+                m_name = str(row.get("name") or "").strip()
+                if not m_code or m_code in seen or not m_name:
+                    raise RuntimeError(f"同花顺指数成分身份冲突或缺失: {m_code!r}")
+                seen.add(m_code)
+                items.append({
+                    "thscode": m_code,
+                    "ticker": str(row.get("ticker") or m_code.split(".", 1)[0]).strip(),
+                    "name": m_name,
+                })
+            return DataResult(
+                data={
+                    "thscode": code,
+                    "timestamp": data.get("timestamp"),
+                    "count": len(items),
+                    "items": items,
+                },
+                source=source,
+            )
+        except Exception as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+
+    def get_concept_catalog_snapshot(self, date: str) -> DataResult:
+        """当日同花顺 A 股概念目录快照（与 Tushare 同契约，用作官方兜底源，禁止历史回填）。"""
+        source = "hithink:ths_index:concept_snapshot"
+        now = datetime.now(_SHANGHAI)
+        try:
+            day = normalize_trade_date(date)
+        except ValueError as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+        if day != now.date().isoformat():
+            return DataResult(data=None, source=source, error="仅采集当日概念目录，禁止以当前目录回填历史")
+        res = self.get_ths_index_catalog_hithink("cn_concept")
+        if not res.success or not isinstance(res.data, dict):
+            return DataResult(data=None, source=source, error=res.error or "同花顺概念目录不可用")
+        rows = []
+        for item in res.data["items"]:
+            code = item["thscode"]
+            if not _TI_CODE_RE.fullmatch(code):
+                continue
+            rows.append({"ts_code": code, "name": item["name"], "exchange": "A", "type": "N"})
+        if not rows or datetime.now(_SHANGHAI).date().isoformat() != day:
+            return DataResult(data=None, source=source, error="概念目录为空或采集跨日")
+        pages: list[int] = []
+        rem = len(rows)
+        while rem > 0:
+            step = min(1000, rem)
+            pages.append(step)
+            rem -= step
+        pages.append(0)
+        return DataResult(
+            data={"date": day, "fetched_at": now.isoformat(), "rows": rows, "pages": pages},
+            source=source,
+        )
+
+    def get_theme_member_snapshot(self, date: str, theme_codes: list[str]) -> DataResult:
+        """当日同花顺题材成分快照（与 Tushare 同契约，用作官方兜底源，禁止历史回填）。"""
+        source = "hithink:ths_member:snapshot"
+        now = datetime.now(_SHANGHAI)
+        try:
+            day = normalize_trade_date(date)
+        except ValueError as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+        if (
+            day != now.date().isoformat()
+            or not isinstance(theme_codes, list)
+            or not 1 <= len(theme_codes) <= 10
+            or len(set(theme_codes)) != len(theme_codes)
+            or any(not isinstance(c, str) or not _TI_CODE_RE.fullmatch(c) for c in theme_codes)
+        ):
+            return DataResult(
+                data=None,
+                source=source,
+                error="仅支持当日1至10个唯一题材代码，不以当前成分回填历史",
+            )
+        themes: dict[str, Any] = {}
+        for code in theme_codes:
+            res = self.get_ths_index_constituents_hithink(code)
+            if not res.success or not isinstance(res.data, dict):
+                themes[code] = {
+                    "status": "source_failed",
+                    "rows": [],
+                    "pages": [],
+                    "error": res.error or "同花顺题材成分不可用",
+                }
+                continue
+            rows = []
+            for item in res.data["items"]:
+                m_code = item["thscode"]
+                if not _CODE_RE.fullmatch(m_code):
+                    continue
+                rows.append({
+                    "ts_code": code,
+                    "con_code": m_code,
+                    "con_name": item["name"],
+                    "is_new": "Y",
+                })
+            if not rows or datetime.now(_SHANGHAI).date().isoformat() != day:
+                themes[code] = {
+                    "status": "source_failed",
+                    "rows": [],
+                    "pages": [],
+                    "error": "同花顺题材成分为空或采集跨日",
+                }
+                continue
+            pages: list[int] = []
+            rem = len(rows)
+            while rem > 0:
+                step = min(2000, rem)
+                pages.append(step)
+                rem -= step
+            pages.append(0)
+            themes[code] = {"status": "complete", "rows": rows, "pages": pages}
+        return DataResult(
+            data={"date": day, "fetched_at": now.isoformat(), "themes": themes, "budget_seconds": 60},
+            source=source,
+        )

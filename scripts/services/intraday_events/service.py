@@ -13,6 +13,7 @@ from services.intraday_monitor.guards import shanghai_now
 from services.intraday_summary.state import atomic_write_text
 from .alert_followup import accepted_anchor_prices, attach_adjacent_reversals
 from .alerts import ANCHOR_COOLDOWN_SECONDS, POSSIBLY_DELIVERED, alert_window, format_alert, in_sampling_session
+from .anomaly_context import enrich_anchor_alerts, format_hithink_context_line
 from .analytics import INTERVAL_SECONDS, analyze, comparable
 from .day_summary import SUMMARY_NAME, write_day_summary
 from .levels import CONFIRMATION_DISTANCE_PCT, confirm_crossings, observe_levels, render_level_watch
@@ -75,6 +76,10 @@ def render(payload, *, level_link=True):
         fmt = lambda x: '未计算' if x is None else f'{x:+.2f}%'
         for row in analysis.get('anchor_watch', []):
             lines.append(f"|{row['name']} {row['code']}|{row['source_date']}|{fmt(row['pct_chg'])}|{fmt(row['interval_pct'])}|{row['status']}|")
+        for row in (analysis.get('alert') or {}).get('anchors') or []:
+            ht_line = format_hithink_context_line(row)
+            if ht_line:
+                lines.append(f"- {row['name']}（{row['code']}）{ht_line.removeprefix('> ')}")
         for row in anchors.get('unresolved', []):
             lines.append(f"- 原称「{row['original_name']}」（{row['source_date']}）：{row['reason']}，未自动补代码。")
         for gap in anchors.get('errors', []):
@@ -346,6 +351,11 @@ def _run(registry, conn, cal, actor, root, now, clock, dry_run, interval_minutes
         payload['analysis'] = analysis
         if anchor_history and previous and analysis.get('alert', {}).get('anchors'):
             attach_adjacent_reversals(root/day, payload, previous, previous_receipt, anchor_history)
+        if analysis.get('alert', {}).get('anchors'):
+            try:
+                enrich_anchor_alerts(registry, analysis['alert'], payload['captured_at'])
+            except Exception:
+                pass
         partial = (history_error or context['gaps'] or snapshot['rejected'] or analysis['baseline_only'] or
                    any(s['status']=='partial' for s in analysis['sectors']) or
                    any(s['status'] in ('partial','source_failed') for s in analysis['feedback']) or

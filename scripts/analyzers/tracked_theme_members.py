@@ -8,7 +8,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from analyzers.strong_stock_feedback_history import _envelope
-from analyzers.theme_launch import SOURCE, _members, rankings
+from analyzers.theme_launch import MEMBER_SOURCES, SOURCE, _members, rankings
 from db.connection import get_readonly_connection
 from services.handwritten_review import DEFAULT_ARCHIVE, load_entry_before
 from services.volume_concentration.capacity_history import _open_days
@@ -17,6 +17,8 @@ from services.volume_concentration.capacity_history import _open_days
 KEY = "tracked_theme_members"
 SCHEMA = "tracked-theme-members-v1"
 CATALOG = "tushare:ths_index:concept_snapshot"
+HITHINK_CATALOG = "hithink:ths_index:concept_snapshot"
+CATALOG_SOURCES = (CATALOG, HITHINK_CATALOG)
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 TI_CODE = re.compile(r"[0-9]{6}\.TI")
 # 有明确身份的少数常用简称/官方名称；任一条均须在事实日重新核对代码及官方全称。
@@ -137,7 +139,7 @@ def _stored(raw, code, day):
         ev = launch.get("evidence") or {}
         candidates.append((ev.get("membership_source"), ev.get("membership")))
     for source, snap in candidates:
-        if source == SOURCE:
+        if source in MEMBER_SOURCES:
             try:
                 members = _members(snap, code, day)
                 return {k: snap[k] for k in ("date", "fetched_at")} | {"themes": {code: snap["themes"][code]}}, members
@@ -203,18 +205,22 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, archive_root=DEFAULT
             result["status"] = "empty"
             return result
         live = registry is not None and target == local.date()
-        catalog_snapshot = saved_tracked.get("catalog") if saved_tracked.get("catalog_source") == CATALOG else None
+        saved_catalog_source = saved_tracked.get("catalog_source")
+        catalog_source = saved_catalog_source if saved_catalog_source in CATALOG_SOURCES else CATALOG
+        catalog_snapshot = saved_tracked.get("catalog") if saved_catalog_source in CATALOG_SOURCES else None
         try:
             catalog = _catalog_rows(catalog_snapshot, day)
         except (ValueError, KeyError, TypeError, AttributeError):
             response = registry.call("get_concept_catalog_snapshot", day) if live else None
-            if response is not None and response.success and response.source == CATALOG:
+            if response is not None and response.success and response.source in CATALOG_SOURCES:
                 catalog_snapshot = response.data
+                catalog_source = response.source
                 catalog = _catalog_rows(catalog_snapshot, day)
             else:
                 catalog_snapshot = None
                 catalog = _daily_identities(raw, day)
                 result["gaps"].append("事实日完整概念目录未归档或获取失败；不证明纯名称唯一")
+        result["catalog_source"] = catalog_source
         result["catalog"] = catalog_snapshot
         by_code = {}
         for item in requests:
@@ -231,7 +237,7 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, archive_root=DEFAULT
                 item.update(code=code, official_name=catalog[code],
                             identity_basis=("fixed_code_and_official_name" if term in KNOWN_CONCEPTS
                                             else "explicit_code" if explicit_code else "unique_catalog_name"),
-                            identity_source=CATALOG if catalog_snapshot is not None else "tushare:moneyflow_cnt_ths")
+                            identity_source=catalog_source if catalog_snapshot is not None else "tushare:moneyflow_cnt_ths")
         if catalog_snapshot is None:
             result["daily_identity_source"] = "tushare:moneyflow_cnt_ths"
             result["daily_identity_evidence"] = {code: name for code, name in catalog.items()
@@ -254,7 +260,9 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, archive_root=DEFAULT
             for offset in range(0, len(missing), 10):
                 batch = missing[offset:offset + 10]
                 response = registry.call("get_theme_member_snapshot", day, batch)
-                if response.success and response.source == SOURCE and isinstance(response.data, dict):
+                if response.success and response.source in MEMBER_SOURCES and isinstance(response.data, dict):
+                    if not result["snapshots"]:
+                        result["membership_source"] = response.source
                     for code in batch:
                         snap = response.data
                         result["snapshots"][code] = dict(date=snap.get("date"), fetched_at=snap.get("fetched_at"),

@@ -479,3 +479,19 @@ class DataProvider(ABC):
     def get_abnormal_monitor_list(self, state: str = "current", max_pages: int = 20) -> DataResult:
         """同花顺异动/重点监控列表。"""
         return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_intraday_anomaly_stocks(self, codes: list[str]) -> DataResult:
+        """按股票代码批量查询当日实时异动归因（来源陈述）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_skyrocket_list(self, period: str = "hour", limit: int = 50) -> DataResult:
+        """同花顺人气飙升榜（hour=小时榜 / day=日榜）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_ths_index_catalog_hithink(self, tag: str = "cn_concept") -> DataResult:
+        """同花顺一手指数/板块目录（cn_concept / region / tszs / industry）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_ths_index_constituents_hithink(self, thscode: str) -> DataResult:
+        """同花顺一手指数/板块成分股列表。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
