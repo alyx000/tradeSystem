@@ -22,6 +22,7 @@ from services.volume_record.service import atomic_write
 ROOT = Path(__file__).resolve().parents[2] / "data/reports/course-opening-auction"
 SCHEMA = "course-opening-auction-v1"
 SOURCE = "tushare:stk_auction"
+HITHINK_SOURCE = "hithink:auction_snapshot"
 DOC = "https://tushare.pro/document/2?doc_id=369"
 FIELDS = "ts_code,trade_date,price,vol,amount,pre_close"
 ERRORS = (ValueError, KeyError, TypeError, OSError, sqlite3.Error)
@@ -283,12 +284,105 @@ def summary(result):
     return {k:result[k] for k in ("trade_date","status","coverage","latest_attempt","path","gaps") if k in result}
 
 
+def fetch_hithink(day, codes):
+    """通过同花顺扶摇接口查询集合竞价终态快照（支持北交所及未匹配量）。"""
+    from providers.hithink_provider import HithinkProvider
+    provider = HithinkProvider()
+    if not provider.initialize():
+        raise data.EvidenceError("同花顺竞价未配置 API Key")
+    res = provider.get_auction_snapshot(sorted(codes), stage="final")
+    if not res.success or not isinstance(res.data, dict):
+        raise data.EvidenceError(res.error or "同花顺集合竞价请求失败")
+    return res.data
+
+
+def _hithink_snapshot_usable(snapshot, day, clock):
+    """同花顺 auction/snapshot 无 date 入参，仅当响应就绪且时间戳落在目标日 09:25 后才可采信。"""
+    if day != clock.date().isoformat() or clock.time() < time(9, 25):
+        return False, "非目标日当日 09:25 后，禁止采信无日期参数的实时终态快照"
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("items"), list):
+        return False, "同花顺竞价快照结构异常"
+    if snapshot.get("data_status") == "not_ready":
+        return False, "同花顺竞价快照状态为 not_ready，拒绝使用可能陈旧的上一日数据"
+    ts = snapshot.get("timestamp")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or ts <= 0:
+        return False, "同花顺竞价快照缺少有效时间戳"
+    snap_dt = datetime.fromtimestamp(float(ts) / 1000.0, data.TZ)
+    if snap_dt.date().isoformat() != day or snap_dt.time() < time(9, 25):
+        return False, f"同花顺竞价快照时刻 {snap_dt.isoformat()} 不在目标日 {day} 09:25 之后"
+    return True, None
+
+
+def _hithink_item_to_row(item, day):
+    """将同花顺竞价单条记录转换为与 Tushare stk_auction 同口径的行字典与扩展指标。"""
+    if not isinstance(item, dict) or not item.get("thscode"):
+        raise data.EvidenceError("同花顺竞价记录缺少证券代码")
+    vol_lots = item.get("auction_volume")
+    amount = item.get("auction_amount")
+    if vol_lots is None or amount is None:
+        raise data.EvidenceError("同花顺竞价记录缺少量额")
+    vol_shares = _decimal(vol_lots) * Decimal(100)
+    if vol_shares != int(vol_shares):
+        raise data.EvidenceError("同花顺竞价股数换算后非整数")
+    row = {
+        "ts_code": str(item["thscode"]).strip().upper(),
+        "trade_date": day.replace("-", ""),
+        "price": item.get("auction_price"),
+        "vol": int(vol_shares),
+        "amount": amount,
+        "pre_close": item.get("pre_close_price"),
+    }
+    extra = {
+        k: item.get(k)
+        for k in (
+            "auction_unmatched",
+            "auction_turnover_pct",
+            "auction_yesterday_ratio_pct",
+            "auction_volume_ratio",
+            "auction_pct",
+            "open_price",
+            "float_market_cap",
+        )
+        if k in item
+    }
+    return row, extra
+
+
+def _trades_consistent(fact, ht_trade):
+    if fact.get("status") != ht_trade.get("status"):
+        return False
+    if fact.get("status") == "no_match":
+        return True
+    p1, p2 = fact.get("price"), ht_trade.get("price")
+    v1, v2 = fact.get("volume_shares"), ht_trade.get("volume_shares")
+    a1, a2 = fact.get("amount_cny"), ht_trade.get("amount_cny")
+    if None in (p1, p2, v1, v2, a1, a2):
+        return False
+    if abs(float(p1) - float(p2)) > 0.005:
+        return False
+    share_diff = abs(int(v1) - int(v2))
+    # TDX 分笔对非科创板常规股票按整手四舍五入（最多差 50 股），同花顺保留精确零股。
+    if fact.get("source") == "tdx:history_transaction":
+        if share_diff > 50:
+            return False
+        tol = max(1.0, share_diff * float(p1) + 1.0, int(v2) * 0.005)
+        return abs(float(a1) - float(a2)) <= tol
+    if share_diff != 0:
+        return False
+    tol = max(1.0, int(v1) * 0.005)
+    return abs(float(a1) - float(a2)) <= tol
+
+
 def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
-            build_selection=select, query=None, query_code=None, load_references=_references, scheduled_at=None):
+            build_selection=select, query=None, query_code=None, load_references=_references,
+            scheduled_at=None, hithink_query=None):
     if date.fromisoformat(day).isoformat() != day or not input_by or not input_by.strip():
         raise ValueError("需有效日期和请求者")
     clock = (now or datetime.now(data.TZ)).astimezone(data.TZ)
     if query is None:
+        from providers.hithink_provider import load_hithink_api_key
+        if hithink_query is None and load_hithink_api_key():
+            hithink_query = fetch_hithink
         query = fetch
         query_code = fetch if query_code is None else query_code
     if scheduled_at is not None:
@@ -377,6 +471,90 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                 finished = clock if now is not None else datetime.now(data.TZ)
                 attempt.update(status="source_failed", reason=str(exc), finished_at=finished.isoformat())
                 gaps.append(str(exc))
+            hithink_attempt = None
+            hithink_conflicts = {}
+            if hithink_query is not None and codes:
+                hithink_attempt = dict(source=HITHINK_SOURCE, trade_date=day, requested=len(codes),
+                                       returned=0, status="skipped", reason=None)
+                if day == clock.date().isoformat() and clock.time() >= time(9, 25):
+                    try:
+                        ht_snap = hithink_query(day, sorted(codes))
+                        ht_received = clock if now is not None else datetime.now(data.TZ)
+                        usable, unusable_reason = _hithink_snapshot_usable(ht_snap, day, clock)
+                        hithink_attempt.update(
+                            data_status=ht_snap.get("data_status") if isinstance(ht_snap, dict) else None,
+                            auction_phase=ht_snap.get("auction_phase") if isinstance(ht_snap, dict) else None,
+                            timestamp=ht_snap.get("timestamp") if isinstance(ht_snap, dict) else None,
+                            finished_at=ht_received.isoformat(),
+                        )
+                        if not usable:
+                            hithink_attempt.update(status="not_ready", reason=unusable_reason)
+                        else:
+                            ht_items = ht_snap.get("items") or []
+                            hithink_attempt["returned"] = len(ht_items)
+                            hithink_attempt["status"] = "received" if ht_items else "empty"
+                            ht_by_code = {}
+                            dup_codes = set()
+                            for raw_it in ht_items:
+                                c = str((raw_it or {}).get("thscode") or "").strip().upper()
+                                if not c or c not in codes:
+                                    continue
+                                if c in ht_by_code:
+                                    dup_codes.add(c)
+                                ht_by_code[c] = raw_it
+                            for code in sorted(pending - facts.keys() - problems.keys()):
+                                if code in dup_codes:
+                                    problems[code] = "同花顺竞价同一证券记录重复"
+                                    continue
+                                if code not in ht_by_code or code in reference_conflicts:
+                                    continue
+                                try:
+                                    ht_row, ht_extra = _hithink_item_to_row(ht_by_code[code], day)
+                                    item = observation(ht_row, day, refs.get(code))
+                                    item.update(
+                                        source=HITHINK_SOURCE,
+                                        acquired_at=ht_received.isoformat(),
+                                        source_timestamp_precision="snapshot",
+                                        auction_session_end_at=attempt["auction_session_end_at"],
+                                        reference_verified_at=ht_received.isoformat() if item["pre_close"] else None,
+                                        hithink_metrics=ht_extra,
+                                    )
+                                    facts[code] = item
+                                except ERRORS as exc:
+                                    problems[code] = str(exc)
+                            for code in sorted(facts.keys() & ht_by_code.keys()):
+                                if code in dup_codes or facts[code].get("source") == HITHINK_SOURCE:
+                                    continue
+                                try:
+                                    ht_row, ht_extra = _hithink_item_to_row(ht_by_code[code], day)
+                                    ht_trade = _trade(ht_row)
+                                    matched = _trades_consistent(facts[code], ht_trade)
+                                    facts[code] = {
+                                        **facts[code],
+                                        "hithink_corroboration": {
+                                            "source": HITHINK_SOURCE,
+                                            "consistent": matched,
+                                            "price": ht_trade["price"],
+                                            "volume_shares": ht_trade["volume_shares"],
+                                            "amount_cny": ht_trade["amount_cny"],
+                                            "volume_diff_shares": (
+                                                int(facts[code]["volume_shares"]) - int(ht_trade["volume_shares"])
+                                                if facts[code].get("volume_shares") is not None and ht_trade.get("volume_shares") is not None
+                                                else None
+                                            ),
+                                            "checked_at": ht_received.isoformat(),
+                                            **ht_extra,
+                                        },
+                                    }
+                                    if not matched:
+                                        hithink_conflicts[code] = "已有竞价源与同花顺竞价快照成交冲突，保留原值"
+                                except ERRORS:
+                                    pass
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        ht_finished = clock if now is not None else datetime.now(data.TZ)
+                        hithink_attempt.update(status="source_failed", reason=str(exc), finished_at=ht_finished.isoformat())
+                else:
+                    hithink_attempt["reason"] = "历史回放或早于当日09:25，跳过无日期参数的实时终态快照"
             for code in pending - facts.keys() - problems.keys():
                 problems[code] = attempt.get("reason") or "没有日期代码匹配的有效竞价成交记录"
             for code, fact in facts.items():
@@ -396,6 +574,16 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                           path=str(path), selection=roster, observations=facts, independent_daily_reference=refs,
                           coverage=coverage, stock_gaps=problems, reference_conflicts=reference_conflicts,
                           gaps=gaps, latest_attempt=attempt)
+            if hithink_attempt is not None:
+                result["hithink_attempt"] = hithink_attempt
+                coverage["hithink_observed"] = sum(v.get("source") == HITHINK_SOURCE for v in facts.values())
+                coverage["hithink_corroborated"] = sum(bool(v.get("hithink_corroboration")) for v in facts.values())
+            if hithink_conflicts:
+                merged_conflicts = dict(result.get("auction_source_conflicts") or {})
+                merged_conflicts.update(hithink_conflicts)
+                result["auction_source_conflicts"] = merged_conflicts
+                if result["status"] == "complete":
+                    result["status"] = "partial"
             if scheduled_at or old.get("post_reference_pending"):
                 # 早盘日线可能尚未生成。保留竞价原始回执，盘后只补参考核验。
                 result["post_reference_pending"] = sorted(

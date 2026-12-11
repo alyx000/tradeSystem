@@ -16,6 +16,8 @@ from utils import is_st_stock
 
 KEY = "broken_board_pool"
 SOURCE = "eastmoney:getTopicZBPool"
+HITHINK_SOURCE = "hithink:limit_break_pool"
+SUPPORTED_SOURCES = (SOURCE, HITHINK_SOURCE)
 SCHEMA = "broken-board-pool-v1"
 TZ = ZoneInfo("Asia/Shanghai")
 URL = "https://push2ex.eastmoney.com/getTopicZBPool"
@@ -106,14 +108,104 @@ def parse(day, payload, fetched_at):
                 stocks=stocks, source_sha256=_sha(payload), source_response=payload, gaps=gaps)
 
 
+def _hithink_time(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if re.fullmatch(r"\d{2}:\d{2}", text):
+        text = text + ":00"
+    if not re.fullmatch(r"\d{2}:\d{2}:\d{2}", text):
+        return None
+    try:
+        stamp = time.fromisoformat(text)
+    except ValueError:
+        return None
+    if (stamp.hour == 9 and stamp.minute == 25) or time(9, 30) <= stamp <= time(11, 30) or time(13) <= stamp <= time(15):
+        return stamp.isoformat()
+    return None
+
+
+def _hithink_code(raw):
+    if not isinstance(raw, str) or not re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", raw.strip().upper()):
+        raise ValueError("同花顺炸板股池证券代码缺失或非法")
+    return raw.strip().upper()
+
+
+def _signed_number(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def parse_hithink(day, payload, fetched_at):
+    stamp = datetime.fromisoformat(fetched_at)
+    if stamp.tzinfo is None or stamp < datetime.combine(date.fromisoformat(day), time(16), TZ):
+        raise ValueError("炸板股池取得时刻缺少时区或早于事实日盘后")
+    if not isinstance(payload, dict) or payload.get("trade_date") != day:
+        raise ValueError("同花顺炸板股池来源日期缺失或不与请求日相符")
+    total = _number(payload.get("total"), zero=True, integer=True)
+    rows = payload.get("items")
+    if not isinstance(rows, list) or total is None or total != len(rows) or total > 5000:
+        raise ValueError("同花顺炸板股池来源总数与页内条数未核齐")
+
+    stocks, seen, gaps = [], set(), []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("同花顺炸板股池行格式非法")
+        code = _hithink_code(row.get("thscode"))
+        name = row.get("name")
+        if code in seen or not isinstance(name, str) or not name.strip():
+            raise ValueError("同花顺炸板股池重复代码或证券名称缺失 " + code)
+        seen.add(code)
+        stock = dict(
+            code=code,
+            name=name.strip(),
+            first_seal_time=_hithink_time(row.get("first_seal_time")),
+            last_seal_time=_hithink_time(row.get("last_seal_time")),
+            break_times=_number(row.get("open_times"), zero=True, integer=True),
+            last_price=_number(row.get("last_price")),
+            up_limit=None,
+            amount_yuan=_number(row.get("turnover"), zero=True),
+            industry=None,
+            price_change_ratio_pct=_signed_number(row.get("price_change_ratio_pct")),
+            turnover_ratio_pct=_number(row.get("turnover_ratio_pct"), zero=True),
+        )
+        missing = [k for k in ("first_seal_time", "break_times", "last_price", "amount_yuan") if stock[k] is None]
+        if missing:
+            gaps.append(f"{code}: " + ", ".join(missing))
+        stocks.append(stock)
+    return dict(
+        schema=SCHEMA,
+        trade_date=day,
+        source=HITHINK_SOURCE,
+        fetched_at=fetched_at,
+        status="partial" if gaps else "complete",
+        count=total,
+        count_ex_st=sum(not is_st_stock(stock["name"]) for stock in stocks),
+        stocks=stocks,
+        source_sha256=_sha(payload),
+        source_response=payload,
+        source_limitations=["同花顺炸板池不返回涨停价与所属行业"],
+        gaps=gaps,
+    )
+
+
 def readback(old, day):
     """从同日原响应重算，拒绝受损/无来源/错日摘要。"""
-    if (not isinstance(old, dict) or old.get("schema") != SCHEMA or old.get("source") != SOURCE
+    if (not isinstance(old, dict) or old.get("schema") != SCHEMA
+            or old.get("source") not in SUPPORTED_SOURCES
             or old.get("trade_date") != day):
         return None
     try:
-        restored = parse(day, old["source_response"], old["fetched_at"])
+        parser = parse_hithink if old.get("source") == HITHINK_SOURCE else parse
+        restored = parser(day, old["source_response"], old["fetched_at"])
         if old.get("source_sha256") == restored["source_sha256"]:
+            if old.get("primary_attempt"):
+                restored["primary_attempt"] = old["primary_attempt"]
             return restored
     except (KeyError, TypeError, ValueError):
         pass
@@ -129,7 +221,18 @@ def _request(day):
     return response.json()
 
 
-def collect(day, *, fetch=None, now=None):
+def _request_hithink(day):
+    from providers.hithink_provider import HithinkProvider
+    provider = HithinkProvider()
+    if not provider.initialize():
+        raise ValueError("同花顺炸板兜底未配置 API Key")
+    res = provider.get_limit_break_pool(day)
+    if not res.success or not isinstance(res.data, dict):
+        raise RuntimeError(res.error or "同花顺炸板池请求失败")
+    return res.data
+
+
+def collect(day, *, fetch=None, fallback_fetch=None, now=None):
     clock = now or datetime.now(TZ)
     stamp = clock.astimezone(TZ).isoformat()
     try:
@@ -137,16 +240,47 @@ def collect(day, *, fetch=None, now=None):
         local = clock.astimezone(TZ)
         if target > local.date() or (target == local.date() and local.time() < time(16)):
             raise ValueError("未到目标日盘后")
+    except (ValueError, TypeError) as exc:
+        return dict(schema=SCHEMA, trade_date=day, source=SOURCE, fetched_at=stamp,
+                    status="source_failed", count=None, count_ex_st=None, stocks=[], gaps=[str(exc)])
+
+    primary = None
+    try:
         if fetch is None and local.date() - target > timedelta(days=30):
             raise ValueError("目标日已超过原行情接口的近30个自然日窗口")
         payload = (fetch or _request)(day)
-        return parse(day, payload, stamp)
+        primary = parse(day, payload, stamp)
     except (ValueError, OSError, TypeError, RuntimeError) as exc:
         # 不保留 requests 异常文本（含上游完整请求URL）。
         reason = ("炸板池行情连接失败（" + type(exc).__name__ + "）"
                   if isinstance(exc, requests.RequestException) else str(exc))
-        return dict(schema=SCHEMA, trade_date=day, source=SOURCE, fetched_at=stamp,
-                    status="source_failed", count=None, count_ex_st=None, stocks=[], gaps=[reason])
+        primary = dict(schema=SCHEMA, trade_date=day, source=SOURCE, fetched_at=stamp,
+                       status="source_failed", count=None, count_ex_st=None, stocks=[], gaps=[reason])
+
+    if primary["status"] != "source_failed":
+        return primary
+
+    use_fallback = fallback_fetch is not None
+    if not use_fallback and fetch is None:
+        from providers.hithink_provider import load_hithink_api_key
+        use_fallback = bool(load_hithink_api_key())
+    if not use_fallback:
+        return primary
+
+    try:
+        fb_payload = (fallback_fetch or _request_hithink)(day)
+        fallback = parse_hithink(day, fb_payload, stamp)
+        fallback["primary_attempt"] = {
+            "source": SOURCE,
+            "status": primary["status"],
+            "gaps": list(primary["gaps"]),
+        }
+        return fallback
+    except (ValueError, OSError, TypeError, RuntimeError) as exc:
+        fb_reason = ("同花顺炸板兜底连接失败（" + type(exc).__name__ + "）"
+                     if isinstance(exc, requests.RequestException) else f"同花顺炸板兜底失败：{exc}")
+        primary["gaps"] = [*primary["gaps"], fb_reason]
+        return primary
 
 
 def archived_post(root, day):
@@ -204,9 +338,11 @@ def apply_rates(data, pool, ex_st, *, sealed_source=None):
     overlap = set(identities) & {s["code"] for s in pool["stocks"]}
     sealed_excludes_st = sealed_source == "tushare:limit_list_d"
     mixed_st = sealed_excludes_st and pool["count"] != pool["count_ex_st"]
-    data["seal_rate_scope"] = dict(sealed_source=sealed_source, broken_source=SOURCE,
+    broken_source = pool.get("source") or SOURCE
+    broken_scope = "同花顺炸板股池全部返回证券" if broken_source == HITHINK_SOURCE else "东财炸板股池全部返回证券"
+    data["seal_rate_scope"] = dict(sealed_source=sealed_source, broken_source=broken_source,
         sealed_scope="收盘涨停源榜剔ST" if sealed_excludes_st else "收盘涨停源榜",
-        broken_scope="东财炸板股池全部返回证券",
+        broken_scope=broken_scope,
         description="剔ST比率在两个来源均按当日证券名称过滤。")
     data["broken_count"] = pool["count"]
     data["broken_count_ex_st"] = pool["count_ex_st"]

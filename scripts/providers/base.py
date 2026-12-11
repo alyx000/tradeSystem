@@ -425,3 +425,57 @@ class DataProvider(ABC):
     # ---- 港股指数 ----
     def get_hk_indices(self, date: str) -> DataResult:
         return DataResult(data=None, source=self.name, error="not implemented")
+
+    # ---- 同花顺开放平台（扶摇）扩展能力 ----
+    def get_auction_snapshot(self, codes: list[str], stage: str = "final") -> DataResult:
+        """批量查询 A 股集合竞价快照（支持沪深京）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_auction_short_term_benchmark(self, date: str) -> DataResult:
+        """短线风向标集合竞价基准。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_auction_opportunities(
+        self,
+        date: str,
+        *,
+        warn_types: list[str] | None = None,
+        market: str = "a_share",
+        exclude_st: bool = False,
+        max_pages: int = 10,
+    ) -> DataResult:
+        """集合竞价个股机会筛选。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_limit_break_pool(self, date: str) -> DataResult:
+        """当日炸板股票池。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_limit_up_statistics(self, date: str) -> DataResult:
+        """当日涨停封板率与各板晋级率统计。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_hot_stock_list_history(self, date: str) -> DataResult:
+        """指定日期同花顺热股榜 Top30。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_hot_stock_rank_trend(self, thscode: str, start_date: str, end_date: str) -> DataResult:
+        """单股历史热榜排名日线走势。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_anomaly_analysis_range(
+        self,
+        begin_date: str,
+        end_date: str,
+        thscode: str | None = None,
+    ) -> DataResult:
+        """按日期区间查询个股异动归因（来源陈述）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_dragon_tiger_hithink(self, date: str, board_type: str = "all") -> DataResult:
+        """同花顺龙虎榜（all / org / hot_money）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_abnormal_monitor_list(self, state: str = "current", max_pages: int = 20) -> DataResult:
+        """同花顺异动/重点监控列表。"""
+        return DataResult(data=None, source=self.name, error="not implemented")

@@ -33,6 +33,11 @@ providers:
     priority: 4
     note: "同花顺官方自编指数实时行情（realhead_v6），当前用于 883421 同花顺全A（沪深）"
 
+  hithink:
+    enabled: true
+    priority: 5
+    note: "同花顺开放平台（扶摇 fuyao.aicubes.cn），凭据优先取 HITHINK_FINANCE_API_KEY 或用户级 credentials.env，无 Key 时自动跳过"
+
 # 数据采集调度
 schedule:
   pre_market:

@@ -118,7 +118,8 @@ def main():
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(args.date, "东财炸板池", block["status"], block["count"], "日线触板未封", result["daily_touch_only"]["count"])
+        label = "同花顺炸板池" if block.get("source") == pool.HITHINK_SOURCE else "东财炸板池"
+        print(args.date, label, block["status"], block["count"], "日线触板未封", result["daily_touch_only"]["count"])
         for gap in block["gaps"]:
             print(gap)
     return 0 if block["status"] == "complete" else 2

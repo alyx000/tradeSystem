@@ -653,6 +653,7 @@ def setup_providers(config: dict):
         SinaProvider,
         TonghuashunProvider,
         EastmoneyProvider,
+        HithinkProvider,
     )
 
     registry = ProviderRegistry()
@@ -706,6 +707,19 @@ def setup_providers(config: dict):
         em = EastmoneyProvider(em_config)
         em.priority = em_config.get("priority", 5)
         registry.register(em)
+
+    # Hithink（同花顺开放平台扶摇：竞价/炸板兜底/热股榜/异动归因/游资龙虎榜；无 Key 时静默降级）
+    hithink_config = config.get("providers", {}).get("hithink", {})
+    if hithink_config.get("enabled", True):
+        try:
+            ht = HithinkProvider({
+                "api_key": os.getenv("HITHINK_FINANCE_API_KEY", ""),
+                **hithink_config,
+            })
+            ht.priority = hithink_config.get("priority", 5)
+            registry.register(ht)
+        except Exception as e:
+            logger.warning("Hithink provider 注册失败：%s", e)
 
     return registry
 

@@ -5,6 +5,7 @@ from .tdx_provider import TdxProvider
 from .sina_provider import SinaProvider
 from .tonghuashun_provider import TonghuashunProvider
 from .eastmoney_provider import EastmoneyProvider
+from .hithink_provider import HithinkProvider
 from .registry import ProviderRegistry
 
 __all__ = [
@@ -16,5 +17,6 @@ __all__ = [
     "SinaProvider",
     "TonghuashunProvider",
     "EastmoneyProvider",
+    "HithinkProvider",
     "ProviderRegistry",
 ]
