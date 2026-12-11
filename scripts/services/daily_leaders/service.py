@@ -360,6 +360,32 @@ def propose(
         "backup_count": len(backups),
         "excluded_count": sum(candidate_review_status(item) == "剔除" for item in reviewed_items),
     }
+    # 同花顺热股榜/游资龙虎榜/异动归因只读对照：仅在名单确定后附加，不参与准入、排序或 LLM 输入。
+    try:
+        from analyzers.hithink_post_signals import (
+            KEY as HITHINK_POST_KEY,
+            build_daily_leaders_comparison as _build_hithink_comparison,
+        )
+        ht_block = None
+        market_row = Q.get_daily_market(conn, date) if conn is not None else None
+        if isinstance(market_row, dict) and market_row.get("raw_data"):
+            raw_obj = (
+                json.loads(market_row["raw_data"])
+                if isinstance(market_row["raw_data"], str)
+                else market_row["raw_data"]
+            )
+            if isinstance(raw_obj, dict):
+                inner_raw = raw_obj.get("raw_data") if isinstance(raw_obj.get("raw_data"), dict) else raw_obj
+                ht_block = inner_raw.get(HITHINK_POST_KEY)
+        if not isinstance(ht_block, dict):
+            ht_block = ((prefill.get("review_signals") or {}).get("market") or {}).get(HITHINK_POST_KEY)
+        if isinstance(ht_block, dict):
+            proposal["hithink_comparison"] = _build_hithink_comparison(
+                proposal["top_leaders"] + proposal["backup_candidates"],
+                ht_block,
+            )
+    except Exception:
+        pass
     paths = write_proposal(proposal, root=output_root)
     proposal["paths"] = {key: str(value) for key, value in paths.items()}
     return proposal

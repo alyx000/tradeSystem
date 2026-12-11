@@ -1295,6 +1295,8 @@ def build_review_prefill(conn: sqlite3.Connection, date: str) -> dict[str, Any]:
     review_signals["market"]["research_coverage_top"] = rct if isinstance(rct, list) else []
     rci = post_src.get("research_coverage_industry")
     review_signals["market"]["research_coverage_industry"] = rci if isinstance(rci, list) else []
+    from analyzers.hithink_post_signals import KEY as HITHINK_POST_KEY, build_review_summary as _build_hithink_review_summary
+    review_signals["market"][HITHINK_POST_KEY] = _build_hithink_review_summary(post_src.get(HITHINK_POST_KEY))
 
     review_signals["sectors"]["projection_candidates"] = _build_sector_projection_candidates(
         trade_date=date,

@@ -313,7 +313,7 @@
 
 | Skill | API 端点 | 方法 | 说明 |
 |-------|---------|------|------|
-| `daily-review` / `sector-projection-analysis` | `/api/review/{date}/prefill` | GET | 拉取八步复盘预填充数据（含板块候选；返回 `emotion_leader` / `capacity_leader`，`lead_stock` 仅作兼容；v1.4+ 额外返回 `cognitions_by_step`：按八步聚合的 `status=active` 底层认知，每步最多 5 条） |
+| `daily-review` / `sector-projection-analysis` | `/api/review/{date}/prefill` | GET | 拉取八步复盘预填充数据（含板块候选；返回 `emotion_leader` / `capacity_leader`，`lead_stock` 仅作兼容；v1.4+ 额外返回 `cognitions_by_step`：按八步聚合的 `status=active` 底层认知，每步最多 5 条；`review_signals.market.hithink_post_signals` 只读提供同花顺历史热股榜 Top30、游资龙虎榜聚合及 A 股异动归因摘要 `[来源陈述]`） |
 | `daily-review` | `/api/review/{date}` | GET | 读取已保存的复盘内容 |
 | `daily-review` | `/api/review/{date}` | PUT | 提交复盘主观判断；兼容摘要式 `facts` / `judgement` / `plan` / `holdings` 并轻量映射到页面可见字段 |
 | `daily-review` / `plan-workbench` | `/api/review/{date}/to-draft` | POST | 将既有复盘事实/判断转成 `review` observation 与次日 `TradeDraft`；当前转换只消费 `step1_market` / `step2_sectors`，忽略 `step8_plan` 及 `key_factor / secondary_factors` 兼容镜像，三位一体 factor score / decision / evaluation / metrics 明确不复制进 draft |
@@ -380,7 +380,7 @@ Raindrop 的 `instrument-agent` / `setup-agent-replay` 是官方 `raindrop-ai/wo
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/review/{date}` ★ | 读取指定日期复盘（含 exists 标志） |
-| GET | `/api/review/{date}/prefill` ★ | 预填充数据（行情+笔记+持仓+日历+ v1.4+ `cognitions_by_step`） |
+| GET | `/api/review/{date}/prefill` ★ | 预填充数据（行情+笔记+持仓+日历+ v1.4+ `cognitions_by_step` + `review_signals.market.hithink_post_signals` 同花顺只读增量摘要） |
 | PUT | `/api/review/{date}` ★ | 保存/更新复盘主观判断；保存时轻量标准化常见摘要字段到 Web 表单可见字段；`step5_leaders` 的展示内代码若含非法后缀或与显式 `stock_code` 冲突，返回 422 并原子回滚复盘与 tracking 写入；若含 `step8_plan.factor_decision`，在同一写事务内用本次第 1～6 步与当前预填校验 score run 证据摘要，输入变化返回 422、要求重跑评分；未提交新决定但当前证据已变化时自动清除旧决定及兼容镜像；不进入 `TradeDraft` |
 | POST | `/api/review/{date}/to-draft` ★ | 将已保存复盘转换为 `review` observation / `TradeDraft`；只消费第 1、2 步，不复制第 8 步 factor decision 或兼容镜像 |
 

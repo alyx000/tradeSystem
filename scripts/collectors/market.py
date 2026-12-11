@@ -1216,6 +1216,16 @@ class MarketCollector:
             result["sector_adjustment_risk"] = sector_risk_failed(date, "板块风险采集异常，未判断")
             logger.warning("板块风险采集异常，已隔离，不影响盘后主流程")
 
+        # 同花顺扶摇盘后增量只读事实块（历史热股榜 Top30 + 游资龙虎榜聚合 + A股异动归因）；
+        # 无推送/新业务表/计划层写入，单项失败隔离不影响主流程。
+        try:
+            from analyzers import hithink_post_signals
+            result[hithink_post_signals.KEY] = hithink_post_signals.collect(self.registry, date)
+        except Exception:
+            from analyzers import hithink_post_signals
+            result[hithink_post_signals.KEY] = hithink_post_signals.failed(date, "同花顺盘后增量采集异常，已隔离")
+            logger.warning("同花顺盘后增量采集异常，已隔离，不影响盘后主流程")
+
         # 两榜共享截止事实日的归档，并复用本轮已有的申万行业日线。
         try:
             extra_names = self._rhythm_analyzer.load_main_theme_names(as_of=date)

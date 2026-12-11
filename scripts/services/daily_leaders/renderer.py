@@ -434,6 +434,24 @@ def render_markdown(proposal: dict[str, Any], *, compact: bool = False) -> str:
                 lines.extend(["", f"### 观察：{stock}｜{sector}",
                               "- 状态：[判断] 备选", f"- 降级原因：[判断] {reason}"])
 
+    hithink_comp = proposal.get("hithink_comparison")
+    if isinstance(hithink_comp, dict) and hithink_comp.get("items") and not compact:
+        lines.extend(["", "## 同花顺人气 / 游资 / 异动对照（不参与评选）", "",
+                      "> 以下资料来自同日盘后同花顺增量快照，仅在名单确定后附加查阅；不影响准入、排序、属性或 LLM 复核。"])
+        for item in hithink_comp.get("items") or []:
+            lines.append(f"\n### {_plain_evidence(item.get('stock'))}｜{_plain_evidence(item.get('sector'))}")
+            if item.get("hot_rank") is not None:
+                lines.append(f"- [事实] 同花顺热股榜排名：第 {item['hot_rank']} 名")
+            hm_groups = item.get("hot_money_groups") or []
+            if hm_groups:
+                grp_text = "、".join(_plain_evidence(g.get("name")) for g in hm_groups if g.get("name"))
+                lines.append(f"- [事实] 同花顺龙虎榜游资席位：{grp_text}")
+            for anom in item.get("anomalies") or []:
+                kw = "、".join(anom.get("keywords") or []) or anom.get("summary") or ""
+                lines.append(
+                    f"- [来源陈述] 异动归因（{_plain_evidence(anom.get('tag_name'))}）：{_plain_evidence(kw)}"
+                )
+
     if compact:
         comparison = proposal.get("teacher_comparison") or {}
         if teacher_context_only and comparison.get("status") != "complete":

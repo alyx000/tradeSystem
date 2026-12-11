@@ -1006,6 +1006,12 @@ class ReportGenerator:
         lines.append(render_market_strength(strength))
         section_idx += 1
 
+        if "hithink_post_signals" in raw_data:
+            from analyzers.hithink_post_signals import render_markdown as render_hithink_post_signals
+            lines.append(f"\n## {_roman(section_idx)}、同花顺人气热榜、游资龙虎榜与异动归因\n")
+            lines.append(render_hithink_post_signals(raw_data["hithink_post_signals"], date))
+            section_idx += 1
+
         # ---- AI 自动分析摘要 ----
         auto = _generate_auto_analysis(raw_data)
         if auto:
