@@ -166,13 +166,15 @@ def _render_compact(report: dict[str, Any], title: str, report_path: str | None)
     if key_others:
         p_lines.append("")
         for r in key_others[:4]:
+            roles = r.get("roles") or []
+            role_tag = "L2" if "L2最票" in roles else ("L1" if "L1核心" in roles else "关注")
             sig = next((s for s in (r.get("signals") or []) if s in _HIGH_PRIORITY_SIGNALS), "") or (
                 r["signals"][0] if r.get("signals") else ""
             )
             amt = _fmt_amt_wan(r.get("auction_amount_wan")) if (r.get("auction_amount_wan") or 0) >= 3000 else ""
             meta = " · ".join(x for x in (sig, amt) if x)
             tail = f" ｜ {meta}" if meta else ""
-            p_lines.append(f"- [锚点] {r['name']} **{_fmt_pct(r.get('auction_pct'))}**{tail}")
+            p_lines.append(f"- [{role_tag}] {r['name']} **{_fmt_pct(r.get('auction_pct'))}**{tail}")
     blocks.append("\n".join(p_lines))
 
     # 4. 全市场稀缺异动（剔 ST，4 类各占 1 行）

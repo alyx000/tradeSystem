@@ -82,8 +82,63 @@ def _snapshot_ready_for_day(snap: dict[str, Any] | None, day: str) -> tuple[bool
     return True, None
 
 
+def _extract_handwritten_anchors(section_text: str) -> list[tuple[str, str, str]]:
+    """仅从手写复盘的 L1 情绪核心表与 L2 最票表（及兼容固定对象表）提取 (code, name, role)。
+
+    严禁扫描连续跌停、龙虎榜、监管说明等正文叙述段落，避免把顺带提及的个股误当作锚点。
+    """
+    results: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    active_role: str | None = None
+    stock_col: int | None = None
+
+    lines = section_text.splitlines()
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip()
+            stock_col = None
+            if "情绪核心" in heading or "L1" in heading:
+                active_role = "L1核心"
+            elif re.search(r"(?:^|[）)\s])最[（(]|L2\s*[·・]|定稿.*最|固定对象表", heading):
+                active_role = "L2最票"
+            else:
+                active_role = None
+            continue
+
+        if not active_role or not stripped.startswith("|"):
+            if not stripped.startswith("|"):
+                stock_col = None
+            continue
+
+        cells = [c.replace("**", "").replace("`", "").strip() for c in stripped.strip("|").split("|")]
+        if i + 1 < len(lines) and re.fullmatch(r"\s*\|[-: |]+\|\s*", lines[i + 1]):
+            stock_col = None
+            for idx, col in enumerate(cells):
+                if col in ("股票", "固定对象", "固定对象／原称", "标的", "对象（名称＋已核验代码）"):
+                    stock_col = idx
+                    break
+            continue
+
+        if stock_col is None or len(cells) <= stock_col or re.fullmatch(r"[-: ]+", cells[0]):
+            continue
+
+        cell = cells[stock_col]
+        match = _FULL_CODE_RE.search(cell)
+        if not match:
+            continue
+        code = match.group(1).upper()
+        name = cell[: match.start()].strip()
+        key = (code, active_role)
+        if key not in seen:
+            seen.add(key)
+            results.append((code, name, active_role))
+
+    return results
+
+
 def _load_my_pool(conn, day: str, prev_day: str, archive_root: Path = DEFAULT_ARCHIVE) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """读取 active holdings + watching watchlist + 前夜手写复盘固定代码锚点。"""
+    """读取 active holdings + watching watchlist + 前夜手写复盘 L1情绪核心/L2最票表。"""
     pool: dict[str, dict[str, Any]] = {}
     gaps: list[str] = []
 
@@ -116,14 +171,9 @@ def _load_my_pool(conn, day: str, prev_day: str, archive_root: Path = DEFAULT_AR
         cutoff = datetime.combine(date.fromisoformat(day), dtime(9, 25), TZ)
         entry, _, _ = load_entry_before(Path(archive_root) / prev_day, cutoff)
         sections = entry.get("sections") or {}
-        text_blobs = [
-            str(sections.get("固定对象跨日反馈") or ""),
-            str(sections.get("次日具体条件") or ""),
-        ]
-        for blob in text_blobs:
-            for match in _FULL_CODE_RE.finditer(blob):
-                c = match.group(1).upper()
-                add(c, "", "手写锚点")
+        fixed_text = str(sections.get("固定对象跨日反馈") or "")
+        for code, name, role in _extract_handwritten_anchors(fixed_text):
+            add(code, name, role)
     except Exception:
         # 前夜无手写复盘属于正常状态，不计硬缺口
         pass

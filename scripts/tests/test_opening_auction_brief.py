@@ -274,6 +274,35 @@ def test_skip_closed_day_before_0925_and_block_historical_push(tmp_path):
     assert len(pusher.sent) == 0
 
 
+def test_handwritten_anchor_extraction_ignores_prose_mentions():
+    from services.opening_auction_brief.collector import _extract_handwritten_anchors
+
+    sample = """
+#### 3）情绪核心（L1，人工维护，定稿 2 只）
+
+| 股票 | 节点与标签 | 表现 |
+| --- | --- | --- |
+| **盛合晶微** `688820.SH` | 1117 | +7.65% |
+| **汉鑫科技** `920092.BJ` | 1127 | +10.81% |
+
+#### 4）连续跌停
+
+[事实] 当日全市场非 ST 首日跌停仅 1 只（**博菲电气 `001255.SZ` -10.00%**）。
+
+#### 12）最（L2 · 定稿 1 只）
+
+| 序号 | 角色 | 股票 | 事实 |
+| --- | --- | --- | --- |
+| **01** | 龙头 | **西安饮食** `000721.SZ` | 4连板 |
+"""
+    extracted = _extract_handwritten_anchors(sample)
+    codes = {c for c, _, _ in extracted}
+    assert codes == {"688820.SH", "920092.BJ", "000721.SZ"}
+    assert "001255.SZ" not in codes
+    assert ("688820.SH", "盛合晶微", "L1核心") in extracted
+    assert ("000721.SZ", "西安饮食", "L2最票") in extracted
+
+
 def test_launchd_runner_and_plist_conventions():
     root = Path(__file__).resolve().parents[2]
     runner = (root / "deploy/launchd/opening-auction-brief-runner.sh").read_text(encoding="utf-8")
