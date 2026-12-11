@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Sleep policy: 盘前 09:25 竞价终态速览错过可接受，不补发过时盘前提醒；休市日由交易日历守卫跳过 -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.alyx.tradesystem.opening-auction-brief</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/alyx/tradeSystem/deploy/launchd/opening-auction-brief-runner.sh</string>
+    </array>
+    <!-- 工作日 09:25 触发，runner 内等待至 09:25:35 后拉取终态并在 09:27:30 前重试就绪 -->
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>25</integer></dict>
+        <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>25</integer></dict>
+        <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>25</integer></dict>
+        <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>25</integer></dict>
+        <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>25</integer></dict>
+    </array>
+    <key>StandardOutPath</key>
+    <string>/tmp/tradesystem-opening-auction-brief.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/tradesystem-opening-auction-brief.log</string>
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

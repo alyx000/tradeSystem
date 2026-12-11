@@ -324,41 +324,74 @@ class HithinkProvider(DataProvider):
         warn_types: list[str] | None = None,
         market: str = "a_share",
         exclude_st: bool = False,
+        thscodes: list[str] | None = None,
         max_pages: int = 10,
     ) -> DataResult:
-        """集合竞价个股机会筛选（按日期分页）。"""
+        """集合竞价个股机会筛选（按日期分页；传 thscodes 时自动按 50 码分批）。"""
         source = "hithink:auction_opportunities"
         try:
             day = normalize_trade_date(date)
+            code_batches: list[list[str] | None] = [None]
+            if thscodes is not None:
+                ordered: list[str] = []
+                seen_codes: set[str] = set()
+                for raw in thscodes:
+                    c = normalize_thscode(raw)
+                    if c not in seen_codes:
+                        seen_codes.add(c)
+                        ordered.append(c)
+                if not ordered:
+                    return DataResult(
+                        data={"trade_date": day, "mode": None, "timestamp": None, "total": 0, "truncated": False, "items": []},
+                        source=source,
+                    )
+                code_batches = [ordered[i:i + 50] for i in range(0, len(ordered), 50)]
+
             items: list[dict[str, Any]] = []
-            total: int | None = None
+            total: int | None = 0 if thscodes is not None else None
             mode: str | None = None
             timestamp: int | None = None
             truncated = False
-            for page in range(1, max(1, int(max_pages)) + 1):
-                params: dict[str, Any] = {
-                    "date": day,
-                    "market": market,
-                    "exclude_st": "true" if exclude_st else "false",
-                    "page": page,
-                    "size": 20,
-                }
-                if warn_types:
-                    params["warn_types"] = ",".join(str(x).strip() for x in warn_types if str(x).strip())
-                data, _ = self._get("/api/a-share/special-data/auction-stock-opportunities", params)
-                if not isinstance(data, dict) or not isinstance(data.get("item"), list):
-                    raise RuntimeError("集合竞价机会结构异常")
-                if data.get("trade_date") != day:
-                    raise RuntimeError(f"集合竞价机会日期不符: expected={day}, got={data.get('trade_date')}")
-                items.extend(data["item"])
-                mode = data.get("mode")
-                timestamp = data.get("timestamp")
-                pagination = data.get("pagination") or {}
-                total = pagination.get("total")
-                if not pagination.get("has_next"):
-                    break
-                if page == max_pages:
-                    truncated = True
+            for batch_codes in code_batches:
+                batch_total: int | None = None
+                for page in range(1, max(1, int(max_pages)) + 1):
+                    params: dict[str, Any] = {
+                        "date": day,
+                        "market": market,
+                        "exclude_st": "true" if exclude_st else "false",
+                        "page": page,
+                        "size": 20,
+                    }
+                    if warn_types:
+                        params["warn_types"] = ",".join(str(x).strip() for x in warn_types if str(x).strip())
+                    if batch_codes:
+                        params["thscodes"] = ",".join(batch_codes)
+                    try:
+                        data, _ = self._get("/api/a-share/special-data/auction-stock-opportunities", params)
+                    except RuntimeError as exc:
+                        # 上游对该筛选条件当日无记录时返回 code=3002 (Data not ready)
+                        if "code=3002" in str(exc) and page == 1 and (warn_types or batch_codes):
+                            batch_total = 0
+                            break
+                        raise
+                    if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+                        raise RuntimeError("集合竞价机会结构异常")
+                    if data.get("trade_date") != day:
+                        raise RuntimeError(f"集合竞价机会日期不符: expected={day}, got={data.get('trade_date')}")
+                    items.extend(data["item"])
+                    mode = data.get("mode")
+                    timestamp = data.get("timestamp")
+                    pagination = data.get("pagination") or {}
+                    batch_total = pagination.get("total")
+                    if not pagination.get("has_next"):
+                        break
+                    if page == max_pages:
+                        truncated = True
+                if thscodes is not None:
+                    if isinstance(batch_total, int) and isinstance(total, int):
+                        total += batch_total
+                else:
+                    total = batch_total
             return DataResult(
                 data={
                     "trade_date": day,

@@ -442,6 +442,7 @@ class DataProvider(ABC):
         warn_types: list[str] | None = None,
         market: str = "a_share",
         exclude_st: bool = False,
+        thscodes: list[str] | None = None,
         max_pages: int = 10,
     ) -> DataResult:
         """集合竞价个股机会筛选。"""
