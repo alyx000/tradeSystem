@@ -197,7 +197,8 @@ def test_same_day_wait_ready_push_dedup_and_rare_signals(tmp_path):
     assert "贝特瑞" in body  # BJ holding included!
     assert "中际旭创" in body and "竞价抢筹" in body
     assert "摩恩电气" in body and "小成交过滤" not in body  # filtered by min amount!
-    assert "其余持仓：贵州茅台" in body
+    assert "贵州茅台" in body
+    assert len(body.splitlines()) <= 16  # 钉钉一屏精简版
     assert (out_root / f"{day}.md").is_file()
     assert (out_root / f"{day}.json").is_file()
 
