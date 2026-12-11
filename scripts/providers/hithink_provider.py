@@ -147,6 +147,9 @@ class HithinkProvider(DataProvider):
             "get_ths_index_constituents_hithink",
             "get_concept_catalog_snapshot",
             "get_theme_member_snapshot",
+            "get_stock_notices_hithink",
+            "get_notice_detail_hithink",
+            "get_dragon_tiger_stock_institution",
         ]
 
     def _ensure_key(self) -> str:
@@ -866,3 +869,77 @@ class HithinkProvider(DataProvider):
             data={"date": day, "fetched_at": now.isoformat(), "themes": themes, "budget_seconds": 60},
             source=source,
         )
+
+    # ------------------------------------------------------------------
+    # 个股公告与解读、单股机构龙虎榜明细
+    # ------------------------------------------------------------------
+    def get_stock_notices_hithink(self, thscode: str, limit: int = 10) -> DataResult:
+        """查询单只 A 股近期公告列表（首屏最新公告）。"""
+        source = "hithink:news_notice_list"
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+            return DataResult(data=None, source=source, error=f"无效 limit: {limit}")
+        try:
+            code = normalize_thscode(thscode)
+            data, _ = self._get(
+                "/api/news/notice/list",
+                {"thscode": code, "ctime": "0", "limit": limit, "classify": "all"},
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise RuntimeError("同花顺个股公告列表结构异常")
+            return DataResult(
+                data={
+                    "thscode": code,
+                    "total": data.get("total"),
+                    "count": len(data["items"]),
+                    "items": data["items"],
+                },
+                source=source,
+            )
+        except Exception as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+
+    def get_notice_detail_hithink(self, seq: str) -> DataResult:
+        """查询单条公告详情及同花顺结构化解读（来源陈述）。"""
+        source = "hithink:news_notice_detail"
+        clean_seq = str(seq or "").strip()
+        if not clean_seq or clean_seq in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._~+=-]+", clean_seq):
+            return DataResult(data=None, source=source, error=f"非法公告序号: {seq!r}")
+        try:
+            data, _ = self._get("/api/news/notice/detail", {"seq": clean_seq})
+            if not isinstance(data, dict):
+                raise RuntimeError("同花顺公告详情结构异常")
+            return DataResult(
+                data=data,
+                source=source,
+                data_type=DataType.OPINION,
+                confidence=Confidence.MEDIUM,
+                note="同花顺公告结构化摘要（来源陈述），以交易所公告原文为准",
+            )
+        except Exception as exc:
+            return DataResult(data=None, source=source, error=str(exc))
+
+    def get_dragon_tiger_stock_institution(self, thscode: str, date: str) -> DataResult:
+        """查询单只 A 股指定交易日的龙虎榜机构买卖明细。"""
+        source = "hithink:dragon_tiger_stock_institution"
+        try:
+            code = normalize_thscode(thscode)
+            day = normalize_trade_date(date)
+            data, _ = self._get(
+                "/api/a-share/special-data/dragon-tiger-stock-institution",
+                {"thscode": code, "date": day},
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("item"), list):
+                raise RuntimeError("个股机构龙虎榜响应结构异常")
+            if data.get("trade_date") != day:
+                raise RuntimeError(f"个股机构龙虎榜日期不符: expected={day}, got={data.get('trade_date')}")
+            return DataResult(
+                data={
+                    "thscode": code,
+                    "trade_date": day,
+                    "count": len(data["item"]),
+                    "items": data["item"],
+                },
+                source=source,
+            )
+        except Exception as exc:
+            return DataResult(data=None, source=source, error=str(exc))

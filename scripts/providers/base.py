@@ -496,3 +496,19 @@ class DataProvider(ABC):
     def get_ths_index_constituents_hithink(self, thscode: str) -> DataResult:
         """同花顺一手指数/板块成分股列表。"""
         return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_stock_notices_hithink(self, thscode: str, limit: int = 10) -> DataResult:
+        """同花顺个股公告列表。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_notice_detail_hithink(self, seq: str) -> DataResult:
+        """同花顺公告详情与官方结构化摘要（来源陈述）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_dragon_tiger_stock_institution(self, thscode: str, date: str) -> DataResult:
+        """同花顺个股龙虎榜机构买卖明细。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_stock_ticks(self, stock_code: str, trade_date: str | None = None) -> DataResult:
+        """个股最近交易日 3 秒分笔成交明细（如腾讯数据源）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
