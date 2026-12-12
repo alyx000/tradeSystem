@@ -24,6 +24,11 @@ def _baseline(root, current):
         raise data.EvidenceError('未找到唯一可核验的同日 09:35 清单')
     path, = paths
     earlier, checksum = store.load(path)
+    return earlier, str(path.resolve()), checksum
+
+
+def _same_parent(current, earlier):
+    day, mode = current['date'], current['mode']
     if (earlier['date'], earlier['mode'], earlier['stage'], earlier['cutoff']) != (
             day, mode, 'open-review-5m', day + 'T09:35:00+08:00'):
         raise data.EvidenceError('09:35 批次日期、模式或阶段不符')
@@ -34,7 +39,6 @@ def _baseline(root, current):
     for key in ('sha256', 'manifest', 'candidate_codes'):
         if earlier.get('parent', {}).get(key) != current['parent'][key]:
             raise data.EvidenceError('09:35 与 09:40 未绑定同一父尾盘和固定样本')
-    return earlier, str(path.resolve()), checksum
 
 
 def _ranks(report):
@@ -66,6 +70,15 @@ def _bars(minute, expected, code):
 def compare(root, current):
     try:
         earlier, path, checksum = _baseline(Path(root), current)
+    except data.EvidenceError as exc:
+        return dict(status='unavailable', reason=str(exc))
+    return compare_reports(current, earlier, path, checksum)
+
+
+def compare_reports(current, earlier, path, checksum):
+    """已核验清单的纯对照。生产仍按发送意图选档，历史调用者须先限制可见时刻。"""
+    try:
+        _same_parent(current, earlier)
         names = {r['code']: r['name'] for report in (earlier, current)
                  for key in ('candidates', 'excluded', 'unverified') for r in report[key]}
         old, new = _ranks(earlier), _ranks(current)

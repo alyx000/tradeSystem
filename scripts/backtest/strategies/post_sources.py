@@ -154,7 +154,10 @@ def emotion(m, path, day):
             # 生产会对已满足自动发现条件的标的附加人工元信息，不改变晋级日。
             # 拒绝纯人工对象、状态矛盾或事后标注，附加信息不进入信号或排序。
             and (
-                r.get("manual_confirmed", False) is False
+                (
+                    r.get("manual_confirmed", False) is False
+                    and not r.get("manual_last_seen_date")
+                )
                 or (
                     r.get("manual_confirmed") is True
                     and r.get("manual_last_seen_date") in m.axis

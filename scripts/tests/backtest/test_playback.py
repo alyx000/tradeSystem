@@ -279,3 +279,48 @@ def test_unavailable_opening_contrast_cannot_cancel_0940_signal(source):
             comparison["opening_comparison"] == "unavailable"
             and comparison["opening_changes"] is None
         )
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_archive_compare_excludes_postdated_0935_but_preserves_production(
+    source, bound
+):
+    import json
+    import shutil
+
+    from services.board_break_intraday import opening_comparison
+
+    _, parent = make_tail(source)
+    _, five = make_tail(
+        source, 3, stage="open-review-5m", parent_path=parent / "manifest.json"
+    )
+
+    def bind(d):
+        if bound:
+            d["opening_comparison"] = opening_comparison.compare(
+                source / "data/reports/board-break-intraday", d
+            )
+
+    ten, _ = make_tail(
+        source,
+        3,
+        stage="open-review",
+        parent_path=parent / "manifest.json",
+        mutate=bind,
+    )
+    root = source / "data/reports/board-break-intraday"
+    before = opening_comparison.compare(root, ten)
+    assert before["status"] == "complete" and before["compared"] == 10
+    other = five.with_name(DAYS[4].replace("-", "") + five.name[8:])
+    shutil.copytree(five, other)
+    manifest = other / "manifest.json"
+    manifest.write_bytes(
+        store.encode({**json.loads(manifest.read_bytes()), "run_id": other.name})
+    )
+    assert opening_comparison.compare(root, ten)["status"] == "unavailable"
+    with Market(source, DAYS[2], DAYS[3]) as m:
+        book = strategy("board-break").replay(m)
+        comparison = next(x for x in book.batches if x["stage"] == "open-review")
+        assert comparison["opening_compared"] == 10
+        assert comparison["opening_reference_sha"] == before["sha256"]
+        assert comparison["opening_changes"] == len(before["changes"])

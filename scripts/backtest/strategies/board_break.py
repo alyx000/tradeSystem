@@ -323,18 +323,27 @@ def _delivery(m, root, d, h):
 def _comparison(m, root, d, made, meta):
     """五分钟对照是独立证据。事后新增的文件不能反向筛除原十分钟信号。"""
     try:
-        comparison = opening_comparison.compare(root, d)
-        if comparison.get("manifest"):
-            _, h, when = _load(m, Path(comparison["manifest"]))
-            if when > made or h != comparison.get("sha256"):
-                raise ValueError("五分钟对照时点或身份未核实")
-        if d.get("opening_comparison") and d["opening_comparison"].get(
-            "sha256"
-        ) != comparison.get("sha256"):
-            raise ValueError("同日五分钟对照清单变化")
-        marker = root / "delivery" / (d["date"] + "-open-review-5m.json")
-        if marker.is_file():
-            m.read(marker)
+        bound = (d.get("opening_comparison") or {}).get("sha256")
+        choices = []
+        folder = root / "live" / d["date"] / "open-review-5m"
+        for entry in sorted(folder.glob("*")):
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            path = entry / "manifest.json"
+            # 若原件已绑定摘要，其他版本既不补位也不改变原对照。
+            m.relative(path)
+            if bound and (not path.is_file() or store.sha(path.read_bytes()) != bound):
+                continue
+            earlier, h, when = _load(m, path)
+            if (
+                when <= made
+                and earlier["status"] != "skipped"
+                and (not bound or h == bound)
+            ):
+                choices.append((earlier, str(path.resolve()), h))
+        if len(choices) != 1 or (d.get("opening_comparison") and not bound):
+            raise ValueError("原时点缺少唯一五分钟对照")
+        comparison = opening_comparison.compare_reports(d, *choices[0])
         meta.update(
             opening_comparison=comparison.get("status"),
             opening_compared=comparison.get("compared"),

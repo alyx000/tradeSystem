@@ -286,7 +286,16 @@ def test_emotion_checks_contemporaneous_limit_chain_and_last_write(source):
         assert not strategy("emotion-leader").replay(m).signals
     del r["manual_last_seen_date"]
     del r["manual_confirmed"]
-    for key, val in (("promoted_date", day), ("manual_confirmed", True)):
+    r["max_height"] = 4
+    dated(path, doc, at)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert not strategy("emotion-leader").replay(m).signals
+    r["max_height"] = 2
+    for key, val in (
+        ("promoted_date", day),
+        ("manual_confirmed", True),
+        ("manual_last_seen_date", DAYS[2]),
+    ):
         r[key] = val
         dated(path, doc, at)
         with Market(source, DAYS[0], DAYS[-1]) as m:
@@ -299,10 +308,6 @@ def test_emotion_checks_contemporaneous_limit_chain_and_last_write(source):
         db.execute(
             "UPDATE daily_market SET raw_data=? WHERE date=?", (json.dumps(raw), day)
         )
-    dated(path, doc, at)
-    with Market(source, DAYS[0], DAYS[-1]) as m:
-        assert not strategy("emotion-leader").replay(m).signals
-    r["max_height"] = 4
     dated(path, doc, at)
     with Market(source, DAYS[0], DAYS[-1]) as m:
         assert not strategy("emotion-leader").replay(m).signals
