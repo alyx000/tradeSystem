@@ -40,3 +40,31 @@ scripts/project-python -B scripts/main.py backtest compare --runs RUN_ID_1 RUN_I
 `manifest.json` 记录策略、历史规则、代码提交和摘要、框架版本、输入指纹、参数、成交假设、种子及逐文件摘要。`inputs.json` 列出相对证据路径和只读 SQLite 投影指纹。`batches.json` 保存原批次元信息，`data_coverage.json` 逐槽分列状态、来源、反馈缺口、过滤缺失、成交缺口和越界信号。`study.json` 是全量分组和本次参数入选的独立研究，`metrics.json` 区分信号与组合，`optimization.json` 仅在网格实验生成。Parquet 表包括信号、标签、候选角色、对局、订单、成交、权益、持仓与净值。`report.html` 与 `report.md` 离线可读。
 
 同源同参重放比较 `result_sha256`。该摘要覆盖结构化结果与输入清单，不含本次编号和显示层。清单自身的 `seal` 只用于检测意外改写，无外部签名保证。历史源若已丢失或更新，指纹可以发现差异，不能替代原始数据备份。
+
+
+## 盘后策略与多策略组合
+
+`daily-leaders` 回放通过同日摘要、覆盖、输入、全量历史模型映射、角色证据降级、最终筛选和计数校验的每日最票候选稿。主名单保留原模型名次，备选仅在候选表留证。不代表老师观点、人工确认或真实交易。跨日补稿和同日多版本分别记录。另查 `daily-leaders/readiness` 的同日停发回执。
+
+`trend-leader` 只读取趋势复盘证据中的当日启动，跟踪与失效项保留在原样本。`emotion-leader` 只读取情绪自动新增二连板，对照同日涨停表，排除前二晋级、纯人工及标记日期冲突。没有不可变发布回执时，使用同日文件最后写入与证据可用时间的较晚者。情绪名单即使核对成功仍只列部分证据。两种策略都不读当前池反推历史。
+
+含盘后策略时默认 `--cohort all`，组合仅支持 `next-window`。相同代码不叠加预算。若显式纳入部分名单，合并结果只能作为敏感性实验。回放参数示例如下。
+
+```sh
+scripts/project-python -B scripts/main.py backtest run --strategy daily-leaders --strategy board-break --start 2026-11-26 --end 2026-12-11 --engine rqalpha --cohort all --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
+```
+
+## 工作台与 HTTP
+
+已有 React 路由 `/backtest`，FastAPI 统一挂接至 `/api/backtest`。独立工作树若不启动全部业务，可在项目根目录运行以下命令，访问 [本机工作台](http://127.0.0.1:8765/backtest)。该预览只注册回测能力，停止服务用 Ctrl+C。
+
+```sh
+npm ci --prefix web --ignore-scripts --no-audit --no-fund
+npm run build --prefix web
+scripts/project-python -B scripts/tools/backtest_workbench.py --source-root /Users/alyx/tradeSystem --port 8765
+```
+
+- `GET /api/backtest/strategies` 返回本地策略、回放版本、时段和安装版本。`GET /api/backtest/runs?limit=50` 返回清单列表，核验范围为清单本身。
+- `POST /api/backtest/runs` 接收 `{"input_by":"USER","job":{"strategies":["board-break"],"operation":"run","start":"2026-11-26","end":"2026-12-11","engine":"rqalpha","params":{"cohort":"pk","top_k":3}}}`。`operation` 也可设为 `optimize` 并传 `grid`。仅服务器指定数据根。内部启动隔离标准 CLI，`--config -` 只接受 1 MiB 内的 JSON 标准输入，不接收配置路径、可执行命令、推送或目录字段。单个应用进程串行运行，忙时返回 409。收到 201 表示独立实验包通过校验，须再核 `status` 和数据缺口。连接中断先查记录，避免重复提交。
+- `GET /api/backtest/runs/{run_id}` 返回逐文件核验后的摘要、参数、版本、分组、覆盖、组合表和滚动验证摘要。`GET /api/backtest/runs/{run_id}/report` 打开同一份离线 HTML。`GET /api/backtest/compare?runs=ID1&runs=ID2` 使用与 CLI 相同的核验及可比性判定。
+- 仅支持回环连接、本机请求域和本机页面来源。只在受信任的本机使用，不经反向代理对外发布。回测详情和 HTML 不输出请求者、原模型提示词、账户或真实账本。Agent 执行研究使用 CLI。

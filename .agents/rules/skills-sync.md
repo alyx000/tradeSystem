@@ -208,7 +208,7 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 - `scripts/db/cli.py` — CLI 子命令定义
 - `scripts/db/migrate.py` / `scripts/db/schema.py` — schema 版本、显式迁移门禁与唯一索引契约
 - `scripts/main.py` — 顶层命令注册（pre/post/schedule 等）
-- `scripts/cli/backtest.py`、`backtest` 与 `scripts/backtest/` — `market-tasks`、[回测协议](../../docs/backtest/README.md)、`test_cli_smoke.py` 及 `scripts/tests/backtest`。核对参数、归档版本、时点、禁推、禁写业务数据
+- `scripts/cli/backtest.py`、`backtest`、`scripts/backtest/`、`/api/backtest/` 与 `web/src/pages/BacktestWorkbench.tsx` — `market-tasks`、[回测协议](../../docs/backtest/README.md)、`test_cli_smoke.py` 及 `scripts/tests/backtest`。核对同一配置、归档版本、时点、本机访问、禁推和禁写业务数据
 - `scripts/analyzers/low_price_effect.py` / `scripts/collectors/market.py` / `scripts/generators/report.py` — 标准盘后低价股赚钱效应的价格分档、样本剔除、覆盖硬门、状态语义、YAML 与报告契约
 - `scripts/cli/low_price_effect.py` / `scripts/services/low_price_effect_history.py` — 低价股历史补采、既有盘后信封原子更新、SQLite 双写、降级保护与趋势图断线契约
 - `scripts/cli/emotion_leader.py` / `scripts/services/emotion_leader/*.py` — 连板启动、情绪核心晋级、前复权生命周期统计、波段判断、归档、打开高度节点联动与三档运行语义

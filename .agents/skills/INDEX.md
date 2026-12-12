@@ -355,6 +355,10 @@
 | `ingest-inspector` | `/api/ingest/run` | POST | 运行指定 stage 采集 |
 | `ingest-inspector` | `/api/ingest/run-interface` | POST | 运行单接口采集 |
 | `ingest-inspector` | `/api/ingest/retry` | GET | 查看待重试分组摘要 |
+| `market-tasks` | `/api/backtest/strategies` | GET | 本地策略、版本与阶段 |
+| `market-tasks` | `/api/backtest/runs` | GET/POST | 查清单或通过标准 CLI 创建本机实验 |
+| `market-tasks` | `/api/backtest/runs/{run_id}`、`/api/backtest/runs/{run_id}/report` | GET | 已核对清单与文件摘要的详情及本地报告 |
+| `market-tasks` | `/api/backtest/compare` | GET | 比较日期范围、样本、来源、版本和撮合假设 |
 | `market-tasks` | `/api/regulatory-monitor?date=YYYY-MM-DD` | GET | 保留的监管异动兼容查询接口，读取旧结构数据 |
 | `market-tasks` | `/api/regulatory-monitor/overview?date=YYYY-MM-DD` | GET | 读取盘后派生的 `regulatory_anomaly_overview` 总览；返回来源状态及分层的 `[事实]` / `[计算]` 数据，不触发采集或写入 |
 | `market-tasks` | `/api/market/sector-labels/{date}` | GET | 只读申万二级每日趋势标签：`close>MA144/MA233` 半年线/年线上 `[事实]` + 最近10个交易快照日内价量同日双创此前20个交易快照日新高的共振 `[判断]`，含最近事件事实证据与数据不足三态；可信目标日 as-of 宇宙优先，遗留或元数据不可信时继承最近可信宇宙、全程无可信时按窗口内历史观察并集保守兜底；部分缺 L2 为 `status=partial`，全缺为 `status=missing_l2`，均保留缺失项并置 `null`；SQLite `mode=ro`，请求期不迁移、不触发采集或写入 |
