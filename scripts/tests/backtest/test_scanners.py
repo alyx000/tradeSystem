@@ -44,7 +44,7 @@ def volume(root, day=D, *, mutate=lambda d: None):
                     "code": A,
                     "name": "甲",
                     "occurrence_date": day,
-                    "start_date": DAYS[-3],
+                    "start_date": DAYS[max(0, DAYS.index(day) - 2)],
                     "end_date": day,
                     "third_bar": "raised_yin",
                     "volume_ratio": 2.3,

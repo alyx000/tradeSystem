@@ -80,8 +80,8 @@ def _scan(m, day, weekly):
     require(evaluated > 0, "无完整历史窗口")
     closed = week_closed(m, day) if weekly else None
     results = {"weekly-closed": [], "weekly-forming": [], "trend-breakout": []}
-    eligible = np.flatnonzero(complete)
-    chosen = eligible[_shortlist(ds, prices[:, eligible, :], weekly)]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        chosen = np.flatnonzero(complete & _shortlist(ds, prices, weekly))
     codes = list(names)
     for i in chosen:
         code = codes[i]

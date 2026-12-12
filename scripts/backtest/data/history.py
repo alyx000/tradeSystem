@@ -168,12 +168,14 @@ def window(m, day, n):
         raise ValueError("当日股票池不可验证")
     at, names = identity
     ix = pd.Index(list(names))
-    values = []
-    for d in ds:
+    values = np.empty((n, len(ix), len(FIELDS)), dtype="float64")
+    for i, d in enumerate(ds):
         known, df = _frame(m, d, day)
         at = max(at, known)
-        values.append(df.reindex(ix).to_numpy(copy=False))
-    return at, ds, names, np.stack(values)
+        loc = df.index.get_indexer(ix)
+        values[i] = df.to_numpy(copy=False)[loc]
+        values[i, loc < 0] = np.nan
+    return at, ds, names, values
 
 
 @cached

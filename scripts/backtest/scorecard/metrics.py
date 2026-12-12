@@ -1,0 +1,230 @@
+"""每条信号的收盘反馈、等权日序列及按信号日整簇的环境差异。"""
+
+from __future__ import annotations
+
+import math
+from statistics import fmean
+
+import numpy as np
+
+from ..data.calendar import local
+
+HORIZONS = (1, 3, 5)
+SCOPES = {
+    "observed": ("complete", "partial"),
+    "strict": ("complete",),
+    "partial": ("partial",),
+}
+MIN_DAYS = 5
+MIN_SIGNALS = 20
+SEED = 1212
+RESAMPLES = 2000
+
+
+def feedback(m, s, asof):
+    """保留原价和因子。任一中间开市日缺证，后续不再跳日取价。"""
+    prices = {}
+    gap = reason = None
+    for h in range(max(HORIZONS) + 1):
+        d = m.shift(s.day, h)
+        if not d:
+            break
+        bar = m.daily(d, s.code)
+        if (
+            not bar
+            or not bar.factor
+            or not local(d, "15:00") <= bar.available <= asof
+            or bar.available.date().isoformat() != d
+        ):
+            gap = d
+            reason = "行情、因子或时点未核全"
+            if bar is None:
+                state = m.status(d, s.code)
+                if (
+                    state
+                    and state.suspended
+                    and not state.partial_halt
+                    and state.available <= asof
+                ):
+                    reason = "全天停牌"
+            break
+        prices[h] = [bar.close, bar.factor]
+    ends = {}
+    closes = {}
+    returns = {}
+    states = {}
+    for h in HORIZONS:
+        key = str(h)
+        end = ends[key] = m.shift(s.day, h)
+        closes[key] = prices.get(h)
+        states[key] = "pending" if not end else "ok" if h in prices else "missing_data"
+        value = None
+        if states[key] == "ok":
+            value = prices[h][0] * (prices[h][1] / prices[0][1]) / prices[0][0] - 1
+            if not math.isfinite(value):
+                raise ValueError("复权收益非有限值")
+            if abs(value) < 1e-12:
+                value = 0.0
+        returns[key] = value
+    return {
+        "base": prices.get(0),
+        "states": states,
+        "returns": returns,
+        "ends": ends,
+        "closes": closes,
+        "gap_day": gap,
+        "gap_reason": reason,
+    }
+
+
+def daily(values, pending, benchmark):
+    """分母固定为当天入选数。只要缺少一只已到期的收益，整日不计分。"""
+    n = len(values)
+    known = sum(v is not None for v in values)
+    state = (
+        "empty"
+        if not n
+        else "pending"
+        if pending
+        else "ok"
+        if n == known
+        else "missing_data"
+    )
+    valid = state == "ok"
+    return {
+        "state": state,
+        "n": n,
+        "missing": n - known if state == "missing_data" else 0,
+        "wins": sum(x > 0 for x in values) if valid else None,
+        "avg": fmean(values) if valid else None,
+        "index": benchmark if valid else None,
+    }
+
+
+def _included(row, scope):
+    return row["state"] in SCOPES[scope]
+
+
+def _values(rows, step, scope):
+    return [
+        r["horizons"][step]
+        for r in rows
+        if _included(r, scope) and r["horizons"][step]["state"] == "ok"
+    ]
+
+
+def aggregate(rows, step="1", *, scope="observed"):
+    """胜率按人次，复利与回撤按有信号且可核全的日均收益。缺失打断连续性。"""
+    picked = _values(rows, step, scope)
+    gains = [p["avg"] for p in picked]
+    days = len(gains)
+    n = sum(p["n"] for p in picked)
+    wins = sum(p["wins"] for p in picked)
+    matched = [p["avg"] - p["index"] for p in picked if p["index"] is not None]
+    pending = excluded = missing = partial = 0
+    peak = equity = 1.0
+    drawdown = 0.0
+    streak = longest = 0
+    last = None
+    for row in rows:
+        if not _included(row, scope):
+            streak = None
+            continue
+        part = row["horizons"][step]
+        state = part["state"]
+        if state == "pending":
+            pending += part["n"]
+            continue
+        if state == "missing_data":
+            excluded += part["n"]
+            missing += part["missing"]
+            streak = None
+            continue
+        if state == "empty":
+            streak = 0 if row["state"] == "complete" else None
+            continue
+        last = row["day"]
+        partial += row["state"] == "partial"
+        r = part["avg"]
+        if step == "1":
+            equity *= 1 + r
+            peak = max(peak, equity)
+            drawdown = min(drawdown, equity / peak - 1)
+            streak = (streak or 0) + 1 if r < 0 else 0
+            longest = max(longest, streak)
+    path = days > 0 and step == "1"
+    return {
+        "n": n,
+        "wins": wins,
+        "days": days,
+        "partial_days": partial,
+        "rate": wins / n if n else None,
+        "mean": math.fsum(p["avg"] * p["n"] for p in picked) / n if n else None,
+        "mean_daily": fmean(gains) if days else None,
+        "positive_days": sum(r > 0 for r in gains),
+        "last": last,
+        "index_days": len(matched),
+        "excess": fmean(matched) if matched else None,
+        "compounded": equity - 1 if path else None,
+        "drawdown": drawdown if path else None,
+        "loss_run": streak if path else None,
+        "max_loss_run": longest if path else None,
+        "pending_n": pending,
+        "excluded_n": excluded,
+        "missing_n": missing,
+    }
+
+
+def compare(group, other):
+    """每个信号日只贡献一个等权均值。经验区间不解释为独立检验。"""
+    rng = np.random.default_rng(SEED)
+
+    def resample(values):
+        return rng.choice(values, size=(RESAMPLES, len(values)), replace=True).mean(
+            axis=1
+        )
+
+    return np.quantile(resample(group) - resample(other), [0.025, 0.975]).tolist()
+
+
+def slice_stats(rows, context, axis, bucket, *, scope="observed"):
+    # 仅对比同一策略、同一时槽、同一规则和同一覆盖范围内该维度已知的日期。
+    matching = []
+    rest = []
+    for row in rows:
+        label = context[row["day"]][axis]
+        if label == bucket:
+            matching.append(row)
+        elif label is not None:
+            rest.append(row)
+    part = aggregate(matching, scope=scope)
+    left = [x["avg"] for x in _values(matching, "1", scope)]
+    other = _values(rest, "1", scope)
+    right = [x["avg"] for x in other]
+    other_n = sum(x["n"] for x in other)
+    enough = (
+        bucket is not None
+        and min(len(left), len(right)) >= MIN_DAYS
+        and min(part["n"], other_n) >= MIN_SIGNALS
+    )
+    known = bucket is not None and bool(left and right)
+    # 不把跳开若干天的同标签样本误称为连续失效或真实组合曲线。
+    return {
+        "bucket": bucket,
+        "days": part["days"],
+        "n": part["n"],
+        "wins": part["wins"],
+        "rate": part["rate"],
+        "partial_days": part["partial_days"],
+        "mean_daily": part["mean_daily"],
+        "mean": part["mean"],
+        "worst_day": min(left) if left else None,
+        "index_days": part["index_days"],
+        "excess": part["excess"],
+        "other_n": other_n,
+        "other_days": len(right),
+        "other_mean": fmean(right) if known else None,
+        "delta": fmean(left) - fmean(right) if known else None,
+        "interval": compare(left, right) if enough else None,
+        "enough": enough,
+    }
