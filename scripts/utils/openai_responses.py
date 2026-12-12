@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
 import requests
 
 ENDPOINT = "https://api.openai.com/v1/responses"
+ASTRA_MODEL = "gpt-6.3-astra"
 
 
 class ResponseFailure(Exception):
@@ -15,6 +17,12 @@ class ResponseFailure(Exception):
 
 
 def generate(prompt: str, *, model: str, timeout: int) -> str:
+    return response_text(request_payload(prompt, model=model, timeout=timeout), model=model)
+
+
+def request_payload(prompt: str, *, model: str, timeout: int, output_cap: int | None = None,
+                    service_tier: str | None = None, reasoning_effort: str | None = None) -> dict:
+    """仅在内存中返回回包，供限额任务独立核算 usage。禁止记录原文。"""
     key = (os.getenv("OPENAI_API_KEY") or "").strip()
     if not key:
         raise ResponseFailure("not authenticated: OPENAI_API_KEY missing")
@@ -26,13 +34,21 @@ def generate(prompt: str, *, model: str, timeout: int) -> str:
         raise ResponseFailure("misconfigured: OPENAI_MAX_OUTPUT_TOKENS invalid") from None
     if not 1 <= limit <= 32768:
         raise ResponseFailure("misconfigured: OPENAI_MAX_OUTPUT_TOKENS outside 1..32768")
+    if output_cap is not None:
+        if type(output_cap) is not int or output_cap < 1:
+            raise ResponseFailure("misconfigured: invalid output cap")
+        limit = min(limit, output_cap)
+    body = {"model": model.strip(), "input": prompt, "store": False, "max_output_tokens": limit}
+    if service_tier is not None:
+        body["service_tier"] = service_tier
+    if reasoning_effort is not None:
+        body["reasoning"] = {"effort": reasoning_effort}
     try:
         # 固定官方 HTTPS；禁止重定向，避免凭据被配置或重定向送到其它主机。
         response = requests.post(
             ENDPOINT,
             headers={"Authorization": f"Bearer {key}"},
-            json={"model": model.strip(), "input": prompt, "store": False,
-                  "max_output_tokens": limit},
+            json=body,
             timeout=timeout,
             allow_redirects=False,
         )
@@ -50,7 +66,24 @@ def generate(prompt: str, *, model: str, timeout: int) -> str:
         payload = response.json()
     except ValueError:
         raise ResponseFailure("source_failed: invalid OpenAI JSON response") from None
-    if not isinstance(payload, dict) or payload.get("status") != "completed":
+    if not isinstance(payload, dict):
+        raise ResponseFailure("source_failed: invalid OpenAI JSON response")
+    return payload
+
+
+def check_response_model(payload: dict, *, model: str) -> None:
+    if not isinstance(payload, dict):
+        raise ResponseFailure("source_failed: invalid OpenAI JSON response")
+    if model.strip() == ASTRA_MODEL and not re.fullmatch(
+        re.escape(ASTRA_MODEL) + r"(?:-\d{4}-\d{2}-\d{2})?", str(payload.get("model", ""))
+    ):
+        raise ResponseFailure("source_failed: unexpected OpenAI response model")
+
+
+def response_text(payload: dict, *, model: str) -> str:
+    """仅接受完成、未拒答且符合模型身份约束的正文。"""
+    check_response_model(payload, model=model)
+    if payload.get("status") != "completed":
         raise ResponseFailure("source_failed: OpenAI response not completed")
     output = payload.get("output")
     if not isinstance(output, list):

@@ -84,6 +84,17 @@ def test_invalid_json_fails(post):
         api.generate("p", model="m", timeout=1)
 
 
+@pytest.mark.parametrize("model", [None, "gpt-6.2-astra", "gpt-6.3-astra-other",
+                                   "gpt-6.3-astra", "gpt-6.3-astra-2026-12-01"])
+def test_astra_rejects_wrong_response_model(post, model):
+    post.return_value.json.return_value = dict(response_payload(), model=model)
+    if model in ("gpt-6.3-astra", "gpt-6.3-astra-2026-12-01"):
+        assert api.generate("p", model="gpt-6.3-astra", timeout=5) == "已连接"
+    else:
+        with pytest.raises(api.ResponseFailure, match="model"):
+            api.generate("p", model="gpt-6.3-astra", timeout=5)
+
+
 @pytest.mark.parametrize("setting,value", [("OPENAI_API_KEY", ""), ("OPENAI_MAX_OUTPUT_TOKENS", "0"),
                                           ("OPENAI_MAX_OUTPUT_TOKENS", "bad")])
 def test_missing_or_invalid_config_no_network(post, monkeypatch, setting, value):
