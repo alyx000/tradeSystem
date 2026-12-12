@@ -1,4 +1,4 @@
-"""三项共享同一把本机锁。每批报告本身是计费回执，先预占再发请求，丢失回包不重试。"""
+"""六组共享同一把本机锁。每批报告本身是计费回执，先预占再发请求，丢失回包不重试。"""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def prepare_batch(batch, mode):
             status="not_run",
             reason="尚未调用",
         )
-        key = row["kind"] if row["kind"] in ("wave", "range") else "volume"
+        key = sources.group_for(row["kind"])
         if mode == "sample" and key in picked:
             row.update(reason="样本联调仅取每组首个可核对象")
             continue
@@ -215,11 +215,29 @@ def _call(row, source, prompt, expected, timeout):
         row.update(status="source_failed", reason="请求未完成或模型身份异常")
 
 
-def process(root, batch, mode, actor):
+def sample_scope(batch, kind):
+    """旧样本仍是一批。新增组须明确指定，每组最多联调一次，样本日期不能重复。"""
+    if kind is not None and kind not in sources.ADDITIONAL:
+        raise ValueError("样本组别不符")
+    keys = {kind} if kind is not None else {"wave", "range", "volume"}
+    return dict(
+        batch,
+        sample_kind=kind,
+        sources={k: v for k, v in batch["sources"].items() if k in keys},
+        rows=[r for r in batch["rows"] if sources.group_for(r["kind"]) in keys],
+    )
+
+
+def process(root, batch, mode, actor, *, sample_kind=None):
     with locked(root):
         batches = load_batches(root)
+        if mode == "sample":
+            batch = sample_scope(batch, sample_kind)
+        elif sample_kind is not None:
+            raise ValueError("正式复核不可改组")
         for saved in batches:
             if saved["mode"] == mode and saved["date"] == batch["date"]:
+                sources.require(saved.get("sample_kind") == sample_kind)
                 return saved
         started = now()
         run_day = started.date().isoformat()
@@ -239,10 +257,12 @@ def process(root, batch, mode, actor):
             or actor != "USER"
             or batch["date"] >= START.isoformat()
             or batch["date"] >= run_day
-            or any(x["mode"] == "sample" for x in batches)
+            or any(x["mode"] == "sample" and x.get("sample_kind") == sample_kind for x in batches)
         ):
             raise ValueError("只允许一次独立的历史样本联调")
         report, tasks = prepare_batch(batch, mode)
+        if sample_kind is not None:
+            sources.require(len(tasks) == 1 and batch["sources"][sample_kind]["status"] in sources.VALID)
         report.update(input_by=actor, started_at=started.isoformat(), run_day=run_day, status="partial")
         path = root / mode / batch["date"] / "report.json"
         used = sum(budget(batches, run_day[:7]).values())

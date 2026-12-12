@@ -8,6 +8,8 @@ import io
 import json
 import math
 import re
+import sqlite3
+from functools import lru_cache
 from pathlib import Path
 
 from services.emotion_leader.metrics import infer_wave_evidence
@@ -19,9 +21,25 @@ from tools.volume_buildup import final_cohorts as cohorts
 from tools.volume_buildup_recent import b_structure, shape_a
 from utils.qfq import OHLC_PRICE_KEYS, apply_qfq
 
-GROUPS = {"wave": "二波候选", "range": "宽幅震荡", "volume": "堆量与缩量"}
-LABELS = {"wave": "单波转二波候选", "range": "宽幅震荡初筛", "A": "持续堆量", "B": "涨停后缩量"}
+ADDITIONAL = {"string_yang": "串阳首阴", "board_break": "断板反包观察", "ma_pullback": "均线突破后首次回踩"}
+GROUPS = {"wave": "二波候选", "range": "宽幅震荡", "volume": "堆量与缩量", **ADDITIONAL}
+LABELS = {
+    "wave": "单波转二波候选",
+    "range": "宽幅震荡初筛",
+    "A": "持续堆量",
+    "B": "涨停后缩量",
+    **ADDITIONAL,
+}
 VALID = ("complete", "partial")
+
+
+def group_for(kind):
+    return "volume" if kind in ("A", "B") else kind
+
+
+def at_least(value, level):
+    """只吸收前复权和均值计算的浮点误差，不按展示小数位比较。"""
+    return value >= level or math.isclose(value, level, rel_tol=0, abs_tol=1e-9)
 
 
 def require(ok):
@@ -240,6 +258,7 @@ def quote_groups(meta, codes, dates):
     else:
         raw = meta["_path"].read_bytes()
         require(hashlib.sha256(raw).hexdigest() == meta["_hash"])
+    meta["_quotes_sha256"] = hashlib.sha256(raw).hexdigest()
     frame = pd.read_pickle(io.BytesIO(raw))
     require(frame.trade_date.max() == dates[-1])
     sub = frame.loc[frame.ts_code.isin(codes) & (frame.trade_date >= dates[0])]
@@ -267,16 +286,22 @@ def check_range(row, bars):
     require(count == row["repairs"] and count >= 2)
 
 
-def attach(row, raw, dates, conn=None):
-    n = 60 if row["kind"] in ("A", "B") else 100
+def attach(row, raw, dates, conn=None, load=None):
+    n = 100 if row["kind"] in ("wave", "range") else 60
     require(len(dates) >= n)
     window = dates[-n:]
     records = [b for b in raw if b["trade_date"] >= window[0]]
     missing = set(window) - {b["trade_date"] for b in records}
     if missing:
         row["missing_dates"] = sorted(missing)
+        protected = 2
+        if row["kind"] == "board_break":
+            protected = max(21, row["height"] + (3 if row["repeat"] else 1))
         require(
-            conn is not None and n == 100 and len(missing) <= 20 and not missing.intersection(window[-2:])
+            conn is not None
+            and (n == 100 or row["kind"] == "board_break")
+            and len(missing) <= n // 5
+            and not missing.intersection(window[-protected:])
         )
         evidence = {d: load_suspensions(conn, d).get(row["code"]) for d in sorted(missing)}
         row["suspensions"] = [item for item in evidence.values() if item]
@@ -311,6 +336,12 @@ def attach(row, raw, dates, conn=None):
         post = bars[limit + 1 :]
         ceiling = 0.7 * math.fsum(b["vol"] for b in bars[start : limit + 1]) / (limit + 1 - start)
         require(max(bars[-1]["vol"], math.fsum(b["vol"] for b in post) / len(post)) <= ceiling + 1e-9)
+    elif row["kind"] in ADDITIONAL:
+        from services.shape_pilot import additional
+
+        additional.verify(row, records, bars, use, conn, load)
+        if "_exclude" in row:
+            return
     else:
         raise ValueError("未知组别")
     row["_bars"] = bars
@@ -318,13 +349,27 @@ def attach(row, raw, dates, conn=None):
 
 def collect(root, dates, conn=None):
     """候选和行情分层核对。缺一组保留其他组，空名单与缺来源分列。"""
+    from services.shape_pilot import additional
+
+    @lru_cache(maxsize=32)
+    def limits(d):
+        return additional.pk_context._archive(conn, d)
+
     day, previous = dates[-1], dates[-2]
     results, groups, quotes = {}, {}, {}
-    for key, reader in (("wave", waves), ("range", ranges), ("volume", volumes)):
+    readers = {
+        "wave": lambda: waves(root, day, previous),
+        "range": lambda: ranges(root, day, previous),
+        "volume": lambda: volumes(root, day, previous),
+        "string_yang": lambda: additional.strings(root, dates),
+        "board_break": lambda: additional.breaks(root, dates),
+        "ma_pullback": lambda: additional.pullbacks(root, dates),
+    }
+    for key, reader in readers.items():
         try:
-            groups[key] = reader(root, day, previous)
+            groups[key] = reader()
         except FileNotFoundError:
-            results[key] = {"status": "missing_data", "reason": "缺本日或严格前日归档"}
+            results[key] = {"status": "missing_data", "reason": "缺所需开放日归档"}
         except (
             OSError,
             ValueError,
@@ -336,13 +381,26 @@ def collect(root, dates, conn=None):
             ArithmeticError,
         ):
             results[key] = {"status": "source_failed", "reason": "候选或基线校验失败"}
-    for key in ("range", "volume"):
-        if key not in groups:
-            continue
-        codes = {r["code"] for k in (key, "wave") for r in groups.get(k, {}).get("rows", [])}
+    providers = {k: groups[k] for k in ("range", "volume") if k in groups}
+    extra_codes = {r["code"] for k in ADDITIONAL for r in groups.get(k, {}).get("rows", [])}
+    if extra_codes and "range" not in providers:
+        # 上一日未采用同版宽幅规则时，差分不可用。新增三组仍可独立核验当日封存行情。
+        try:
+            run = wide.run_archive(root / "tgb-wide-range", day)
+            receipt = read_receipt(run)
+            require(receipt["run_date"] == receipt["market_date"] == day and receipt["status"] in VALID)
+            providers["range_daily"] = {"_run": run}
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            pass  # 无可信行情时保留逐股缺口，不改原组状态。
+    for key, provider in providers.items():
+        codes = extra_codes
+        if key != "range_daily":
+            codes = extra_codes | {
+                r["code"] for k in (key, "wave") for r in groups.get(k, {}).get("rows", [])
+            }
         if codes:
             try:
-                quotes[key] = quote_groups(groups[key], codes, dates[-100:])
+                quotes[key] = quote_groups(provider, codes, dates[-100:])
             except Exception:  # noqa: BLE001 -- pandas 的反序列化异常不应中断其他独立来源。
                 quotes[key] = {}
     rows = []
@@ -350,7 +408,9 @@ def collect(root, dates, conn=None):
         batch = meta.pop("rows")
         results[key] = {k: v for k, v in meta.items() if not k.startswith("_")}
         for row in batch:
-            sources = ("range", "volume") if key == "wave" else (key,)
+            sources = (key,) if key in ("range", "volume") else ("range", "volume")
+            if key in ADDITIONAL:
+                sources = tuple(providers)
             gaps = {}
             suspensions = {}
             for origin in sources:
@@ -359,12 +419,22 @@ def collect(root, dates, conn=None):
                     continue
                 candidate = row.copy()
                 try:
-                    attach(candidate, raw, dates, conn)
-                except (ValueError, KeyError, TypeError, ArithmeticError, IndexError):
+                    attach(candidate, raw, dates, conn, limits)
+                except (
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    ArithmeticError,
+                    IndexError,
+                    AttributeError,
+                    sqlite3.Error,
+                ):
                     gaps[origin] = candidate.get("missing_dates", [])
                     suspensions[origin] = candidate.get("suspensions", [])
                     continue
                 row.update(candidate, quote_source=origin)
+                if key in ADDITIONAL:
+                    row["quote_sha256"] = providers[origin].get("_quotes_sha256")
                 break
             else:
                 row.update(status="missing_data", reason="日线不完整、复权或锚点核对失败")
@@ -374,5 +444,11 @@ def collect(root, dates, conn=None):
                 results[key]["status"] = "partial"
             if gaps:
                 row["failed_quote_sources"] = gaps
-        rows.extend(batch)
+            if "_exclude" in row:
+                filtered = results[key]["filtered"]
+                reason = row["_exclude"]
+                filtered[reason] = filtered.get(reason, 0) + 1
+                results[key]["selected"] -= 1
+            else:
+                rows.append(row)
     return {"date": day, "previous": previous, "sources": results, "rows": rows}

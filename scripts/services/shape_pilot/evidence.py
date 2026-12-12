@@ -9,8 +9,24 @@ from statistics import fmean
 from services.shape_pilot import review, sources
 from tools.tgb_wide_range_archive import atomic_write
 
-PROOFS = {"wave": "前高后最低收盘", "range": "前15根最高价", "A": "堆量前20根最大量", "B": "涨停后最低价"}
-ANCHORS = {"wave": "前高", "range": "堆量起点", "A": "堆量起点", "B": "堆量起点"}
+PROOFS = {
+    "wave": "前高后最低收盘",
+    "range": "前15根最高价",
+    "A": "堆量前20根最大量",
+    "B": "涨停后最低价",
+    "string_yang": "串阳段最高价",
+    "board_break": "近5根最高价",
+    "ma_pullback": "突破后最低价",
+}
+ANCHORS = {
+    "wave": "前高",
+    "range": "堆量起点",
+    "A": "堆量起点",
+    "B": "堆量起点",
+    "string_yang": "串阳起点",
+    "board_break": "前日涨停",
+    "ma_pullback": "收盘确认突破",
+}
 
 
 def detail(row, bars):
@@ -35,6 +51,24 @@ def detail(row, bars):
         base = fmean(b["vol"] for b in bars[-23:-3])
         multiples = "、".join(f"{b['vol'] / base:.2f}" for b in bars[-3:])
         return f"相对堆量前 20 根均量，末三根成交量依次为 {multiples} 倍。"
+    if kind == "string_yang":
+        return (
+            f"连续 {row['yang_count']} 根收阳，区间最高 {bars[witness]['high']:.2f}，"
+            f"首阴收盘 {last['close']:.2f}，成交额为此前 5 日最大额的 {row['amount_ratio']:.2f} 倍。"
+        )
+    if kind == "board_break":
+        event = "连板后断板、反包首板后再断板" if row["repeat"] else "连续涨停后断板"
+        return (
+            f"{event}，前段 {row['height']} 板。昨日涨停收盘 {bars[anchor]['close']:.2f}，"
+            f"断板日涨跌 {row['change_pct']:+.2f}%，收盘 {last['close']:.2f}，近 5 日最高 {bars[witness]['high']:.2f}。"
+            "本项只核对当日承接，未使用次日表现。"
+        )
+    if kind == "ma_pullback":
+        return (
+            f"突破日收盘 {bars[anchor]['close']:.2f}，当日 MA4 为 {row['anchor_ma4']:.2f}。"
+            f"第 {row['age']} 个开放日首次触线或下穿，最低 {last['low']:.2f}，"
+            f"MA4 为 {row['ma4']:.2f}，收盘 {last['close']:.2f}，成交额为突破日的 {last['amount'] / bars[anchor]['amount']:.1%}。"
+        )
     limit = days[row["limit"]]
     base = fmean(b["vol"] for b in bars[anchor : limit + 1])
     post = fmean(b["vol"] for b in bars[limit + 1 :])
@@ -79,6 +113,15 @@ def plot(row, bars):
             f'<rect x="{x - width / 2:.1f}" y="{min(o, c):.1f}" width="{width:.1f}" height="{max(1.5, abs(o - c)):.1f}"/>'
             f'<rect x="{x - width / 2:.1f}" y="{315 - vol:.1f}" width="{width:.1f}" height="{vol:.1f}" opacity=".72"/></g>'
         )
+    if row["kind"] == "ma_pullback":
+        points = " ".join(
+            f"{900 + step * (b['offset'] - 0.5):.1f},{price(fmean(p['close'] for p in bars[i - 3 : i + 1])):.1f}"
+            for i, b in enumerate(bars)
+            if i >= 3
+        )
+        parts.append(
+            f'<polyline aria-label="MA4" points="{points}" fill="none" stroke="#753e96" stroke-width="1.8"/>'
+        )
     parts.append("</svg>")
     return (
         f"<section>{''.join(parts)}<footer><span>{bars[0]['trade_date']}</span>"
@@ -90,6 +133,7 @@ def page(row, bars, mode):
     kind = row["kind"]
     heading = escape(row["name"] + " · " + row["code"])
     first = "历史样本" if mode == "sample" else "正式试点"
+    indicator = "紫线为 4 日收盘均线。" if kind == "ma_pullback" else ""
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -111,7 +155,7 @@ def page(row, bars, mode):
     <input type="radio" id="all" name="window" checked><label for="all">全部 {len(bars)} 根</label>
     <input type="radio" id="recent" name="window"><label for="recent">近 30 根</label>
     {plot(row, bars)}{plot(row, bars[-30:])}
-    <p><small>上图为前复权日线，下图为成交量。红色收阳，绿色收阴，灰色平收。空位为已核实的停牌日。
+    <p><small>上图为前复权日线，下图为成交量。{indicator}红色收阳，绿色收阴，灰色平收。空位为已核实的停牌日。
     缩小窗口后只标出可见范围内的证据。形态意见仅用于研究。</small></p></html>"""
 
 
@@ -129,8 +173,13 @@ def write_pages(root, batch, current):
         row = saved.get((source["kind"], source["code"]))
         if not row or "_bars" not in source:
             continue
-        group = "volume" if row["kind"] in ("A", "B") else row["kind"]
-        bindings = {group, row.get("quote_source", group)}
+        group = sources.group_for(row["kind"])
+        if group in sources.ADDITIONAL:
+            if not row.get("quote_sha256") or row["quote_sha256"] != source.get("quote_sha256"):
+                continue
+            bindings = {group}
+        else:
+            bindings = {group, row.get("quote_source", group)}
         if any(
             batch["sources"].get(key, {}).get("sha256") != current["sources"].get(key, {}).get("sha256")
             for key in bindings

@@ -89,7 +89,7 @@ def summary(batches):
     by_kind = {}
     for kind in sources.LABELS:
         scoped = [dict(b, rows=[r for r in b["rows"] if r["kind"] == kind]) for b in trials]
-        key = "volume" if kind in ("A", "B") else kind
+        key = sources.group_for(kind)
         states = [b["sources"].get(key, {}).get("status") for b in trials]
         covered = sum(state in sources.VALID for state in states)
         by_kind[kind] = dict(
@@ -116,7 +116,7 @@ def summary(batches):
     )
 
 
-def _html_row(row):
+def _html_row(row, sample=False):
     v = row.get("verdict", STATUS[row["status"]])
     style = {"成立": "yes", "不成立": "no", "存疑": "warn"}.get(v, "")
     when = row.get("witness_date")
@@ -127,27 +127,45 @@ def _html_row(row):
     if row.get("missing_dates"):
         proof += " · 缺日线 " + "、".join(row["missing_dates"])
     extra = row.get("change", "")
-    if "repairs" in row:
+    if row["kind"] == "string_yang":
+        extra = f"连阳 {row['yang_count']} 根"
+    elif row["kind"] == "board_break":
+        extra = f"前段 {row['height']} 板 · " + ("反包后再断板" if row["repeat"] else "连续板断板")
+    elif row["kind"] == "ma_pullback":
+        extra = f"第 {row['age']} 日首次触及 MA4" if "age" in row else "回踩待核"
+    elif "repairs" in row:
         extra += f" · 堆量后修复 {row['repairs']} 次"
     elif row.get("limit"):
         extra = "涨停 " + str(row["limit"])
     elif row.get("branch"):
         extra = "三阳" if row["branch"] == "rising_yang" else "第三根阴线高低点上移"
+    feedback = "仅正式批次" if sample else DECISIONS.get(row.get("human"), "未标注" if when else "—")
     return (
         f"<tr><td><b>{escape(str(row.get('name') or '名称待核'))}</b><small>{escape(row['code'])}</small>{chart}</td>"
         f"<td>{sources.LABELS[row['kind']]}<small>{escape(extra)} 锚点 {escape(str(row.get('anchor') or '待核'))}</small></td>"
         f'<td class="{style}">{v}</td><td>{escape(row["reason"])}<small>{escape(proof)}</small></td>'
-        f"<td>{DECISIONS.get(row.get('human'), '未标注' if when else '—')}</td></tr>"
+        f"<td>{feedback}</td></tr>"
     )
 
 
 def _section(b, expanded):
     sample = b["mode"] == "sample"
-    title = "历史样本 · 不计入试点统计" if sample else f"试点第 {b.get('ordinal', '—')} 个开放日"
+    if sample:
+        label = "、".join(sources.GROUPS[key] for key in sources.GROUPS if key in b["sources"])
+        title = f"历史样本 · {label}"
+    else:
+        title = f"试点第 {b.get('ordinal', '—')} 个开放日"
     counts = stats([b], b["mode"])
     parts = []
     for key, item in b["sources"].items():
         info = item.get("reason") or f"选中 {item['selected']} · 待核 {item['unknown']}"
+        if item.get("filtered"):
+            names = {
+                "unconfirmed_close": "突破收盘未确认",
+                "earlier_touch": "此前已触线",
+                "no_touch": "尚未触线",
+            }
+            info += " · " + "，".join(f"{names[k]} {v}" for k, v in item["filtered"].items())
         parts.append(f"{sources.GROUPS[key]} {STATUS[item['status']]} · {escape(info)}")
     rows = sorted(
         b["rows"], key=lambda r: ({"不成立": 0, "存疑": 1, "成立": 2}.get(r.get("verdict"), 3), r["code"])
@@ -156,12 +174,12 @@ def _section(b, expanded):
     note = f"本批估算 ${fees['metered'] / 1e6:.4f} · 待核 ${fees['reserved'] / 1e6:.4f}"
     if sample:
         rows = [r for r in rows if not r.get("sample_skip")]
-        note += f"。共 {counts['candidates']} 个候选，抽取 {counts['selected']} 个样本，每组最多一个。"
+        note += f"。共 {counts['candidates']} 个候选，抽取 {counts['selected']} 个样本，不计入试点统计。"
     table = (
         (
             "<table><thead><tr><th>股票</th><th>原筛选</th><th>Astra 判断</th>"
             "<th>理由与本地核验</th><th>人工反馈</th></tr></thead><tbody>"
-            + "".join(map(_html_row, rows))
+            + "".join(_html_row(row, sample) for row in rows)
             + "</tbody></table>"
         )
         if rows
@@ -172,9 +190,10 @@ def _section(b, expanded):
         if rows
         else ("无候选" if b["status"] == "complete" else "可核候选不足")
     )
+    coverage = "" if b["status"] == "complete" else f"{STATUS[b['status']]} · "
     return (
         f"<details {'open' if expanded else ''}><summary>{b['date']}　{title}　"
-        f"{STATUS[b['status']]} · {result}</summary>"
+        f"{coverage}{result}</summary>"
         f"<p>{note}</p><p>对照 {b['previous']}　{'　/　'.join(parts)}</p>{table}</details>"
     )
 
@@ -235,8 +254,9 @@ def render(batches):
     border-top:1px solid #dce4eb;padding:8px 0}}td{{padding:3px;border:0}}td:last-child{{grid-column:1/-1}}
     td:last-child:before{{content:'人工反馈　'}}}}
     </style><header>本地研究　/　GPT-6.3 Astra　/　{s["days"]!s} 个正式批次</header>
-    <h1>二波、宽幅震荡与堆量复核</h1>
-    <p>[事实] {s["month"]} 三项用量估算 ${s["metered_usd"]:.4f}，待确认预留 ${s["reserved_usd"]:.4f}，
+    <h1>盘后形态复核</h1>
+    <p>二波 · 宽幅震荡 · 堆量与缩量 · 串阳首阴 · 断板反包观察 · 均线突破后首次回踩</p>
+    <p>[事实] {s["month"]} 六组用量估算 ${s["metered_usd"]:.4f}，待确认预留 ${s["reserved_usd"]:.4f}，
     合计上限 ${s["monthly_limit_usd"]:.0f}。含当月样本调用，不含其他任务。</p>
     <main>{tiles}</main>{breakdown}
     <p>[判断] 原名单全部保留。否决率只计不成立，分歧率合计不成立与存疑，两者分母均为已核结果。

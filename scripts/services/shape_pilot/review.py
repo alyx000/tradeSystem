@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 
+from services.shape_pilot.sources import at_least
 from utils import openai_responses as api
 
 MODEL = api.ASTRA_MODEL
@@ -31,6 +32,21 @@ REASONS = {
         "成立": ["回调量能收敛且结构保持", "回调重心稳定且缩量连续"],
         "存疑": ["回调观察过短", "量能反复", "接近结构低点"],
         "不成立": ["明显放量下挫", "价格连续走弱且回调加深"],
+    },
+    "string_yang": {
+        "成立": ["首阴回撤有限且串阳重心保持", "放量回落后仍收在串阳区间上半部"],
+        "存疑": ["首阴放量但承接尚不清晰", "串阳重心抬升不明显"],
+        "不成立": ["首阴收盘跌破串阳起点开盘价", "首阴回吐明显且收盘靠近日低"],
+    },
+    "board_break": {
+        "成立": ["断板回落收敛且收盘仍在当日上半区", "断板后收盘守住昨日实体中点"],
+        "存疑": ["断板承接尚不清晰", "冲高回落与量能信号分歧"],
+        "不成立": ["放量下挫且收盘靠近日低", "断板收盘跌破昨日最低价"],
+    },
+    "ma_pullback": {
+        "成立": ["触线后收回均线且成交额收敛", "收盘守住均线且短均线仍向上"],
+        "存疑": ["回踩承接尚不清晰", "回踩时量价信号分歧"],
+        "不成立": ["收盘未能收回均线", "放量跌破突破日低点"],
     },
 }
 
@@ -76,6 +92,31 @@ def prepare(row):
             "witness填涨停后至末日盘中最低价所在的相对日序，排除涨停日。"
         )
         window, key, sign = [b for b in bars if b["offset"] > limit], "low", -1
+    elif kind == "string_yang":
+        task = (
+            f"自{anchor}日至昨日连续收阳，末日为成交额超过此前五日最大值的首根阴线。"
+            "判断首阴是否仍保持串阳结构，区分有限回撤和大幅回吐。串阳区间用全段最低价至最高价。"
+            "witness填串阳段盘中最高价所在的相对日序，排除末日。"
+        )
+        window, key, sign = [b for b in bars if anchor <= b["offset"] < 0], "high", 1
+    elif kind == "board_break":
+        path = (
+            f"至-3日连续{row['height']}板，-2日断板，昨日首板，末日再次断板。"
+            if row["repeat"]
+            else f"至昨日连续{row['height']}板，末日断板。"
+        )
+        task = (
+            path + "只判断本次断板当日量价是否仍有承接，不能把承接解释为已经反包或预测反包。"
+            "witness填含末日在内最近五根的盘中最高价所在相对日序。"
+        )
+        window, key, sign = bars[-5:], "high", 1
+    elif kind == "ma_pullback":
+        task = (
+            f"{anchor}日四日收盘均线上拐且成交额超过五日和十三日均额。末日首次触及或下穿四日均线。"
+            "判断此次回踩是否有承接，收盘未收回均线时不能判成立。成交额收敛以突破日为基准。"
+            "witness填突破日之后至末日盘中最低价所在相对日序，排除突破日。"
+        )
+        window, key, sign = [b for b in bars if b["offset"] > anchor], "low", -1
     else:
         raise ValueError("未知形态")
     # 量价缩放后可能把原本不等的两个点舍入为并列。以真实序列为准，必要时提高精度。
@@ -98,9 +139,16 @@ def prepare(row):
         ]
         for b in bars
     ]
+    extra = ""
+    if kind in ("string_yang", "board_break", "ma_pullback"):
+        amount = sum(b["amount"] for b in bars[-21:-1]) / 20
+        for record, bar in zip(series, bars):
+            record.append(round(bar["amount"] / amount * 1000))
+        extra = "最后一列为成交额（末日前20根均额1000）。"
     prompt = (
         "独立复核匿名股票形态。只看给定日线，不预测，不提供交易建议。每行依次为相对开放日、"
         f"前复权开高低收（末日收盘{price_scale}）、成交量（末日前20根均量{volume_scale}）。末日为0，跳号为已核实全天停牌。"
+        + extra
         + task
         + "证据并列取最近一根。只输出一个JSON对象，恰含verdict、reason、witness。"
         "witness为整数。verdict和reason分别取下列字典的键和该键对应的一条原文，无法确定选存疑。"
@@ -121,6 +169,40 @@ def _unique(pairs):
 def consistent(row, reason):
     """仅排除与可观察量价直接矛盾的理由，不替模型判形态。"""
     bars = row["_bars"]
+    last, prev = bars[-1], bars[-2]
+    close = last["close"]
+    if row["kind"] == "string_yang":
+        run = [b for b in bars[:-1] if b["trade_date"] >= row["anchor"]]
+        if reason == "首阴收盘跌破串阳起点开盘价":
+            return close < run[0]["open"]
+        if reason == "放量回落后仍收在串阳区间上半部":
+            return close >= (min(b["low"] for b in run) + max(b["high"] for b in run)) / 2
+        if reason == "首阴回吐明显且收盘靠近日低":
+            return close < prev["close"] and close <= (last["low"] + last["high"]) / 2
+    if row["kind"] == "board_break":
+        if reason == "断板收盘跌破昨日最低价":
+            return close < prev["low"]
+        if reason == "断板后收盘守住昨日实体中点":
+            return close >= (prev["open"] + prev["close"]) / 2
+        if reason == "断板回落收敛且收盘仍在当日上半区":
+            return close >= (last["low"] + last["high"]) / 2
+        if reason == "放量下挫且收盘靠近日低":
+            return (
+                last["vol"] > prev["vol"]
+                and close < prev["close"]
+                and close <= (last["low"] + last["high"]) / 2
+            )
+    if row["kind"] == "ma_pullback":
+        anchor = bars[-1 - row["age"]]
+        recovered = at_least(close, row["ma4"])
+        if reason == "触线后收回均线且成交额收敛":
+            return recovered and last["amount"] < anchor["amount"]
+        if reason == "收盘守住均线且短均线仍向上":
+            return recovered and not at_least(bars[-5]["close"], close)
+        if reason == "收盘未能收回均线":
+            return not recovered
+        if reason == "放量跌破突破日低点":
+            return last["vol"] > prev["vol"] and close < anchor["low"]
     if row["kind"] == "A" and reason == "增量集中在最后一日":
         first, second, third = (b["vol"] for b in bars[-3:])
         return third - second > second - first
