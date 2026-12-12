@@ -106,11 +106,12 @@ export default function IngestWorkbench() {
     queryFn: () => api.getIngestRetrySummary(focusedInterface, stage),
   })
 
-  const { data: healthSummary } = useQuery({
+  const { data: healthData, isError: healthError } = useQuery({
     queryKey: ['ingest-health', date, stage],
     queryFn: () => api.getIngestHealthSummary(date, 7, stage),
   })
 
+  const healthSummary = healthError ? undefined : healthData
   const filteredInterfaces = useMemo(
     () => interfaces.filter((item: IngestInterfaceRecord) => item.stage === stage),
     [interfaces, stage]
@@ -228,11 +229,12 @@ export default function IngestWorkbench() {
   }, [failedRankingSort, healthSummary?.top_failed_interfaces])
   const dailyFailures = healthSummary?.daily_failures || []
   const healthStageText = stageLabel(healthSummary?.stage || stage)
-  const failureRatePct = `${((healthSummary?.failure_rate ?? 0) * 100).toFixed(1)}%`
-  const healthStatusLabel = healthSummary ? getIngestHealthStatus(healthSummary) : '稳定'
+  const failureRatePct = healthSummary?.total_runs && healthSummary.failure_rate != null
+    ? `${(healthSummary.failure_rate * 100).toFixed(1)}%` : '未计算'
+  const healthStatusLabel = healthSummary ? getIngestHealthStatus(healthSummary) : '未核验'
   const healthStatusReason = healthSummary
     ? getIngestHealthStatusReason(healthSummary)
-    : '近 7 天没有未解决失败，当前阶段采集链路稳定。'
+    : healthError ? '采集健康查询失败，无法判断。' : '正在核验采集健康…'
   const visibleRetryGroups = useMemo(
     () =>
       (retrySummary?.groups || []).filter((item) =>
@@ -357,6 +359,15 @@ export default function IngestWorkbench() {
             当前视角：{healthStageText}
           </div>
         </div>
+        {healthSummary?.coverage && healthSummary.coverage.issues.length > 0 && (
+          <details className="mb-3 text-sm">
+            <summary className="cursor-pointer">逐日缺口（{healthSummary.coverage.issues.length}）</summary>
+            {healthSummary.coverage.issues.map(item => (
+              <div key={item.date + item.stage + item.interface}>{item.date} · {item.interface} · {item.reason}</div>
+            ))}
+          </details>
+        )}
+        {healthSummary && healthSummary.total_runs != null && <>
         <div className="mb-4 grid grid-cols-1 gap-2 text-xs text-gray-600 md:grid-cols-3">
           <div className="rounded border border-gray-100 bg-gray-50 px-3 py-2">
             失败接口数 <span className="ml-1 font-semibold text-gray-800">{healthSummary?.failed_interface_count ?? 0}</span>
@@ -478,7 +489,7 @@ export default function IngestWorkbench() {
                   </div>
                 </div>
               )})}
-              {sortedFailedInterfaces.length === 0 && (
+              {healthSummary.total_runs > 0 && sortedFailedInterfaces.length === 0 && (
                 <p className="text-sm text-gray-500">近 7 天暂无失败接口</p>
               )}
             </div>
@@ -492,12 +503,13 @@ export default function IngestWorkbench() {
                   <span className="font-medium text-red-700">{item.error_count ?? 0}</span>
                 </div>
               ))}
-              {dailyFailures.length === 0 && (
+              {healthSummary.total_runs > 0 && dailyFailures.length === 0 && (
                 <p className="text-sm text-gray-500">近 7 天暂无失败记录</p>
               )}
             </div>
           </div>
         </div>
+        </>}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

@@ -162,6 +162,17 @@ describe('IngestWorkbench', () => {
     }) as unknown as typeof fetch
   })
 
+  it('never reports stable on loading or failure', async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = (input, init) => String(input).includes('/api/ingest/health?')
+      ? Promise.reject(new Error('offline')) : original(input, init)
+    renderPage()
+    expect(screen.getByText('正在核验采集健康…')).toBeInTheDocument()
+    expect(await screen.findByText('采集健康查询失败，无法判断。')).toBeInTheDocument()
+    expect(screen.queryByText('稳定')).not.toBeInTheDocument()
+    expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
+  })
+
   it('renders ingest dashboard data', async () => {
     renderPage('/ingest?date=2026-04-05&stage=post_extended')
     expect(screen.getByText('采集诊断工作台')).toBeInTheDocument()

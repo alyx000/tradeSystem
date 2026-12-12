@@ -1,8 +1,9 @@
 import type { IngestHealthSummary } from './types'
 
-export type IngestHealthStatus = '稳定' | '有波动' | '承压' | '需处理'
+export type IngestHealthStatus = NonNullable<IngestHealthSummary['status_label']>
 
 export function getIngestHealthStatus(health: IngestHealthSummary): IngestHealthStatus {
+  if (health.total_runs === 0 && (!health.status_label || health.status_label === '稳定')) return '未核验'
   if (health.status_label) return health.status_label
 
   const unresolved = health.unresolved_failures ?? 0
@@ -18,6 +19,7 @@ export function getIngestHealthStatus(health: IngestHealthSummary): IngestHealth
 }
 
 export function getIngestHealthStatusReason(health: IngestHealthSummary): string {
+  if (health.total_runs === 0 && (!health.status_label || health.status_label === '稳定')) return '窗口内无运行记录。'
   if (health.status_reason) return health.status_reason
 
   const unresolved = health.unresolved_failures ?? 0
@@ -37,7 +39,8 @@ export function getIngestHealthStatusReason(health: IngestHealthSummary): string
 
 export function getIngestHealthStatusClasses(status: IngestHealthStatus) {
   if (status === '稳定') return 'bg-green-100 text-green-700'
-  if (status === '有波动') return 'bg-amber-100 text-amber-700'
+  if (status === '休市' || status === '未到时点') return 'bg-gray-100 text-gray-600'
+  if (status === '有波动' || status === '部分完成' || status === '待披露') return 'bg-amber-100 text-amber-700'
   if (status === '承压') return 'bg-orange-100 text-orange-700'
   return 'bg-red-100 text-red-700'
 }

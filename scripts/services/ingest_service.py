@@ -8,7 +8,9 @@ import json
 from typing import Any
 from uuid import uuid4
 
-from db.connection import get_db
+from contextlib import closing
+from db.connection import get_db, get_readonly_connection
+from ingest.coverage import audit
 from db.migrate import migrate
 from ingest.labels import (
     bool_label,
@@ -174,8 +176,22 @@ class IngestService:
     ) -> dict[str, Any]:
         end_dt = datetime.strptime(end_date, "%Y-%m-%d")
         start_date = (end_dt - timedelta(days=max(days - 1, 0))).strftime("%Y-%m-%d")
-        with get_db(self.db_path) as conn:
-            migrate(conn)
+        from pathlib import Path
+        from db.connection import _DEFAULT_DB_PATH
+        path = Path(self.db_path or _DEFAULT_DB_PATH)
+        uninitialized = dict(start_date=start_date, end_date=end_date, days=days, stage=stage,
+                             interface_name=interface_name, total_runs=None, total_failures=None,
+                             unresolved_failures=None, failed_interface_count=None, never_succeeded_count=None,
+                             failure_rate=None, status_label="未核验", status_reason="采集库未初始化或表不全，请核查 db init 状态。",
+                             coverage=None, top_failed_interfaces=[], daily_failures=[])
+        if not path.is_file():
+            return uninitialized
+        with closing(get_readonly_connection(path)) as conn:
+            conn.execute("BEGIN")
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"ingest_runs", "ingest_errors", "trade_calendar", "raw_interface_payloads"} <= tables:
+                return uninitialized
+            coverage = audit(conn, start_date, end_date, stage, interface_name)
             failed_where = "e.biz_date BETWEEN ? AND ?"
             failed_params: list[Any] = [start_date, end_date]
             success_stage_clause = ""
@@ -299,7 +315,7 @@ class IngestService:
         never_succeeded_count = sum(1 for item in groups if not item.get("last_success_biz_date"))
         total_failures = sum(int(item["failure_count"] or 0) for item in groups)
         unresolved_failures = sum(int(item["unresolved_count"] or 0) for item in groups)
-        failure_rate = round(total_failures / total_runs, 4) if total_runs else 0.0
+        failure_rate = round(total_failures / total_runs, 4) if total_runs else None
         top_consecutive_failure_days = top_groups[0].get("consecutive_failure_days", 0) if top_groups else 0
         summary_status_label = health_status_label(
             unresolved_failures=unresolved_failures,
@@ -315,7 +331,16 @@ class IngestService:
             consecutive_failure_days=top_consecutive_failure_days,
             total_failures=total_failures,
         )
+        if coverage:
+            if not total_failures or (summary_status_label == "有波动" and coverage["status"] != "稳定"):
+                summary_status_label = coverage["status"]
+                summary_status_reason = coverage["reason"]
+            else:
+                summary_status_reason += " " + coverage["reason"]
+        elif not total_runs and not total_failures:
+            summary_status_label, summary_status_reason = "未核验", "窗口内无运行记录。"
         return {
+            "coverage": coverage,
             "start_date": start_date,
             "end_date": end_date,
             "days": days,

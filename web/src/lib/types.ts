@@ -88,13 +88,19 @@ export interface IngestHealthSummary {
   end_date: string
   days: number
   stage?: string | null
-  total_runs: number
-  total_failures: number
-  unresolved_failures: number
-  failed_interface_count: number
-  never_succeeded_count: number
-  failure_rate: number
-  status_label?: '稳定' | '有波动' | '承压' | '需处理' | null
+  total_runs: number | null
+  total_failures: number | null
+  unresolved_failures: number | null
+  failed_interface_count: number | null
+  never_succeeded_count: number | null
+  coverage?: {
+    status: string
+    expected: number
+    verified: number
+    issues: { date: string; interface: string; stage: string; reason: string }[]
+  } | null
+  failure_rate: number | null
+  status_label?: '未核验' | '休市' | '未到时点' | '未执行' | '待披露' | '部分完成' | '采集失败' | '稳定' | '有波动' | '承压' | '需处理' | null
   status_reason?: string | null
   top_failed_interfaces: IngestHealthFailedInterface[]
   daily_failures: IngestHealthDailyFailure[]

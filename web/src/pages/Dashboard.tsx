@@ -74,7 +74,7 @@ export default function Dashboard() {
     queryFn: () => api.listHoldingTasks(today, 'open'),
     enabled: loadHoldingTasks,
   })
-  const { data: ingestHealth } = useQuery({
+  const { data: ingestHealth, isError: healthError } = useQuery({
     queryKey: ['ingest-health-dashboard', today],
     queryFn: () => api.getIngestDashboardHealthSummary(today, 7),
     enabled: loadIngestHealth,
@@ -184,7 +184,10 @@ export default function Dashboard() {
       </div>
 
       <div ref={ingestHealthRef}>
-        {(ingestHealthCore || ingestHealthExtended) && (
+        {loadIngestHealth && (healthError || !ingestHealth) && (
+          <p>{healthError ? '采集健康查询失败，无法判断。' : '正在核验采集健康…'}</p>
+        )}
+        {!healthError && (ingestHealthCore || ingestHealthExtended) && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {ingestHealthCore && (
               <IngestHealthCard
@@ -260,7 +263,11 @@ export default function Dashboard() {
 
 function topIngestRiskLabel(health: IngestHealthSummary) {
   const top = health.top_failed_interfaces?.[0]
-  if (!top) return '暂无异常'
+  if (!top) {
+    const issue = health.coverage?.issues[0]
+    if (issue) return `${issue.interface} · ${issue.reason}`
+    return getIngestHealthStatus(health) === '稳定' ? '暂无异常' : getIngestHealthStatus(health)
+  }
   const label = top.interface_label || top.interface_name || '未知接口'
   if ((top.consecutive_failure_days ?? 0) > 1) {
     return `${label} · 连续失败 ${top.consecutive_failure_days} 天`
@@ -298,7 +305,7 @@ function IngestHealthCard({
           </div>
           <span className="text-xs text-blue-500">查看详情 &rarr;</span>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {health.total_runs != null && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <div className="text-xs text-gray-400">未解决失败</div>
             <div className={`text-sm font-semibold ${(health.unresolved_failures ?? 0) > 0 ? 'text-orange-600' : 'text-green-600'}`}>
@@ -313,7 +320,7 @@ function IngestHealthCard({
             <div className="text-xs text-gray-400">最需关注</div>
             <div className="text-sm font-semibold text-gray-800">{topIngestRiskLabel(health)}</div>
           </div>
-        </div>
+        </div>}
       </div>
     </Link>
   )
