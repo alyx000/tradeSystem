@@ -1,4 +1,4 @@
-"""动态均线附近区间：计算、去重、缓存失效和七交易日期限。"""
+"""动态均线附近区间：计算、去重、缓存失效和交易日期限。"""
 import json
 import sqlite3
 from dataclasses import replace
@@ -7,10 +7,11 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from services.intraday_monitor.rules import CHANGCHUN_GAS_NEAR_MA20_20260914_22 as RULE
-from services.intraday_monitor.rules import (
+from services.intraday_monitor.rules import GRINM_MATERIALS_NEAR_MA30_20261208_10 as GRINM_MA30
+from services.intraday_monitor import (
     DEFAULT_RULES,
     GRINM_MATERIALS_BELOW_42_40_20261014_16 as GRINM_OLD,
-    GRINM_MATERIALS_NEAR_MA30_20261208_10 as GRINM_MA30,
+    GRINM_MATERIALS_NEAR_MA20_20261125_1201 as GRINM,
 )
 from services.intraday_monitor.service import run_check, run_e2e_test
 from tests.test_intraday_monitor_service import _DynamicRegistry, _Pusher, _calendar, TZ
@@ -197,9 +198,53 @@ def test_e2e_dynamic_ma_is_isolated_and_resolves_real_rule(tmp_path):
     assert not state.exists()
 
 
+def test_grinm_five_open_days_and_independent_dynamic_band(tmp_path):
+    days = [date(2026, 10, 19) + timedelta(days=i) for i in range(46)]
+    open_days = [day for day in days if day.weekday() < 5]
+    db = _calendar(tmp_path, dates=[day.isoformat() for day in open_days],
+                   closed_dates=[day.isoformat() for day in days if day.weekday() >= 5])
+    assert GRINM in DEFAULT_RULES and GRINM_OLD in DEFAULT_RULES
+    assert GRINM.rule_id != GRINM_OLD.rule_id and GRINM_OLD.threshold == 42.40
+    assert (GRINM.code, GRINM.instrument_name) == ("600206.SH", "有研新材")
+    assert (GRINM.threshold_mode, GRINM.threshold_window, GRINM.threshold_period,
+            GRINM.threshold_provider, GRINM.threshold_history_mode) == (
+                "intraday_ma", 20, "day", "tushare", "stock_qfq")
+    assert [day.isoformat() for day in open_days if GRINM.is_effective_on(day)] == [
+        "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-30", "2026-12-01",
+    ]
+    assert GRINM.direction == "near" and GRINM.proximity_pct == 1.0
+    assert GRINM.is_active(99, threshold=100) and GRINM.is_active(101, threshold=100)
+    assert not GRINM.is_active(98.99, threshold=100) and not GRINM.is_active(101.01, threshold=100)
+
+    registry, pusher, state = _DynamicRegistry(price=10.0), _Pusher(), tmp_path / "state.json"
+    registry.pre_close = 10.0
+    registry.history_closes = [20.0] * 10 + [10.0] * 9
+    registry.history_factors = [1.0] * 10 + [2.0] * 9
+    for day, expected in [(date(2026, 11, 24), "no_active_rules"),
+                          (date(2026, 11, 25), "complete"),
+                          (date(2026, 11, 28), "non_trade_day"),
+                          (date(2026, 12, 1), "complete"),
+                          (date(2026, 12, 2), "no_active_rules")]:
+        registry.now = datetime(day.year, day.month, day.day, 10, tzinfo=TZ)
+        registry.history_dates = [d.isoformat() for d in open_days if d < day][-19:]
+        result = run_check(registry, rules=(GRINM, GRINM_OLD), now=registry.now, db_path=db,
+                           state_path=state, pusher_factory=lambda: pusher)
+        assert result["status"] == expected
+        if expected == "complete":
+            event, = result["events"]
+            assert event["rule_id"] == GRINM.rule_id
+            assert event["threshold"] == pytest.approx(10.0)
+            assert event["threshold_basis_dates"] == registry.history_dates
+        else:
+            assert not result["events"]
+    assert registry.requested_codes == [["600206.SH"], ["600206.SH"]]
+    assert len(pusher.messages) == 2
+    assert "有研新材" in pusher.messages[0][1] and "MA±1%" in pusher.messages[0][1]
+
+
 def test_grinm_ma30_reregistration_has_own_window_and_29_history_closes(tmp_path):
     rule = GRINM_MA30
-    assert rule in DEFAULT_RULES and rule.code == GRINM_OLD.code and rule.rule_id != GRINM_OLD.rule_id
+    assert rule in DEFAULT_RULES and rule.code == GRINM.code and rule.rule_id != GRINM.rule_id
     assert (rule.threshold_mode, rule.threshold_window, rule.proximity_pct, rule.inclusive) == (
         "intraday_ma", 30, 1.0, True,
     )
@@ -217,7 +262,7 @@ def test_grinm_ma30_reregistration_has_own_window_and_29_history_closes(tmp_path
         day = date(2026, 12, offset)
         registry.now = datetime(2026, 12, offset, 10, tzinfo=TZ)
         registry.history_dates = [str(d) for d in opened if d < day][-29:]
-        out = run_check(registry, rules=(GRINM_OLD, rule), now=registry.now, db_path=db,
+        out = run_check(registry, rules=(GRINM, rule), now=registry.now, db_path=db,
                         state_path=state, pusher_factory=lambda: pusher)
         if 8 <= offset <= 10:
             assert out["status"] == "complete"

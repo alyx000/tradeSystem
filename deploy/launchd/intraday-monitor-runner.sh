@@ -36,4 +36,7 @@ set +a
 echo "===== $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z') intraday-monitor start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
-exec ./scripts/project-python scripts/main.py intraday-monitor check --json --input-by launchd
+# 与主仓共用已核验依赖，业务代码和归档仍取本工作树。
+common_dir="$(git rev-parse --git-common-dir)"
+runtime_root="$(cd "$common_dir/.." && pwd -P)"
+exec "$runtime_root/scripts/project-python" scripts/main.py intraday-monitor check --json --input-by launchd

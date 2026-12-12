@@ -35,6 +35,15 @@ def _display_digits(event: dict, *, threshold_mode: str | None = None) -> int:
 def render_alert(events: list[dict]) -> str:
     lines = ["### ⚠️ 盘中阈值监控告警", ""]
     for event in events:
+        if event.get("threshold_mode") == "basket_open":
+            legs = event["opened"]
+            lines.append(f"- [事实] **{len(legs)} 只一字板已全部打开过**（有效期内跨日累计，已回封也计入）。")
+            for leg in legs:
+                lines.append(f"  - {leg['name']}（{leg['code']}）：{leg['reason']}，"
+                             f"日内最低 {leg['low']:.2f} < 当日涨停 {leg['limit']:.2f} 元；"
+                             f"首次确认行情 {leg['quote_at']}")
+            lines.append("  - 行情：新浪；当日涨停价：Tushare。")
+            continue
         if event.get("divergence_evidence"):
             lines.append("- [事实] **指数微妙分歧**：上证指数守住11月27日阳线实体中点，至少一个对照指数跌破其各自中点。")
             for leg in event["divergence_evidence"]:
@@ -75,6 +84,8 @@ def render_alert(events: list[dict]) -> str:
             )
         if event.get("value_mode") == "daily_pct_change":
             lines.append(f"  - 最新点位：{event['price']:.3f}")
+        if event.get("observation_phase") == "30m_close":
+            lines.append(f"  - 连线依据：{event['threshold_source']}")
         if event.get("threshold_mode") == "daily_up_limit_break":
             lines.append(f"  - [事实·炸板] 当日最高价 **{event['session_high']:.2f}**元已触及涨停，最新价已跌离")
         elif event.get("threshold_mode") == "daily_up_limit":

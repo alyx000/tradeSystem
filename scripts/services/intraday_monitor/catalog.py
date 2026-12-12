@@ -13,7 +13,7 @@ from pathlib import Path
 
 from db.connection import get_readonly_connection
 from .guards import shanghai_now
-from . import divergence
+from . import descending_close, divergence
 from .rules import DEFAULT_RULES, MonitorRule
 from .state import DEFAULT_STATE_PATH, save_state, state_lock
 
@@ -72,7 +72,7 @@ def _positive(value, label):
 
 def _instrument(code, name, defaults):
     code = _text(code, "完整证券代码").upper()
-    known = next((rule for rule in defaults if rule.code == code), None)
+    known = next((rule for rule in defaults if rule.code == code and not rule.members), None)
     if known:
         if name is not None and _text(name, "名称") != known.instrument_name:
             raise ValueError(f"名称与既有代码不符：{code} 为 {known.instrument_name}")
@@ -146,8 +146,12 @@ class RuleBook:
             if key not in self.rules or key in self.disabled:
                 raise ValueError("规则不存在或已经下线")
             previous = self.rules[key]
+            if previous.members:
+                raise ValueError("跨日组合绑定本次窗口，不能复用旧进度续期")
             if divergence.applies(previous):
                 raise ValueError("一次性分歧条件绑定指定交易日，不能直接续期")
+            if descending_close.applies(previous):
+                raise ValueError("截图下降线绑定已核验的30分钟坐标和有效日，不能直接续期")
             if previous.valid_until is None or end <= previous.valid_until:
                 raise ValueError("不能续期长期规则或缩短有效期")
             rule = replace(previous, valid_from=previous.valid_from if item.get("keep_start") is True else start,
@@ -156,6 +160,7 @@ class RuleBook:
         for other in self.enabled():
             if (other.rule_id != key and other.code == rule.code and other.threshold_mode == rule.threshold_mode
                     and divergence.applies(other) == divergence.applies(rule)
+                    and descending_close.applies(other) == descending_close.applies(rule)
                     and other.value_mode == rule.value_mode and other.direction == rule.direction
                     and other.threshold == rule.threshold and other.inclusive == rule.inclusive
                     and other.proximity_pct == rule.proximity_pct

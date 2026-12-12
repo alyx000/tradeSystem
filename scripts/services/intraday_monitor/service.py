@@ -10,7 +10,7 @@ from typing import Callable, Iterable
 
 from .formatter import render_alert, render_e2e_test_alert
 from .catalog import catalog_path, read_book
-from . import divergence, health
+from . import basket_open, descending_close, divergence, health
 from .guards import (
     confirmed_trade_day,
     is_close_finalization_window,
@@ -76,11 +76,14 @@ def rule_status(*, rules=None, now=None, state_path=DEFAULT_STATE_PATH, include_
             today = {**today, "last_delivery": "retired"}
         valid_quote = health.last_valid_quote(state, rule.rule_id, now) or quote
         rows.append({"rule_id": rule.rule_id, "code": rule.code, "name": rule.instrument_name,
-                     "direction": rule.direction, "threshold": rule.threshold,
+                     "direction": rule.direction, "threshold": None if descending_close.applies(rule) else rule.threshold,
                      "action": rule.action_text, "unit": rule.value_unit,
                      "threshold_mode": rule.threshold_mode, "threshold_label": rule.threshold_label,
                      "inclusive": rule.inclusive, "proximity_pct": rule.proximity_pct,
                      **({"condition_text": divergence.CONDITION} if divergence.applies(rule) else {}),
+                     **({"condition_text": descending_close.CONDITION, "last_line": previous.get("last_threshold")}
+                        if descending_close.applies(rule) else {}),
+                     **(basket_open.status(rule, previous) if rule.members else {}),
                      "disabled": disabled, "today": today,
                      "last_valid_quote_at": shanghai_now(valid_quote).isoformat() if valid_quote else None,
                      "valid_from": str(rule.valid_from) if rule.valid_from else None,
@@ -374,7 +377,8 @@ def _fetch_quotes(registry, rules: Iterable[MonitorRule]) -> tuple[dict[str, dic
     errors: list[str] = []
     grouped: dict[str, list[str]] = {}
     for rule in rules:
-        grouped.setdefault(rule.provider, []).append(rule.code)
+        codes = grouped.setdefault(rule.provider, [])
+        codes.extend((code for code, _ in rule.members) if rule.members else (rule.code,))
         if divergence.applies(rule):
             grouped.setdefault("tdx", []).extend(code for code, _, _ in divergence.PEERS)
     for provider_name, provider_codes in grouped.items():
@@ -468,19 +472,33 @@ def _run_locked(
         state["last_fetch_at"] = now.isoformat()
         save_state(state_path, state)
 
-    quotes, errors = _fetch_quotes(registry, rules)
+    rule_states = state.setdefault("rules", {})
+    observed_rules = []
+    line_rules = tuple(rule for rule in rules if descending_close.applies(rule))
+    line_ids = {rule.rule_id for rule in line_rules}
+    line_only = bool(line_ids) and descending_close.morning_grace(now)
+    for rule in rules:
+        if descending_close.applies(rule) or line_only:
+            continue
+        if rule.members:
+            record = rule_states.setdefault(rule.rule_id, {})
+            if record.get("completed"):
+                continue
+            basket_open.load_limits(registry, rule, record, now.date().isoformat())
+        observed_rules.append(rule)
+    quotes, errors = _fetch_quotes(registry, observed_rules)
     received_at = shanghai_now() if live_clock else now
     events: list[dict] = []
     valid_quote_codes: set[str] = set()
-    rule_states = state.setdefault("rules", {})
     sent_ids = set(state.get("sent_event_ids") or [])
     today = now.date().isoformat()
     active_rule_ids = {rule.rule_id for rule in rules}
+    basket_ids = {r.rule_id for r in rules if r.members}
     pending = list(state.get("pending_events") or [])
     current_pending = [
         event
         for event in pending
-        if str(event.get("quote_at") or "")[:10] == today
+        if (str(event.get("quote_at") or "")[:10] == today or event.get("rule_id") in basket_ids)
         and event.get("rule_id") in active_rule_ids
     ]
     expired = [event.get("event_id") for event in pending if event not in current_pending]
@@ -495,7 +513,52 @@ def _run_locked(
         health.observe(state, rule.rule_id, observed_at, "calculation_gap" if calculation else "quote_gap",
                        reason=str(reason), quote_at=valid_quote)
 
-    for rule in rules:
+    line_sample_due = False
+    for rule in line_rules:
+        end = descending_close.due(received_at)
+        previous = rule_states.get(rule.rule_id) or {}
+        if end is None or received_at.date() != now.date():
+            continue
+        stamp = end.isoformat()
+        if (previous.get("last_quote_at") or "") >= stamp:
+            continue
+        line_sample_due = True
+        try:
+            close, source = descending_close.read_close(rule, end, received_at)
+            line = descending_close.line_at(rule, end)
+        except ValueError as exc:
+            gap(rule, exc, observed_at=received_at)
+            continue
+        price, threshold = float(close), float(line)
+        valid_quote_codes.add(rule.code)
+        active = close > line
+        result = "matched_no_event" if active else "not_triggered"
+        if should_emit(previous_active=previous.get("active"), current_active=active,
+                       emit_on_initial_match=rule.emit_on_initial_match):
+            event = _event(rule, {"price": price}, end, source, value=price, threshold=threshold,
+                           threshold_source=descending_close.SOURCE, observation_phase="30m_close")
+            if event["event_id"] not in sent_ids | pending_ids:
+                events.append(event)
+                pending_ids.add(event["event_id"])
+                result = "triggered"
+        health.observe(state, rule.rule_id, received_at, result, quote_at=end)
+        rule_states[rule.rule_id] = {"trade_date": today, "active": active, "last_price": price,
+                                    "last_threshold": threshold, "last_quote_at": stamp,
+                                    "updated_at": received_at.isoformat()}
+
+    for rule in observed_rules:
+        if rule.members:
+            valid, missing, event = basket_open.evaluate(rule, rule_states[rule.rule_id], quotes, received_at)
+            valid_quote_codes.update(valid)
+            reason = "；".join(missing)
+            if missing:
+                errors.append(f"{rule.rule_id}: {reason}")
+            health.observe(state, rule.rule_id, received_at, "triggered" if event else
+                           "calculation_gap" if missing else "not_triggered", reason=reason or None,
+                           quote_at=max(valid.values()) if valid else None)
+            if event and event["event_id"] not in sent_ids | pending_ids:
+                events.append(event)
+            continue
         evidence = None
         strict_session = rule.rule_id in (STAR50_BELOW_MA60_20261130.rule_id, BABI_TOUCH_MA250_20261208_14.rule_id)
         observed_at = received_at if strict_session else now
@@ -669,31 +732,11 @@ def _run_locked(
         if evidence is not None:
             rule_states[rule.rule_id]["divergence_seen"] = seen
 
-    if not valid_quote_codes:
-        if dry_run:
-            return {"status": "source_failed", "events": [], "errors": errors}
-        # 已确认并落盘的 pending 不依赖本轮行情继续成立；数据源故障时仍应重试
-        # 钉钉，否则“首轮推送失败 + 后续行情源失败”会让事件跨日静默过期。
-        save_state(state_path, state)
-        to_send = list(state.get("pending_events") or [])
-        pending_before_send = len(to_send)
-        push_ok, push_error = _send_pending(state, pusher_factory)
-        health.record_delivery(state, to_send, shanghai_now() if live_clock else now, push_ok)
-        save_state(state_path, state)
-        status = "source_failed"
-        if not push_ok:
-            status = "push_failed"
-            errors.append(push_error or "钉钉发送失败")
-        return {
-            "status": status,
-            "events": [],
-            "errors": errors,
-            "quotes_checked": 0,
-            "pending_count": len(state.get("pending_events") or []),
-            "pushed": push_ok and pending_before_send > 0,
-        }
+    no_data = not valid_quote_codes and (bool(observed_rules) or line_sample_due)
 
     if dry_run:
+        if no_data:
+            return {"status": "source_failed", "events": [], "errors": errors}
         return {
             "status": "dry_run",
             "events": events,
@@ -704,12 +747,33 @@ def _run_locked(
     if events:
         state.setdefault("pending_events", []).extend(events)
     save_state(state_path, state)
+    # 保留原有逐股重试口径。组合可跨日重试，但慢请求跨出合法时段时本轮暂缓。
+    deferred = []
+    if (basket_ids or line_ids) and state["pending_events"]:
+        before_push = shanghai_now() if live_clock else now
+        allowed = {r.rule_id for r in rules if r.members and before_push.date() == now.date()
+                   and basket_open.in_window(r, before_push)}
+        defer_ids = basket_ids - allowed
+        if line_only:
+            defer_ids |= active_rule_ids - line_ids
+        if (before_push.date() != now.date()
+                or not (is_intraday_session(before_push) or descending_close.morning_grace(before_push)
+                        or is_close_finalization_window(before_push))):
+            defer_ids |= line_ids
+        deferred = [e for e in state["pending_events"] if e["rule_id"] in defer_ids]
+        state["pending_events"] = [e for e in state["pending_events"] if e not in deferred]
     to_send = list(state.get("pending_events") or [])
     pending_before_send = len(to_send)
     push_ok, push_error = _send_pending(state, pusher_factory)
-    health.record_delivery(state, to_send, shanghai_now() if live_clock else now, push_ok)
+    delivered_at = shanghai_now() if live_clock else now
+    health.record_delivery(state, to_send, delivered_at, push_ok)
+    if push_ok:
+        for event in to_send:
+            if event.get("rule_id") in basket_ids:
+                rule_states[event["rule_id"]]["delivered_at"] = delivered_at.isoformat()
+    state["pending_events"].extend(deferred)
     save_state(state_path, state)
-    status = "partial" if errors else "complete"
+    status = "source_failed" if no_data else "partial" if errors or deferred else "complete"
     if not push_ok:
         status = "push_failed"
         errors.append(push_error or "钉钉发送失败")
@@ -734,6 +798,7 @@ def run_check(registry, *, rules=None, now=None, state_path=DEFAULT_STATE_PATH, 
         # 在登记与检查间串行化；下线命令返回后不再有旧快照发送。
         local = shanghai_now(now)
         read_only = dry_run or (not is_intraday_session(local) and not is_close_finalization_window(local)
+                                and not descending_close.morning_grace(local)
                                 and not Path(state_path).exists())
         with nullcontext() if read_only else state_lock(path):
             args["now"] = shanghai_now(now)
@@ -805,7 +870,9 @@ def _check_rules(
             "retired_pending_count": retired_pending_count,
         }
     close_finalization = is_close_finalization_window(local_now)
-    if not is_intraday_session(local_now) and not close_finalization:
+    line_morning = descending_close.morning_grace(local_now) and any(
+        descending_close.applies(rule) for rule in effective_rules)
+    if not is_intraday_session(local_now) and not close_finalization and not line_morning:
         return {"status": "outside_session", "events": [], "errors": []}
     trade_day = confirmed_trade_day(local_now.date().isoformat(), db_path=db_path)
     if trade_day is None:
@@ -993,7 +1060,7 @@ def run_e2e_test(
             "errors": [f"规则 {rule.rule_id} 在 {local_now.date().isoformat()} 不生效"],
             "pushed": False,
         }
-    if divergence.applies(rule):
+    if divergence.applies(rule) or descending_close.applies(rule) or rule.members:
         return {"status": "invalid_input", "events": [], "pushed": False,
                 "errors": ["单标的临时阈值测试不适用于组合条件"]}
     if not is_intraday_session(local_now):

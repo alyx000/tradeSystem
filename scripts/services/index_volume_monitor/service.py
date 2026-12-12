@@ -13,6 +13,7 @@ from .alert_history import previous_windows
 from .rules import INDEX_NAMES
 from . import rules as rule_config
 from .opening_environment import opening_observation
+from .open_comparison import save_open_comparison
 from .bar_archive import archive_fetched
 from .archive_fallback import ArchiveFallback
 from .window_price import window_price
@@ -343,6 +344,12 @@ def run_index_volume(registry, *, input_by="USER", dry_run=False, state_path=DEF
                     Path(report_root) / "ohlcv-5m", fetched["rows"], previous=previous, end=slots[0][1],
                     captured_at=fetched["captured_at"], input_by=input_by.strip(),
                     origin={"acquisition": fetched["acquisition"]})
+            end = slots[0][1]
+            if end.strftime('%H:%M') >= '10:30':
+                try:
+                    result['open_comparison_1030'] = save_open_comparison(Path(report_root), end, shanghai_now(clock()))
+                except (OSError, ValueError, TypeError, KeyError, ArithmeticError) as exc:
+                    result['open_comparison_1030'] = {'status': 'report_error', 'error': str(exc)}
         if slots[0][1].strftime("%H:%M") == "15:00":
             from .coverage import FIRST_5M_DAY, receipt_coverage
             if now.date() >= FIRST_5M_DAY:

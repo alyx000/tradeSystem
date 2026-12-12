@@ -56,6 +56,8 @@ daily/
 tracking/
 
 # 数据目录（SQLite + 附件，不入仓库）
+# 生产监控工作树的 data 为指向本机归档的符号链接。
+/data
 data/
 
 # 前端构建产物

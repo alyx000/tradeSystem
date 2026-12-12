@@ -67,6 +67,17 @@ def display(rows):
             condition += f"±{row['proximity_pct']:g}%"
         lifecycle = "已下线；" if row.get("disabled") else ""
         description = row.get("condition_text") or f"{row.get('action', '')}{condition}"
+        if row.get("threshold_mode") == "basket_open":
+            opened, remaining = row["opened"], row["remaining"]
+            description += f"；累计已确认 {len(opened)}/{len(opened) + len(remaining)}"
+            if remaining:
+                description += "；尚未确认：" + "、".join(remaining)
+            if row.get("delivered_at"):
+                delivery = "组合提醒已送达：" + row["delivered_at"]
+            elif row.get("all_open_confirmed"):
+                delivery = "组合提醒待重试" if row["effective_on_date"] else "已停止重试，未确认送达"
+            else:
+                delivery = "组合尚未触发"
         print(f"{row['name']} / {row['code']}｜{description}（{row['rule_id']}）｜{outcome}｜{delivery}｜"
               f"{row['last_success_at'] or '未核验'} / {last_quote or '未核验'}｜"
               f"{lifecycle}{row['valid_until'] or '长期'}")

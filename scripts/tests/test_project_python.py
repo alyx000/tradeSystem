@@ -108,7 +108,11 @@ def test_maintained_launchd_commands_use_project_python():
             assert "已废弃" in source
             continue
         commands = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
-        assert "./scripts/project-python" in commands, runner.name
+        if runner.name == "intraday-monitor-runner.sh":
+            # 独立工作树共享主仓解释器，仍从工作树加载业务代码。
+            assert 'exec "$runtime_root/scripts/project-python" scripts/main.py intraday-monitor check' in commands
+        else:
+            assert "./scripts/project-python" in commands, runner.name
         assert "/usr/bin/python3" not in commands and "python3 scripts/" not in commands, runner.name
 
 

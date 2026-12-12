@@ -10,8 +10,8 @@ from utils.price_limit import compute_limit_prices
 
 
 Direction = Literal["below", "above", "near"]
-ThresholdMode = Literal["fixed", "daily_up_limit", "daily_up_limit_break", "previous_close_ma", "intraday_ma"]
-ValueMode = Literal["price", "daily_pct_change"]
+ThresholdMode = Literal["fixed", "daily_up_limit", "daily_up_limit_break", "previous_close_ma", "intraday_ma", "basket_open"]
+ValueMode = Literal["price", "daily_pct_change", "session_high"]
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,7 @@ class MonitorRule:
     proximity_pct: float | None = None
     threshold_period: Literal["day", "week", "month"] = "day"
     threshold_history_mode: Literal["stock_qfq", "index"] = "stock_qfq"
+    members: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.threshold_history_mode not in ("stock_qfq", "index") or (
@@ -62,7 +63,13 @@ class MonitorRule:
             raise ValueError("只有附近监控可以提供 proximity_pct")
         if self.valid_from and self.valid_until and self.valid_from > self.valid_until:
             raise ValueError("监控规则 valid_from 不能晚于 valid_until")
-        if self.threshold_mode == "fixed":
+        if self.threshold_mode == "basket_open":
+            if (not self.members or len(dict(self.members)) != len(self.members) or self.threshold is not None
+                    or self.valid_from is None or self.valid_until is None):
+                raise ValueError("跨日开板组合须指定唯一成员、完整窗口且不设固定价格")
+        elif self.members:
+            raise ValueError("成员仅适用于组合规则")
+        elif self.threshold_mode == "fixed":
             if self.threshold is None:
                 raise ValueError("固定阈值规则必须提供 threshold")
         elif self.threshold_mode in ("daily_up_limit", "daily_up_limit_break"):
@@ -87,15 +94,17 @@ class MonitorRule:
                 raise ValueError("动态盘中均线窗口必须至少为2")
         else:
             raise ValueError(f"不支持的阈值模式: {self.threshold_mode}")
-        if self.value_mode not in ("price", "daily_pct_change"):
+        if self.value_mode not in ("price", "daily_pct_change", "session_high"):
             raise ValueError(f"不支持的比较值模式: {self.value_mode}")
         if self.value_mode == "daily_pct_change" and self.threshold_mode != "fixed":
             raise ValueError("单日涨跌幅比较值仅支持固定百分比阈值")
+        if self.value_mode == "session_high" and self.threshold_mode != "fixed":
+            raise ValueError("日内最高价比较值仅支持固定阈值")
         if self.threshold is not None:
             value = float(self.threshold)
             if not math.isfinite(value):
                 raise ValueError("固定阈值必须为有限数")
-            if self.value_mode == "price" and value <= 0:
+            if self.value_mode in ("price", "session_high") and value <= 0:
                 raise ValueError("价格阈值必须为正数")
 
     def resolve_threshold(
@@ -173,6 +182,16 @@ class MonitorRule:
             raise ValueError("最新价非有限或非正数")
         if self.value_mode == "price":
             return price
+        if self.value_mode == "session_high":
+            try:
+                session_high = float(quote.get("high"))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("日内最高价非法") from exc
+            if not math.isfinite(session_high) or session_high <= 0:
+                raise ValueError("日内最高价非有限或非正数")
+            if session_high < price:
+                raise ValueError("日内最高价低于最新价")
+            return session_high
         try:
             pre_close = float(quote.get("pre_close"))
         except (TypeError, ValueError) as exc:
@@ -913,6 +932,27 @@ GRINM_MATERIALS_BELOW_42_40_20261014_16 = MonitorRule(
 )
 
 
+GRINM_MATERIALS_NEAR_MA20_20261125_1201 = MonitorRule(
+    rule_id="grinm-materials-near-ma20-20261125-1201",
+    instrument_name="有研新材",
+    code="600206.SH",
+    threshold=None,
+    direction="near",
+    inclusive=True,
+    proximity_pct=1.0,
+    emit_on_initial_match=True,
+    action_label="进入",
+    valid_from=date(2026, 11, 25),
+    valid_until=date(2026, 12, 1),
+    value_label="价格",
+    value_unit="元",
+    threshold_mode="intraday_ma",
+    threshold_window=20,
+    threshold_provider="tushare",
+    threshold_label="动态前复权MA20附近",
+)
+
+
 # 12月8日盘前新增，复用既有动态前复权均线附近提醒。
 GRINM_MATERIALS_NEAR_MA30_20261208_10 = MonitorRule(
     rule_id="grinm-materials-near-ma30-20261208-10",
@@ -1299,6 +1339,26 @@ STAR50_BELOW_MA20_20261112_1209 = MonitorRule(
 )
 
 
+SIX_OPEN_DECEMBER = MonitorRule(
+    rule_id="six-board-open-20261202-04", instrument_name="六股一字板全部打开", code="BASKET:20261202",
+    threshold=None, threshold_mode="basket_open", threshold_label="全部成员曾打开",
+    action_label="全部开板", value_label="已开板家数", value_unit="只",
+    valid_from=date(2026, 12, 2), valid_until=date(2026, 12, 4),
+    members=(("000158.SZ", "常山北明"), ("002197.SZ", "证通电子"), ("603373.SH", "安邦护卫"),
+             ("000766.SZ", "通化金马"), ("603739.SH", "蔚蓝生物"), ("603608.SH", "天创股份")),
+)
+
+
+# 30分钟实收盘和斜率由 descending_close 核验；这里的固定值仅是12月8日末根的画线估算值。
+STAR50_DESCENDING_CLOSE_20261209_11 = MonitorRule(
+    rule_id="star50-descending-close-20261209-11", instrument_name="科创50", code="000688.SH",
+    threshold=1379.91, direction="above", inclusive=False, emit_on_initial_match=True,
+    action_label="站上", value_label="30分钟收盘点位", value_unit="点",
+    valid_from=date(2026, 12, 9), valid_until=date(2026, 12, 11),
+    threshold_label="截图下降线（估算）",
+)
+
+
 STAR50_BELOW_MA60_20261130 = MonitorRule(
     rule_id="star50-below-ma60-20261130", instrument_name="科创50", code="000688.SH",
     threshold=None, direction="below", inclusive=False, emit_on_initial_match=True,
@@ -1439,6 +1499,25 @@ SHUNNA_BOARD_BREAK_20261117 = MonitorRule(
 )
 
 
+# 11月25日日线下跳缺口：11月25日最高1230.40，11月24日最低1246.39；
+# 仅11月27日以新浪实时行情的当日累计最高点位判断是否完全回补。
+STAR50_GAP_FILL_1246_39_20261127 = MonitorRule(
+    rule_id="star50-gap-fill-1246-39-20261127",
+    instrument_name="科创50",
+    code="000688.SH",
+    threshold=1246.39,
+    direction="above",
+    inclusive=True,
+    emit_on_initial_match=True,
+    action_label="完全回补",
+    valid_from=date(2026, 11, 27),
+    valid_until=date(2026, 11, 27),
+    value_label="日内最高点位",
+    value_mode="session_high",
+    threshold_label="11月25日日线下跳缺口上沿",
+)
+
+
 # 长期规则保留上证指数站上 3955；历史个股规则不再启用。
 # 动态涨停价与前收盘均线能力由 MonitorRule.threshold_mode 统一扩展。
 # 科创50 1700 与凯莱英 172.26 临时规则覆盖 8 月 21 日与 24 日两个
@@ -1500,15 +1579,19 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     BESTECHNIC_TOUCH_MA20_20261113_16,
     SHUNNA_BOARD_BREAK_20261117,
     ANTU_BIO_NEAR_MONTHLY_MA5_20261123_1218,
+    GRINM_MATERIALS_NEAR_MA20_20261125_1201,
     AVG_PRICE_BELOW_20_40_20261125_26,
     ICBC_BELOW_8_88_20261125_1201,
+    STAR50_GAP_FILL_1246_39_20261127,
     SHANGHAI_BREADTH_DIVERGENCE,
     GRINM_MATERIALS_BELOW_MA5,
     BANK_BELOW_DAILY_MA20_20261130_1202,
     NANJIGUANG_BELOW_MA5_20261130_1204,
     STAR50_BELOW_MA60_20261130,
+    SIX_OPEN_DECEMBER,
     BABI_TOUCH_MA250_20261208_14,
     GRINM_MATERIALS_NEAR_MA30_20261208_10,
+    STAR50_DESCENDING_CLOSE_20261209_11,
 )
 
 
