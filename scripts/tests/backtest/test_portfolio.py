@@ -285,3 +285,40 @@ def test_halt_conflicts_with_positive_volume_on_held_day(source):
         assert r.orders[1]["reason"] == "全天停牌"
         assert r.status == "invalid" and "停牌" in str(r.gaps)
         assert r.equity[-1]["nav"] is None
+
+
+def test_unsettled_fractional_bonus_cannot_be_estimated_as_cash(source):
+    event = Action(
+        code=A,
+        record_day=DAYS[2],
+        ex_day=DAYS[3],
+        pay_day=DAYS[4],
+        listing_day=DAYS[4],
+        multiplier=1.0001,
+        cash_per_share=0,
+        known_at=DAYS[1] + "T17:00:00+08:00",
+        source="test-issuer",
+    )
+    result = run(source, actions=(event,))
+    assert result.status == "invalid" and "碎股" in str(result.gaps)
+    assert result.equity[-1]["nav"] is None
+    assert len(result.trades) == 1 and result.trades[0]["side"] == "buy"
+    assert not result.rights
+
+
+def test_late_or_duplicate_corporate_action_is_not_silently_applied(source):
+    values = {
+        "code": A,
+        "record_day": DAYS[2],
+        "ex_day": DAYS[3],
+        "pay_day": DAYS[4],
+        "listing_day": DAYS[4],
+        "multiplier": 1,
+        "cash_per_share": 0.1,
+        "source": "test-issuer",
+    }
+    with pytest.raises(ValueError, match="权益披露"):
+        Action(**values, known_at=DAYS[3] + "T09:16:00+08:00")
+    event = Action(**values, known_at=DAYS[3] + "T09:15:00+08:00")
+    with pytest.raises(ValueError, match="权益事件重复"):
+        run(source, actions=(event, event))

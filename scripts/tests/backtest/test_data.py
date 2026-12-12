@@ -133,3 +133,15 @@ def test_production_minimum_breadth_and_explicit_dates(source, mode):
         assert "advance_share" not in v
         if mode == "conflicting":
             assert not v
+
+
+def test_historical_universe_includes_then_listed_and_excludes_delisted():
+    from backtest.data.daily import _listed
+
+    record = {"list_status": "D", "list_date": DAYS[1], "delist_date": DAYS[4]}
+    assert not _listed(DAYS[0], record)
+    assert _listed(DAYS[1], record) and _listed(DAYS[3], record)
+    assert not _listed(DAYS[4], record)
+    assert not _listed(DAYS[2], {**record, "list_status": "P"})
+    with pytest.raises(ValueError, match="上市状态"):
+        _listed(DAYS[2], {**record, "delist_date": None})
