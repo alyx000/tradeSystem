@@ -87,7 +87,9 @@ const detail = {
     complete_signals: 15,
     partial_signals: 2,
     status_counts: { complete: 3, source_failed: 7 },
-    by_slot: [{ day: '2026-12-07', stage: 'tail', state: 'source_failed', strategy: 'board-break' }],
+    by_slot: [
+      { day: '2026-12-07', stage: 'tail', state: 'source_failed', strategy: 'board-break' },
+    ],
     outcomes: { t1: { valid: 6, unavailable: 1, censored: 1 } },
     data_gaps: 2,
     execution_gaps: 0,
@@ -96,7 +98,14 @@ const detail = {
     notes: [],
     features: {},
   },
-  params: { cohort: 'pk', entry: 'next-window', top_k: 3, hold: 2, stages: [], initial_cash: 1000000 },
+  params: {
+    cohort: 'pk',
+    entry: 'next-window',
+    top_k: 3,
+    hold: 2,
+    stages: [],
+    initial_cash: 1000000,
+  },
   equity: [{ day: '2026-12-11', nav: 927700, drawdown: -0.0723, benchmark: 1044000, cash: 200000 }],
   trades: [
     {
@@ -128,6 +137,31 @@ const detail = {
   input_sha256: 'abc123',
   optimization: null,
 }
+const score = {
+  score_id: 'sc-20261211-123451234512345123451234',
+  date: '2026-12-11',
+  start: '2026-10-23',
+  created_at: '2026-12-11T23:23:45+08:00',
+  status: 'partial',
+  today_status: 'partial',
+  today_signals: 501,
+  signals: 18720,
+  visible_days: { volume: 21, emotion: 22, lead: 34 },
+  count: 27,
+  lookback: 36,
+  standard: true,
+}
+const older = {
+  ...score,
+  score_id: 'sc-20261210-123451234512345123451234',
+  date: '2026-12-10',
+  created_at: '2026-12-10T23:23:45+08:00',
+  status: 'missing_data',
+  today_status: 'missing_data',
+  today_signals: null,
+  standard: false,
+}
+const scoresUrl = '/api/backtest/scorecards?limit=30'
 const fetchMock = vi.fn()
 const json = (d: unknown, status = 200) =>
   new Response(JSON.stringify(d), { status, headers: { 'content-type': 'application/json' } })
@@ -155,6 +189,7 @@ beforeEach(() => {
   )
   vi.stubGlobal('fetch', fetchMock)
   fetchMock.mockImplementation(async (url: string, opt?: RequestInit) => {
+    if (url === scoresUrl) return json({ items: [score, older], invalid: [] })
     if (url.endsWith('/strategies'))
       return json({
         strategies,
@@ -194,6 +229,146 @@ afterEach(() => {
 })
 
 describe('本地回测工作台', () => {
+  it('核验本地成绩单切换和缺失值，刷新失败时不复用旧入口', async () => {
+    renderPage()
+    const block = within(await screen.findByRole('region', { name: '策略每日成绩单' }))
+    await block.findByText('501')
+    expect(block.getByRole('link', { name: /查看成绩单/ })).toHaveAttribute(
+      'href',
+      '/api/backtest/scorecards/' + score.score_id + '/report',
+    )
+    expect(block.getByText(/量能 21/)).toBeInTheDocument()
+    expect(block.getByText(/情绪 22/)).toBeInTheDocument()
+    expect(block.getByText(/主线 34/)).toBeInTheDocument()
+    fireEvent.change(block.getByLabelText('成绩版本'), { target: { value: older.score_id } })
+    expect(block.getByText('—')).toBeInTheDocument()
+    expect(block.queryByText('501')).toBeNull()
+    expect(block.getByRole('link')).toHaveAttribute(
+      'href',
+      '/api/backtest/scorecards/' + older.score_id + '/report',
+    )
+    const existing = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      url === scoresUrl ? json({ detail: '成绩目录不可用' }, 409) : existing(url, opt),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(await block.findByRole('alert')).toHaveTextContent('成绩目录不可用')
+    expect(block.queryByRole('link')).toBeNull()
+    expect(screen.getByText('-7.23%')).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls
+        .filter(([url]) => url.includes('scorecards'))
+        .every(([url, opt]) => url === scoresUrl && (!opt?.method || opt.method === 'GET')),
+    ).toBe(true)
+  })
+  it.each([
+    ['旧版 HTML', '<html></html>'],
+    ['缺校验结果', { items: [score] }],
+    ['缺覆盖', { items: [{ ...score, visible_days: {} }], invalid: [] }],
+    ['记录为空', { items: [null], invalid: [] }],
+    ['数值错误', { items: [{ ...score, today_signals: -2 }], invalid: [] }],
+    ['目录错配', { items: [{ ...score, date: '2026-12-10' }], invalid: [] }],
+  ])('成绩单格式异常仅在局部报错，仍可查看其他实验 %s', async (_, bad) => {
+    const existing = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      url === scoresUrl
+        ? typeof bad === 'string'
+          ? new Response(bad, { status: 200, headers: { 'content-type': 'text/html' } })
+          : json(bad)
+        : existing(url, opt),
+    )
+    renderPage()
+    const block = within(await screen.findByRole('region', { name: '策略每日成绩单' }))
+    expect(await block.findByRole('alert')).toHaveTextContent(/核实|成绩目录/)
+    expect(block.queryByRole('link')).toBeNull()
+    expect(await screen.findByText('-7.23%')).toBeInTheDocument()
+  })
+
+  it('缺少可读成绩单时区分无档和文件校验异常', async () => {
+    const existing = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      url === scoresUrl ? json({ items: [], invalid: [score.score_id] }) : existing(url, opt),
+    )
+    renderPage()
+    const block = within(await screen.findByRole('region', { name: '策略每日成绩单' }))
+    expect(await block.findByText(/1 份成绩单未通过/)).toBeInTheDocument()
+    expect(block.queryByRole('link')).toBeNull()
+    expect(block.queryByText('0')).toBeNull()
+  })
+  it('成绩单可读时不混用自选版本与标准日更，已核空名单明确为零', async () => {
+    const existing = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      url === scoresUrl
+        ? json({ items: [{ ...older, today_status: 'complete', today_signals: 0 }], invalid: [] })
+        : existing(url, opt),
+    )
+    renderPage()
+    const block = within(await screen.findByRole('region', { name: '策略每日成绩单' }))
+    expect(await block.findByText('0')).toBeInTheDocument()
+    expect(block.getByText(/自选范围/)).toBeInTheDocument()
+    expect(block.queryByText(/标准日更/)).toBeNull()
+  })
+  it('筛选模型保留已有选择，复算时槽带中文名称和原阶段键', async () => {
+    const existing = fetchMock.getMockImplementation()!
+    const models = [
+      ...strategies,
+      {
+        name: 'course-yin-close',
+        title: '课程三 · 首次突破及变体收盘复算',
+        version: '1',
+        stages: ['yin-first', 'yin-doji'],
+      },
+      {
+        name: 'course-macd-next',
+        title: '课程一次日',
+        version: '1',
+        stages: ['macd-next-0935'],
+      },
+    ]
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      url.endsWith('/strategies')
+        ? json({ strategies: models, frameworks: {} })
+        : existing(url, opt),
+    )
+    renderPage()
+    await screen.findByText('-7.23%')
+    fireEvent.click(screen.getByRole('button', { name: /新建实验/ }))
+    const f = within(screen.getByRole('form', { name: '新建回测' }))
+    const search = f.getByRole('searchbox', { name: '筛选模型' })
+    for (const text of ['0935', '09:35', '09：35']) {
+      fireEvent.change(search, { target: { value: text } })
+      expect(f.getByLabelText('课程一次日')).not.toBeChecked()
+    }
+    fireEvent.change(search, { target: { value: 'yin-first' } })
+    expect(f.queryByLabelText('每日最票候选稿')).toBeNull()
+    fireEvent.click(f.getByLabelText('课程三 · 首次突破及变体收盘复算'))
+    fireEvent.change(search, { target: { value: '' } })
+    expect(f.getByLabelText('断板反包')).toBeChecked()
+    const first = f.getByLabelText('课程三 · 首次收盘突破复算')
+    fireEvent.click(first)
+    expect(f.getByText(/时段不匹配，未纳入.*断板反包/)).toBeInTheDocument()
+    expect(f.getByText(/生效时段.*首次收盘突破复算/)).toBeInTheDocument()
+    fireEvent.click(f.getByLabelText('课程三 · 首次突破及变体收盘复算'))
+    expect(f.queryByText(/时段不匹配/)).toBeNull()
+    fireEvent.click(f.getByLabelText('课程三 · 首次突破及变体收盘复算'))
+    expect(f.getByLabelText('课程三 · 首次收盘突破复算')).not.toBeChecked()
+    fireEvent.click(f.getByLabelText('课程三 · 首次收盘突破复算'))
+    fireEvent.click(f.getByLabelText(/纳入部分批次/))
+    fireEvent.click(f.getByRole('button', { name: '运行并归档' }))
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.find(([, opt]) => opt?.method === 'POST')).toBeDefined(),
+    )
+    const posted = JSON.parse(
+      fetchMock.mock.calls.find(([, opt]) => opt?.method === 'POST')![1].body,
+    )
+    expect(posted.job.strategies).toEqual(['board-break', 'course-yin-close'])
+    expect(posted.job.params).toMatchObject({
+      cohort: 'all',
+      stages: ['yin-first'],
+      include_partial: true,
+    })
+  })
+
   it('展示组合状态、覆盖缺口、分组和成交明细', async () => {
     renderPage()
     expect(await screen.findByText('-7.23%')).toBeInTheDocument()
@@ -309,14 +484,18 @@ describe('本地回测工作台', () => {
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([, opt]) => opt?.method === 'POST')).toBe(true),
     )
-    const payload = JSON.parse(fetchMock.mock.calls.find(([, opt]) => opt?.method === 'POST')![1].body)
+    const payload = JSON.parse(
+      fetchMock.mock.calls.find(([, opt]) => opt?.method === 'POST')![1].body,
+    )
     expect(payload.job.params.entry).toBe('next-window')
   })
   it('保留缺源和不可计算，不将旧网格、空结果或失败改成零收益', async () => {
     fetchMock.mockImplementation(async (url: string) =>
-      url.includes('strategies')
-        ? json({ strategies, frameworks: {} })
-        : json({ runs: [{ ...run, status: 'superseded' }], unverified: ['bad'] }),
+      url === scoresUrl
+        ? json({ items: [], invalid: [] })
+        : url.includes('strategies')
+          ? json({ strategies, frameworks: {} })
+          : json({ runs: [{ ...run, status: 'superseded' }], unverified: ['bad'] }),
     )
     renderPage()
     expect(await screen.findByText(/清单未通过/)).toBeInTheDocument()
@@ -400,6 +579,7 @@ describe('本地回测工作台', () => {
       ],
     }
     fetchMock.mockImplementation(async (url: string) => {
+      if (url === scoresUrl) return json({ items: [], invalid: [] })
       if (url.includes('/strategies')) return json({ strategies, frameworks: {} })
       if (url.includes(id)) return json({ ...detail, summary: gridRun, optimization })
       return json({ runs: [gridRun], unverified: [] })

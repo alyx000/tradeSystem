@@ -33,6 +33,48 @@ export const words: Record<string, string> = {
   'trend-leader': '趋势主升',
   'emotion-leader': '情绪核心',
   'daily-leaders': '每日最票',
+  'course-macd-cyq': '课程一 · MACD 与筹码涨停',
+  'course-macd-next': '课程一 · 次日状态全样本',
+  'course-amp-20cm': '课程二 · 20cm 尾盘高振幅',
+  'course-yin-break': '课程三 · 大阴线首次收盘突破',
+  'course-yin-live': '课程三 · 盘中突破待确认',
+  'course-yin-variant': '课程三 · 次日反包变体',
+  'course-yin-doji': '课程三 · 突破后缩量十字星',
+  'trend-breakout': '趋势突破 · 全市场复算',
+  'weekly-dip': '周线回撤 · 复算',
+  'course-amp-close': '课程二 · 20cm 收盘复算',
+  'course-yin-pool': '课程三 · 放量大阴线观察池复算',
+  'course-yin-close': '课程三 · 首次突破及变体收盘复算',
+  'volume-record': '历史天量',
+  'monthly-focus': '月线模式 · 专池重点层',
+  'volume-buildup': '持续堆量 · 最终 A',
+  'limit-shrink': '涨停后缩量 · 最终 B',
+  'tgb-wide-range': '宽幅震荡 · MA30',
+  'ma-breakout': '均线突破 · 历史龙头',
+  'string-yang': '串阳首阴',
+  'pattern-scan': '形态篇四条件共振',
+  'tail-scan': '尾盘强势股',
+  'no-new-low': '七天横盘 · 全候选',
+  'opening-large-bearish': '开盘过大阴',
+  'macd-cyq-2015': '课程一 · MACD 与筹码涨停 20:15',
+  'macd-next-0935': '课程一 · 次日状态 09:35',
+  'macd-next-1400': '课程一 · 次日状态 14:00',
+  'amp-20cm-1450': '课程二 · 20cm 高振幅 14:50',
+  'yin-break-2015': '课程三 · 大阴线首次收盘突破',
+  'yin-live-0935': '课程三 · 盘中突破 09:35',
+  'yin-live-1400': '课程三 · 盘中突破 14:00',
+  'yin-variant-0935': '课程三 · 反包变体 09:35',
+  'yin-variant-1400': '课程三 · 反包变体 14:00',
+  'yin-variant-2015': '课程三 · 反包变体收盘',
+  'yin-doji-2015': '课程三 · 突破后缩量十字星',
+  'weekly-closed': '周线回撤 · 金叉周已收',
+  'weekly-forming': '周线回撤 · 金叉周未收',
+  'yin-pool': '课程三 · 大阴线观察池复算',
+  'yin-first': '课程三 · 首次收盘突破复算',
+  'yin-variant': '课程三 · 次日反包变体复算',
+  'yin-doji': '课程三 · 缩量十字星复算',
+  'record-volume': '历史天量 · 成交量',
+  'record-amount': '历史天量 · 成交额',
   equal: '等权',
   fixed: '固定比例',
   'next-window': '次日量额窗口',
@@ -103,7 +145,7 @@ export function caption(k: string) {
     k
       .replace('完整 · ', '')
       .replace('部分 · ', '')
-      .replace(/^(daily-leaders|board-break|emotion-leader|trend-leader)$/, (x) => translate(x)) +
+      .replace(/^[a-z][\w-]*$/, (x) => translate(x)) +
     (k.startsWith('完整 · ') ? ' · 完整' : k.startsWith('部分 · ') ? ' · 部分' : '')
   )
 }
@@ -112,7 +154,11 @@ export function shade(v: Value) {
   const opacity = 0.06 + Math.min(0.24, Math.abs(v) * 2)
   return {
     backgroundColor:
-      'rgba(' + (v < 0 ? '5, 141, 112' : v > 0 ? '216, 65, 66' : '90,111,151') + ', ' + opacity + ')',
+      'rgba(' +
+      (v < 0 ? '5, 141, 112' : v > 0 ? '216, 65, 66' : '90,111,151') +
+      ', ' +
+      opacity +
+      ')',
   }
 }
 export function formatAxis(k: string, x: Value | string) {

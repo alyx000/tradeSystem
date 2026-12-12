@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from html import escape
 from ipaddress import ip_address
 from subprocess import TimeoutExpired
 from subprocess import run as invoke
@@ -13,6 +14,8 @@ from typing import Annotated
 from backtest.config import INCOMPLETE, Strict, parse_json
 from backtest.registry import strategies
 from backtest.reports import archive
+from backtest.scorecard import render as score_render
+from backtest.scorecard import storage as score_store
 from backtest.service import Job, actor_name
 from backtest.workbench import present
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -109,6 +112,73 @@ def catalog():
         "strategies": [s.describe() for s in strategies()],
         "frameworks": archive.frameworks(),
     }
+
+
+@router.get("/scorecards")
+def scorecards(limit: Annotated[int, Query(ge=1, le=100)] = 30):
+    """只读最近档案，每个候选包的四份文件都通过校验后才可见。"""
+    try:
+        return score_store.history(archive.OUTPUT, limit)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, "本地成绩目录不可用") from exc
+
+
+def _score_file(score_id: str, name: str):
+    try:
+        return score_store.read(archive.OUTPUT, score_id, name)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(404, "未找到通过完整校验的本地成绩单") from exc
+
+
+@router.get("/scorecards/{score_id}")
+def score_data(score_id: str):
+    # 只开放报告使用的结构化汇总。原始证据、逐条来源和请求者不出本地归档。
+    return Response(
+        _score_file(score_id, "scorecard.json"),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/scorecards/{score_id}/report", response_class=HTMLResponse)
+def score_page(score_id: str):
+    raw = _score_file(score_id, "index.html")
+    try:
+        script = (score_render.HERE / "page.js").read_text()
+    except (OSError, UnicodeError):
+        script = ""
+    policy = score_render.security_policy(script)
+    # 只允许本机已安装的展示代码。旧版页面保留可读的静态汇总，不放宽脚本限制。
+    if not script or ("<script>" + script + "</script>").encode() not in raw:
+        policy = (
+            "default-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'"
+        )
+        try:
+            doc = parse_json(_score_file(score_id, "scorecard.json"))
+            raw = (
+                "<!doctype html><html lang=zh-CN><meta charset=utf-8><title>策略每日成绩单</title>"
+                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                "<h1>策略每日成绩单</h1>"
+                f"<p>{escape(doc['start'])} 至 {escape(doc['date'])} · "
+                f"{score_render.STATUS[doc['status']]} · {len(doc['strategies'])} 个策略</p>"
+                "<p>历史展示版本的 T+1 汇总。观察口径含部分批次，信号收益未计成本。"
+                "交互明细请查看原本机归档。</p>"
+                + score_render.fallback(doc)
+                + "</html>"
+            ).encode()
+        except (KeyError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+            raise HTTPException(409, "成绩单与当前版本不兼容") from exc
+    return HTMLResponse(
+        raw,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "sandbox allow-scripts; "
+            + policy
+            + "; frame-ancestors 'none'",
+        },
+    )
 
 
 @router.get("/runs")

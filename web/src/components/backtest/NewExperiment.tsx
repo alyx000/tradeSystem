@@ -44,7 +44,15 @@ function Numbers({
   )
 }
 
-function Choices({ name, options, suffix = '' }: { name: Axis; options: number[]; suffix?: string }) {
+function Choices({
+  name,
+  options,
+  suffix = '',
+}: {
+  name: Axis
+  options: number[]
+  suffix?: string
+}) {
   return (
     <div className="bt-inline">
       <strong className="bt-axis-caption">{translate(name)}</strong>
@@ -68,6 +76,29 @@ type Props = {
 }
 export default function NewExperiment({ catalog, previous, busy, issue, submit, cancel }: Props) {
   const [names, setNames] = useState(['board-break'])
+  const [modelSearch, setModelSearch] = useState('')
+  const [stages, setStages] = useState<string[]>([])
+  const normalize = (v: string) => v.toLowerCase().replace(/[:：]/g, '')
+  const keyword = normalize(modelSearch.trim())
+  const visible = catalog.strategies.filter((s) =>
+    normalize([s.title, s.name, ...s.stages, ...s.stages.map(translate)].join(' ')).includes(
+      keyword,
+    ),
+  )
+  const selected = catalog.strategies.filter((s) => names.includes(s.name))
+  const slots = [...new Set(selected.flatMap((s) => s.stages))]
+  const filtered = selected.filter(
+    (s) => stages.length > 0 && !s.stages.some((k) => stages.includes(k)),
+  )
+
+  function toggleModel(name: string, checked: boolean) {
+    const updated = checked ? [...names, name] : names.filter((n) => n !== name)
+    setNames(updated)
+    if (!checked) {
+      const remaining = catalog.strategies.filter((s) => updated.includes(s.name))
+      setStages((current) => current.filter((k) => remaining.some((s) => s.stages.includes(k))))
+    }
+  }
   const [mode, setMode] = useState<Mode>('vectorbt')
   const [pool, setPool] = useState('pk')
   const [entryChoice, setEntryChoice] = useState('next-window')
@@ -175,19 +206,54 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
             </label>
           ))}
         </div>
-        <div className="bt-inline">
-          {catalog.strategies.map((s) => (
-            <label key={s.name} className="bt-choice">
-              <input
-                type="checkbox"
-                checked={names.includes(s.name)}
-                onChange={(e) =>
-                  setNames(e.target.checked ? [...names, s.name] : names.filter((n) => n !== s.name))
-                }
-              />
-              {s.title}
-            </label>
-          ))}
+        <div className="bt-choose">
+          <div className="bt-between">
+            <strong>
+              选股模型{' '}
+              <small style={{ display: 'inline' }}>
+                已选 {names.length} / {catalog.strategies.length} 项
+              </small>
+            </strong>
+            <input
+              aria-label="筛选模型"
+              type="search"
+              placeholder="搜索模型、时槽或策略编号"
+              value={modelSearch}
+              onChange={(e) => setModelSearch(e.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.preventDefault()
+              }}
+            />
+          </div>
+          {keyword && !visible.length && (
+            <p className="bt-muted">没有匹配的模型。清空搜索可查看全部。</p>
+          )}
+          <div className="bt-filters">
+            {visible.map((s) => (
+              <label key={s.name} className="bt-choice">
+                <input
+                  type="checkbox"
+                  checked={names.includes(s.name)}
+                  onChange={(e) => toggleModel(s.name, e.target.checked)}
+                />
+                {s.title}
+              </label>
+            ))}
+          </div>
+          <p className="bt-muted" aria-live="polite">
+            当前选择 · {selected.map((s) => s.title).join('、') || '尚未选择策略'}
+          </p>
+          {stages.length > 0 && (
+            <p className="bt-muted" aria-live="polite">
+              生效时段 · {stages.map(translate).join('、')}
+            </p>
+          )}
+          {filtered.length > 0 && (
+            <Notice type="warning">
+              时段不匹配，未纳入本次入选样本的模型有{filtered.map((s) => s.title).join('、')}
+              。可在下方时段设置中调整。
+            </Notice>
+          )}
         </div>
         <div className="bt-fields">
           <label>
@@ -215,11 +281,24 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
             </select>
           </label>
           {byRank && (
-            <Numbers label="前 K 名（并列全留）" name="top_k" initial={3} min={1} max={500} step={1} />
+            <Numbers
+              label="前 K 名（并列全留）"
+              name="top_k"
+              initial={3}
+              min={1}
+              max={500}
+              step={1}
+            />
           )}
           {isTrade && (
             <>
-              <Numbers label="初始资金（元）" name="capital" initial={1000000} min={100} max={1e11} />
+              <Numbers
+                label="初始资金（元）"
+                name="capital"
+                initial={1000000}
+                min={100}
+                max={1e11}
+              />
               <label>
                 入场窗口
                 <select
@@ -276,8 +355,22 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
               上方配置用于单独模拟。下方勾选值构成网格，训练后按时间顺序留出验证。次日入场时，验证窗至少需要持有日数加两天。
             </p>
             <div className="bt-fields">
-              <Numbers name="train" label="训练窗（开放日）" initial={6} min={3} max={1500} step={1} />
-              <Numbers name="test" label="验证窗（开放日）" initial={3} min={2} max={1000} step={1} />
+              <Numbers
+                name="train"
+                label="训练窗（开放日）"
+                initial={6}
+                min={3}
+                max={1500}
+                step={1}
+              />
+              <Numbers
+                name="test"
+                label="验证窗（开放日）"
+                initial={3}
+                min={2}
+                max={1000}
+                step={1}
+              />
             </div>
             {byRank && <Choices name="top_k" options={topKs} />}
             <Choices name="hold" options={exitDays} suffix=" 日" />
@@ -288,16 +381,23 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
           <summary>时段、过滤条件{isTrade ? '与交易成本' : ''}</summary>
           <div className="bt-inline mt-3">
             <strong>时段</strong>
-            {catalog.strategies
-              .filter((s) => names.includes(s.name))
-              .flatMap((s) => s.stages)
-              .map((k) => (
-                <label key={k} className="bt-choice">
-                  <input type="checkbox" name="stage" value={k} />
-                  {translate(k)}
-                </label>
-              ))}
-            <span className="bt-muted">不勾选表示所有时段</span>
+            {slots.map((k) => (
+              <label key={k} className="bt-choice">
+                <input
+                  type="checkbox"
+                  name="stage"
+                  value={k}
+                  checked={stages.includes(k)}
+                  onChange={(event) =>
+                    setStages(
+                      event.target.checked ? [...stages, k] : stages.filter((key) => key !== k),
+                    )
+                  }
+                />
+                {translate(k)}
+              </label>
+            ))}
+            <span className="bt-muted">时段筛选对所有模型生效。不勾选表示所有时段</span>
           </div>
           <div className="bt-fields">
             <Numbers label="昨成交额下限（亿元）" name="amount" optional />
@@ -335,7 +435,7 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
       </fieldset>
       {!boardOnly && names.length > 0 && (
         <Notice>
-          盘后策略沿用原候选名单，组合使用次日窗口。情绪新增二连板仅有部分证据，默认不入选。
+          原始名单与收盘复算分别保留来源和时点。组合按次日窗口模拟，默认仅选完整批次。研究部分覆盖的策略时，可勾选纳入部分批次。
         </Notice>
       )}
       {missing.length > 0 && (
