@@ -153,8 +153,10 @@ def code_identity():
         scripts / "backtest/requirements.txt",
         scripts / "backtest/reports/style.css",
     }
-    for subdir in ("backtest", "analyzers", "db", "services", "utils"):
+    for subdir in ("backtest", "analyzers", "db", "services", "utils", "tools"):
         selected.update((scripts / subdir).rglob("*.py"))
+    for extension in ("*.css", "*.js", "*.html"):
+        selected.update((scripts / "backtest/scorecard").glob(extension))
     digest = hashlib.sha256()
     for p in sorted(selected):
         if p.is_file() and not p.is_symlink():
