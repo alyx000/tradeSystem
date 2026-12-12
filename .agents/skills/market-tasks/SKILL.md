@@ -85,6 +85,12 @@ python3 main.py pre --date YYYY-MM-DD
 python3 main.py post --date YYYY-MM-DD
 ```
 
+## 本地回测
+
+- 先 `backtest list --json`，用 `backtest inspect --strategy board-break --start YYYY-MM-DD --end YYYY-MM-DD --json` 核实覆盖，日期按上海时间。详见[本地回测](../../../docs/backtest/README.md)。
+- `backtest run`、`backtest optimize` 显式带 `--input-by USER --no-push`，仅写独立实验包。`backtest list --runs` 查记录，`backtest compare --runs ID1 ID2` 校验后并列。固定禁止推送、联网补采及重问历史 AI。
+- 分列独立信号反馈、实际约束模拟、历史留出。先核对输入版本、同榜分母、时点、未平仓及未到期样本。实验参数不得转写交易计划。
+
 ## 跨资产盘后快照
 
 `main.py post` 在工作日 20:00 的主采集阶段同步抓取全球权益（美股三指数、日经、韩国综指）、中国风险映射（金龙代理、A50）、黄金/原油/铜、VIX 与中美债券收益率，并与人民币在岸即期、USD/CNY 1Y C-Swap 一起写入 `daily/<T>/post-market.yaml.raw_data`。这是多 Agent 复盘自 2026-07-27 起的默认跨资产来源；盘前同类取数只服务早间简报和旧归档兼容。

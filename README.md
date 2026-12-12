@@ -43,6 +43,12 @@
 基于「三位一体」+「四维度短线交易法」体系的交易分析系统。
 与 OpenClaw（云服务器）协作共建。
 
+## 本地量化回测
+
+[本地量化回测](docs/backtest/README.md)用 `backtest list|inspect|run|optimize|compare`。`run` 和 `optimize` 显式带 `--input-by USER --no-push`，只向独立实验目录归档。研究反馈与模拟净值分列。禁推、禁补采，不接实盘、计划或账本。
+
+在独立工作树内安装研究依赖。先用 `scripts/project-python -B scripts/main.py backtest list --json` 查看策略，再按开放日与本地覆盖选择实验区间。每次生成独立清单、Parquet、HTML 和 Markdown。
+
 ## 最常用 5 个命令
 
 ```bash

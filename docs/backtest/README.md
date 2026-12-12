@@ -1,0 +1,38 @@
+# TradeSystem 本地量化回测
+
+本地实验只消费已存在的事实，不启动采集、在线模型、消息、调度、实盘扫描或交易写入。信号收益、模拟组合与历史留出使用不同分母。参数只用于研究。参见[资产审计](audit.md)、[逐项覆盖](coverage.md)、[技术选型与性能](selection.md)、[实施与验收](plan.md)。
+
+## 使用
+
+在隔离工作树中运行。系统 Python、生产 `scripts/requirements.txt` 和业务数据库均无需更改。[选型报告](selection.md)载有各引擎许可限制。以下命令限本地研究。
+
+```sh
+make bootstrap-python
+uv pip install --python .runtime/python/current/bin/python -r scripts/backtest/requirements.txt
+uv pip check --python .runtime/python/current/bin/python
+scripts/project-python -B scripts/main.py backtest list --json
+```
+
+数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读本工作树。输出固定写在执行工作树的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
+
+```sh
+scripts/project-python -B scripts/main.py backtest inspect --strategy board-break --start 2026-11-15 --end 2026-12-11 --source-root /Users/alyx/tradeSystem --json
+scripts/project-python -B scripts/main.py backtest run --strategy board-break --start 2026-11-15 --end 2026-12-11 --engine vectorbt --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
+scripts/project-python -B scripts/main.py backtest run --strategy board-break --start 2026-11-26 --end 2026-12-11 --engine rqalpha --entry next-window --cohort pk --top-k 3 --hold 2 --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
+scripts/project-python -B scripts/main.py backtest optimize --config docs/backtest/grid.example.yaml --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
+scripts/project-python -B scripts/main.py backtest list --runs --json
+scripts/project-python -B scripts/main.py backtest compare --runs RUN_ID_1 RUN_ID_2 --json
+```
+
+- `inspect` 不指定日期时返回策略描述和默认参数。指定日期则必须同时提供起止日，核对档案、版本和时槽。`list --runs` 只核对清单，`compare` 校验全部文件后比较 2 至 12 次实验。
+- `run` 默认 `vectorbt`，生成独立信号研究。`rqalpha` 额外模拟共享现金组合。`optimize` 默认双引擎，在输入参数组合之外逐一模拟各网格和同窗基准。`--config` 支持本地 YAML、JSON 或相同操作的旧 `config.json`，显式命令行选项覆盖对应字段。禁止重复键、别名、路径和执行指令。`--strategy` 与 `--stage` 可重复。
+- `--cohort pk|ranked|all|observed|not-observed|rejected|mechanical` 分别指定原榜前 K、同榜全体、全部候选、正式观察、正式名单外、明确不纳入、纯量价前 K。`pk` 必须有完整原榜，`mechanical` 为当前规则单独重算，并列全部保留。默认只取完整批次，`--include-partial` 可单独做敏感性实验，不能把缺失判断变成入选。
+- `--entry minute` 限实际可用后第一根完整交易分钟，`next-window` 为实际可用后且信号日之后首个符合条件的开放日，使用 09:32、09:42 实际行情时点之间的累积量额差。`--hold 1|2|3|5`，`--stop-loss 0.03|0.05|0.07|off`，`--allocation equal|fixed`，`--weight`、`--max-exposure`、`--participation` 均用小数比例。`--commission-bps`、`--slippage-bps` 用基点，`--minimum-fee`、`--initial-cash` 用元。`--min-amount-yi` 用亿元，`--index-ma 0|5|20` 用严格上日上证，`--min-sector-pct` 用截止前申万二级行业剔除个股后的涨幅中位数，单位为百分点。字段未知不能通过所需过滤。详见 `backtest run --help`。
+- 默认日期簇抽样种子 1212。默认 48 组参数，单次最多 128 组。`--train-days` 与 `--test-days` 分别覆盖 6、3 个连续开放日，可在配置中修改。验证不使用随机拆分。跨界、未退出、无成交和缺源单列。研究均值不扣费，组合统计计入滑点与显性费用。
+- 退出码 2 为请求、依赖或文件错误。运行已归档但缺数据、来源失败或估值中断时返回 3。其他情况也须核对 `status`、`coverage`、`execution_status` 和报告。历史档案的部分覆盖不会被完整成交状态覆盖。
+
+## 输出
+
+`manifest.json` 记录策略、历史规则、代码提交和摘要、框架版本、输入指纹、参数、成交假设、种子及逐文件摘要。`inputs.json` 列出相对证据路径和只读 SQLite 投影指纹。`batches.json` 保存原批次元信息，`data_coverage.json` 逐槽分列状态、来源、反馈缺口、过滤缺失、成交缺口和越界信号。`study.json` 是全量分组和本次参数入选的独立研究，`metrics.json` 区分信号与组合，`optimization.json` 仅在网格实验生成。Parquet 表包括信号、标签、候选角色、对局、订单、成交、权益、持仓与净值。`report.html` 与 `report.md` 离线可读。
+
+同源同参重放比较 `result_sha256`。该摘要覆盖结构化结果与输入清单，不含本次编号和显示层。清单自身的 `seal` 只用于检测意外改写，无外部签名保证。历史源若已丢失或更新，指纹可以发现差异，不能替代原始数据备份。
