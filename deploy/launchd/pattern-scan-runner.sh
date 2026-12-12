@@ -36,7 +36,7 @@ set +a
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') pattern-scan daily start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set}"
 
-# 原扫描独立完成，保留其推送逻辑和退出码。三项试点只消费各自归档。
+# 原扫描独立完成，保留其推送逻辑和退出码。六组试点只消费各自归档。
 scan_status=0
 (exec ./scripts/project-python scripts/main.py pattern-scan daily) || scan_status=$?
 if [ "${SHAPE_PILOT_DISABLED:-0}" != "1" ]; then

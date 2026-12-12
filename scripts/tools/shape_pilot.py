@@ -1,4 +1,4 @@
-"""三项形态复核。preview 和 summary 均离线只读，所有模式均无推送。"""
+"""六组形态复核。preview 和 summary 均离线只读，所有模式均无推送。"""
 
 from __future__ import annotations
 
@@ -53,6 +53,10 @@ def arguments(argv):
             cmd.add_argument("--kind", choices=list(sources.LABELS), required=True)
             cmd.add_argument("--code", required=True)
             cmd.add_argument("--decision", required=True, choices=list(report.DECISIONS))
+        if name == "sample":
+            cmd.add_argument(
+                "--kind", choices=list(sources.ADDITIONAL), help="单独联调一个新增组，不指定则只取原三组"
+            )
     return parser.parse_args(argv)
 
 
@@ -94,7 +98,7 @@ def execute(args):
         )
         return preview
     load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
-    saved = pilot.process(ROOT, batch, action, args.input_by)
+    saved = pilot.process(ROOT, batch, action, args.input_by, sample_kind=getattr(args, "kind", None))
     overall = report.publish(ROOT, batch)
     return {
         "date": saved["date"],
