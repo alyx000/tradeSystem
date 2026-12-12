@@ -132,11 +132,12 @@ def has_payload(conn, day, name):
 def issue_evidence(conn, day, item, now):
     """只输出归类后的原因与成功运行时间，绝不返回原始错误或请求参数。"""
     name, stage = item["interface"], item["stage"]
-    success = conn.execute("""SELECT finished_at FROM ingest_runs
+    success = conn.execute("""SELECT finished_at,biz_date FROM ingest_runs
         WHERE interface_name=? AND stage=? AND biz_date<=? AND target_date=biz_date AND status='success'
         AND row_count>0 AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1""",
         (name, stage, day)).fetchone()
     item["last_success"] = success[0] if success else None
+    item["success_date"] = success[1] if success else None
     if item["reason"] == "采集失败":
         error = conn.execute("""SELECT error_type,error_message FROM ingest_errors
             WHERE run_id=(SELECT run_id FROM ingest_runs WHERE interface_name=? AND stage=? AND biz_date=?

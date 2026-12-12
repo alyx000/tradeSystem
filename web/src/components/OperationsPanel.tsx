@@ -79,6 +79,7 @@ export function OperationsBody({ view }: { view: OperationsHealth }) {
               <code className="break-all">{item.interface}</code>
               <strong className="text-amber-800">{item.reason}</strong>
               {item.detail && <span className="text-xs">{item.detail}</span>}
+              {item.success_date && <span className="text-xs text-slate-500">成功回执事实日 {item.success_date}</span>}
               <span className="text-xs text-slate-500">最近成功运行 {item.last_success?.slice(0, 19).replace('T', ' ') ?? '未核验'}</span>
               <span className="text-xs text-slate-600">{item.hold ?? '符合单项补采条件'}</span>
             </li>

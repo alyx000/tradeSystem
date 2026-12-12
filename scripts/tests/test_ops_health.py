@@ -207,6 +207,7 @@ def test_diagnostics_hide_provider_secrets_and_keep_last_success(service):
     view = ops.overview(DAY, service.db_path)
     issue = next(i for i in view["coverage"]["issues"] if i["interface"] == "adj_factor")
     assert issue["last_success"] == "2026-12-10T20:12:00"
+    assert issue["success_date"] == "2026-12-10"
     assert "权限" in issue["detail"] and "private" not in json.dumps(view)
 
 

@@ -115,7 +115,7 @@ export interface OperationsHealth {
     status: string
     verified: number
     expected: number
-    issues: { interface: string; stage: string; reason: string; hold: string | null; last_success?: string | null; detail?: string }[]
+    issues: { interface: string; stage: string; reason: string; hold: string | null; last_success?: string | null; success_date?: string | null; detail?: string }[]
   } | null
   repairs: { name: string; status: string; row_count: number; started_at: string }[]
   gate: string | null

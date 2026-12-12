@@ -26,12 +26,13 @@ describe('运行健康', () => {
       ],
       steps: [{ name: 'market', exit_code: 0 }, { name: 'broad_etf', exit_code: 2 }],
       coverage: { status: '部分完成', verified: 20, expected: 21,
-        issues: [{ stage: 'post_extended', interface: 'margin_detail', reason: '待披露', hold: '保留原状', last_success: '2026-12-10T20:15:31' }] },
+        issues: [{ stage: 'post_extended', interface: 'margin_detail', reason: '待披露', hold: '保留原状', last_success: '2026-12-10T20:15:31', success_date: '2026-12-09' }] },
       repairs: [{ name: 'adj_factor', status: 'failed', row_count: 0, started_at: '2026-12-11T20:45:00' }],
     }} />)
     expect(screen.getByText('2 / 3')).toBeInTheDocument()
     expect(screen.getByText('20 / 21')).toBeInTheDocument()
     expect(screen.getByText('待披露')).toBeInTheDocument()
+    expect(screen.getByText('成功回执事实日 2026-12-09')).toBeInTheDocument()
     expect(screen.getByText('最近成功运行 2026-12-10 20:15:31')).toBeInTheDocument()
     expect(screen.getByText('1 项非零退出')).toBeInTheDocument()
     expect(screen.getByText(/adj_factor/)).not.toHaveTextContent('0 行')
