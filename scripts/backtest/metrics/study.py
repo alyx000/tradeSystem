@@ -134,7 +134,7 @@ def _stats(signals, by_key, seed):
 
 
 def _rank_ic(signals, by_key, seed):
-    from scipy.stats import rankdata
+    from pandas import Series
 
     batches = defaultdict(list)
     for s in signals:
@@ -149,9 +149,9 @@ def _rank_ic(signals, by_key, seed):
             x = [-s.rank for s in group]
             if None in y or len(set(x)) < 2 or len(set(y)) < 2:
                 continue
-            values.append(
-                (group[0].day, float(np.corrcoef(rankdata(x), rankdata(y))[0, 1]))
-            )
+            rank_x = Series(x).rank(method="average").to_numpy()
+            rank_y = Series(y).rank(method="average").to_numpy()
+            values.append((group[0].day, float(np.corrcoef(rank_x, rank_y)[0, 1])))
         result[metric] = estimate(values, seed)
     return result
 

@@ -126,3 +126,25 @@ def test_formal_nonobserved_compared_only_with_archived_assessments():
     assert next(x for x in stats["contrasts"] if "非观察" in x["title"])["metrics"][
         "t1"
     ]["mean"] == pytest.approx(-0.01)
+
+
+def test_rank_ic_averages_ties_without_optional_research_packages(monkeypatch):
+    import sys
+
+    from backtest.metrics.study import METRICS
+
+    monkeypatch.setitem(sys.modules, "scipy.stats", None)
+    codes = [A, B, "600001.SH", "600002.SH"]
+    stocks = [
+        replace(stock(DAYS[1], code), rank=rank)
+        for code, rank in zip(codes, [1, 1, 3, 4], strict=True)
+    ]
+    rows = [
+        {**dict.fromkeys(METRICS), "signal_id": s.key, "t1": ret}
+        for s, ret in zip(stocks, [0.2, 0.1, 0.1, -0.1], strict=True)
+    ]
+    # 两组平均秩为 [3.5, 3.5, 2, 1] 和 [4, 2.5, 2.5, 1]。
+    stats = summarize(stocks, rows, 10)
+    assert stats["rank_ic"]["t1"]["mean"] == pytest.approx(3.75 / 4.5)
+    assert stats["rank_ic"]["t1"]["n"] == 1
+    assert stats["rank_ic"]["t2"]["mean"] is None
