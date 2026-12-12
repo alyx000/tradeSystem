@@ -56,7 +56,7 @@ def _closed(trades):
     return {
         "round_trips": len(closed),
         "win_rate": len(wins) / len(closed) if closed else None,
-        "profit_factor": sum(wins) / sum(losses) if wins and losses else None,
+        "profit_factor": sum(wins) / sum(losses) if losses else None,
         "payoff": mean(wins) / mean(losses) if wins and losses else None,
         "max_losing_streak": longest if closed else None,
         "avg_hold": mean(d for _, d in closed) if closed else None,

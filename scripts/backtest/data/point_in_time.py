@@ -6,13 +6,14 @@ import json
 from datetime import datetime
 from statistics import mean
 
-from services.board_break_intraday.data import TZ, digest
+from analyzers.theme_launch import MEMBER_SOURCES, _members
+from services.board_break_intraday.data import TZ, digest, valid_source
 from utils.qfq import OHLC_PRICE_KEYS, apply_qfq
 
 from .calendar import local, sql_stamp, stamp
 from .daily import UNIVERSE, positive
 from .intraday import IntradaySources
-from .sources import cached
+from .sources import INVALID, cached
 
 
 class Market(IntradaySources):
@@ -35,50 +36,89 @@ class Market(IntradaySources):
         )
         if at < local(day, "15:00"):
             raise ValueError("盘后时刻异常")
-        index = (d.get("indices") or {}).get("shanghai") or {}
-        b = d.get("breadth") or {}
-        amount = d.get("total_volume") or {}
         values = {}
-        if (
-            index.get("trade_date") == day
-            and index.get("code") == "000001.SH"
-            and not index.get("error")
-            and index.get("close")
+        public = {}
+        for name, key, provider in (
+            ("indices", "index", "tushare:index_daily"),
+            ("total_volume", "amount_yi", "tushare:index_daily"),
+            ("breadth", "advance_share", "tushare:daily"),
         ):
-            values["index"] = positive(index["close"])
-        if (
-            amount.get("total_billion")
-            and not amount.get("error")
-            and amount.get("trade_date", day) == day
-        ):
-            values["amount_yi"] = positive(amount["total_billion"])
-        if (
-            not b.get("error")
-            and b.get("trade_date", day) == day
-            and b.get("total")
-            and all(
-                isinstance(b.get(k), int) and b[k] >= 0
-                for k in ("advance", "decline", "flat")
-            )
-            and b["advance"] + b["decline"] + b["flat"] == b["total"]
-        ):
-            values["advance_share"] = b["advance"] / b["total"]
+            try:
+                block = d[name]
+                if not valid_source(block):
+                    raise ValueError("分项来源未完成")
+                obj = block["shanghai"] if name == "indices" else block
+                if (
+                    not valid_source(obj)
+                    or obj.get("_source") != provider
+                    or obj.get("trade_date", day) != day
+                ):
+                    raise ValueError("来源或事实日未核实")
+                if name == "indices":
+                    if obj["trade_date"] != day or obj["code"] != "000001.SH":
+                        raise ValueError("指数身份不符")
+                    values[key] = positive(obj["close"])
+                elif name == "total_volume":
+                    a, b, total = (
+                        positive(obj[x + "_billion"])
+                        for x in ("shanghai", "shenzhen", "total")
+                    )
+                    if abs(a + b - total) > 0.011:
+                        raise ValueError("沪深成交额合计不符")
+                    values[key] = total
+                else:
+                    if (
+                        not all(
+                            type(obj[x]) is int and obj[x] >= 0
+                            for x in ("advance", "decline", "flat", "total")
+                        )
+                        or not obj["total"]
+                        or obj["advance"] + obj["decline"] + obj["flat"] != obj["total"]
+                    ):
+                        raise ValueError("市场广度分母不符")
+                    values[key] = obj["advance"] / obj["total"]
+                public[key] = digest(
+                    {
+                        k: obj.get(k)
+                        for k in (
+                            "_source",
+                            "trade_date",
+                            "code",
+                            "close",
+                            "advance",
+                            "decline",
+                            "flat",
+                            "total",
+                            "total_billion",
+                            "shanghai_billion",
+                            "shenzhen_billion",
+                        )
+                    }
+                )
+            except INVALID as exc:
+                self.missing(f"summary:{day}:{name}", exc)
         themes = {}
-        membership = ((d.get("theme_launch") or {}).get("evidence") or {}).get(
-            "membership"
-        ) or {}
-        if membership.get("date") == day and membership.get("fetched_at"):
-            known = max(at, stamp(membership["fetched_at"]))
-            for key, block in membership.get("themes", {}).items():
-                rows = block.get("rows") or []
-                if block.get("status") != "complete" or not rows:
-                    continue
-                ids = {r.get("con_code") for r in rows if r.get("ts_code") == key}
-                if len(ids) == len(rows) and None not in ids:
+        try:
+            evidence = (d.get("theme_launch") or {}).get("evidence") or {}
+            membership = evidence.get("membership") or {}
+            if membership and evidence.get("membership_source") not in MEMBER_SOURCES:
+                raise ValueError("题材成员来源不符")
+            for key in membership.get("themes", {}):
+                try:
+                    ids = _members(membership, key, day)
+                    known = max(at, stamp(membership["fetched_at"]))
                     themes[key] = (known.isoformat(), sorted(ids))
+                except INVALID as exc:
+                    self.missing(f"membership:{day}:{key}", exc)
+            if membership:
+                public["membership"] = digest(
+                    [evidence["membership_source"], membership]
+                )
+        except INVALID as exc:
+            self.missing(f"membership:{day}", exc)
         self.track(
             f"sqlite:daily_market:public:{day}",
-            digest([values, themes]),
+            digest([values, themes, public]),
             at,
             len(themes),
         )

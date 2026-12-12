@@ -32,12 +32,22 @@ def minute(day, cutoff="14:50", slope=0.0):
     }
 
 
-def make_tail(root, i=2, mutate=None):
+def make_tail(root, i=2, mutate=None, *, parent_path=None, stage="tail"):
+    from datetime import timedelta
+
+    from backtest.data.calendar import local
+    from services.board_break_intraday.windows import WINDOWS
+
+    clock = WINDOWS[stage].cutoff
+
+    def at(seconds):
+        return (local(day, clock) + timedelta(seconds=seconds)).isoformat()
+
     day = DAYS[i]
     prior = DAYS[i - 1]
     rows = []
     for idx, code in enumerate([A, B]):
-        block = minute(day, slope=0.3 if not idx else -0.3)
+        block = minute(day, clock, slope=0.3 if not idx else -0.3)
         rows.append(
             {
                 "code": code,
@@ -57,14 +67,14 @@ def make_tail(root, i=2, mutate=None):
         )
     d = {
         "date": day,
-        "stage": "tail",
+        "stage": stage,
         "mode": "live",
         "previous_trade_day": prior,
         "rules": service.RULES,
         "rules_sha256": service.RULES_HASH,
-        "cutoff": day + "T14:50:00+08:00",
-        "started_at": day + "T14:50:01+08:00",
-        "finished_at": day + "T14:51:30+08:00",
+        "cutoff": at(0),
+        "started_at": at(1),
+        "finished_at": at(90),
         "context": {"as_of": prior, "handwritten": {"raw": "甲公司属于核心"}},
         "status": "complete",
         "candidate_coverage": True,
@@ -76,6 +86,34 @@ def make_tail(root, i=2, mutate=None):
         "universe_codes": [A, B],
         "gaps": [],
     }
+    if parent_path:
+        original, sha = store.load(parent_path)
+        d.update(
+            opening_price_rule="exclude_cutoff_limit_up_or_down",
+            parent={
+                "manifest": str(parent_path),
+                "sha256": sha,
+                "status": "complete",
+                "baseline_date": original["previous_trade_day"],
+                "selected_codes": [A],
+                "candidate_codes": [A, B],
+            },
+            parent_validation={
+                "manifest": str(parent_path),
+                "sha256": sha,
+                "status": "accepted",
+                "tail_rules_sha256": service.RULES_HASH,
+                "review_rules_sha256": service.RULES_HASH,
+            },
+            close_source={"source": "test", "date": prior, "sha256": "e" * 64},
+        )
+        for row in rows:
+            row["close_check"] = {
+                "close": 10,
+                "date": prior,
+                "resealed": False,
+                "limits": {"up_limit": 11},
+            }
     d["pk"] = pk.run(pk_evidence.build_evidence(d))
     d["model_input"] = {
         k: d[k]
@@ -108,13 +146,13 @@ def make_tail(root, i=2, mutate=None):
         "response": result,
         "evidence_sha256": h,
         "response_sha256": data.digest(result),
-        "started_at": day + "T14:50:10+08:00",
-        "finished_at": day + "T14:51:29+08:00",
+        "started_at": at(10),
+        "finished_at": at(89),
     }
     if mutate:
         mutate(d)
-    rid = day.replace("-", "") + "T145130120000-aabbccdd"
-    folder = root / "data/reports/board-break-intraday/live" / day / "tail" / rid
+    rid = at(90)[:19].replace("-", "").replace(":", "") + "120000-aabbccdd"
+    folder = root / "data/reports/board-break-intraday/live" / day / stage / rid
     folder.mkdir(parents=True)
     files = {"report.json": store.encode(d), "report.md": b"test"}
     for name, raw in files.items():
@@ -124,7 +162,7 @@ def make_tail(root, i=2, mutate=None):
             {
                 "schema": "board-break-intraday-manifest-v1",
                 "run_id": rid,
-                "stage": "tail",
+                "stage": stage,
                 "date": day,
                 "mode": "live",
                 "files": {name: store.sha(raw) for name, raw in files.items()},

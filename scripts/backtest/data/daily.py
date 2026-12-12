@@ -228,6 +228,7 @@ class DailySources(Sources):
             return self._daily(day, code)
         return None
 
+    @cached
     def factor(self, day, code):
         if day not in self._positions:
             return None

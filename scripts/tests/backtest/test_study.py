@@ -93,3 +93,36 @@ def test_fixed_universe_pairs_and_rank_ic(source):
         assert stats["rank_ic"]["t1"]["mean"] == pytest.approx(1)
         assert stats["rank_ic"]["t1"]["n"] == 1
         assert any(x["key"] == "pk1" for x in stats["groups"])
+
+
+def test_no_moving_zero_bar_to_future(source):
+    pytest.importorskip("vectorbt")
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        day = DAYS[1]
+        b = minute(day, "09:40")
+        b["rows"][7].update(vol=0.0, amount=0.0)
+        m.add_minutes(day, A, b, local(day, "09:41"), "ref", "09:40")
+        assert label(m, [stock(day)])[0]["m1"] is None
+        b["requested_at"] = day + "T09:39:30+08:00"
+        with pytest.raises(ValueError):
+            m.add_minutes(day, B, b, local(day, "09:41"), "early", "09:40")
+
+
+def test_formal_nonobserved_compared_only_with_archived_assessments():
+    from backtest.metrics.study import METRICS
+
+    stocks = [
+        replace(stock(DAYS[1]), observed=True, ai="观察"),
+        replace(stock(DAYS[1], B), observed=False, ai="观察", rank=2),
+        replace(stock(DAYS[1], "600001.SH"), observed=None, ai=None, rank=3),
+    ]
+    rows = [
+        {**dict.fromkeys(METRICS), "signal_id": s.key, "t1": i / 100}
+        for i, s in enumerate(stocks)
+    ]
+    stats = summarize(stocks, rows, 10)
+    assert next(x for x in stats["groups"] if x["key"] == "not-observed")["count"] == 1
+    assert next(x for x in stats["groups"] if x["key"] == "rejected")["count"] == 0
+    assert next(x for x in stats["contrasts"] if "非观察" in x["title"])["metrics"][
+        "t1"
+    ]["mean"] == pytest.approx(-0.01)

@@ -21,7 +21,9 @@ class Params(Strict):
     max_exposure: float = Field(0.8, gt=0, le=1, strict=True)
     stages: tuple[str, ...] = ()
     entry: Literal["next-window", "minute"] = "next-window"
-    cohort: Literal["pk", "mechanical", "all", "ranked", "observed", "rejected"] = "pk"
+    cohort: Literal[
+        "pk", "mechanical", "all", "ranked", "observed", "not-observed", "rejected"
+    ] = "pk"
     top_k: int = Field(3, ge=1, le=500, strict=True)
     hold: Literal[1, 2, 3, 5] = 2
     stop_loss: float | None = Field(None, gt=0, lt=1, strict=True)
@@ -95,6 +97,7 @@ class Request(Strict):
         if (
             a.isoformat() != self.start
             or b.isoformat() != self.end
+            or a.year < 1900
             or a > b
             or (b - a).days > 3660
         ):

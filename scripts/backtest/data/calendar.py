@@ -26,7 +26,8 @@ def sql_stamp(raw):
 def calendar(db, start, end, inputs):
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     if (
-        first > last
+        first.year < 1900
+        or first > last
         or (last - first).days > 3660
         or first.isoformat() != start
         or last.isoformat() != end

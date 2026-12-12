@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -199,9 +200,13 @@ class IntradaySources(DailySources):
             or block["volume_unit"] != "share"
             or block["amount_unit"] != "CNY"
             or not block["source"]
-            or not block.get("raw_sha256")
-            or at < local(day, cutoff)
-            or stamp(block["requested_at"]) > at
+            or not re.fullmatch(r"[0-9a-f]{64}", block.get("raw_sha256", ""))
+            or not local(day, cutoff) <= stamp(block["requested_at"]) <= at
+            or block.get("ts_code", code) != code
+            or any(
+                row.get("ts_code", code) != code or row.get("code", code) != code
+                for row in rows
+            )
         ):
             raise ValueError("分钟来源时点或单位不明")
         checked = data.normalize_minutes(

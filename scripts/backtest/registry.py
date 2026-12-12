@@ -147,7 +147,7 @@ def strategy(name):
     raise ValueError(f"未知策略 {name}")
 
 
-COHORTS = ("pk", "all", "ranked", "observed", "rejected", "mechanical")
+COHORTS = ("pk", "all", "ranked", "observed", "not-observed", "rejected", "mechanical")
 
 
 def shortlist(signals, cohort, top_k, *, include_partial=False):
@@ -174,6 +174,10 @@ def shortlist(signals, cohort, top_k, *, include_partial=False):
         elif cohort == "observed":
             selected.extend(
                 s for s in batch if s.observed is True and s.status == "complete"
+            )
+        elif cohort == "not-observed":
+            selected.extend(
+                s for s in batch if s.observed is False and s.status == "complete"
             )
         elif cohort == "rejected":
             selected.extend(

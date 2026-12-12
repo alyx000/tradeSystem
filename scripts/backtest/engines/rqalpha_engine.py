@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -145,7 +146,16 @@ class _Broker:
         # 不冻结两次。调用方已核对可卖昨仓数量，禁止平今。
         account = SimpleNamespace(cash=cash, calc_close_today_amount=lambda *args: 0)
         self.report = None
-        self.matcher.match(account, order, False)
+        # RQAlpha 6.5.1 内部两处 logbook.warn 已弃用，仅忽略这条上游兼容提示。
+        # 真实拒单和部分成交原因仍由 Order.message 原样保留。
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                r"^Use warning instead$",
+                DeprecationWarning,
+                module=r"^rqalpha\.model\.order$",
+            )
+            self.matcher.match(account, order, False)
         trade = self.report
         if not trade:
             if order.filled_quantity:

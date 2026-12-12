@@ -35,7 +35,7 @@ class _Lot:
     qty: int
     basis: float
     mark: float
-    factor: float
+    factor: float | None
     dividend: float = 0
     unlock: str = ""
     due: str = ""
@@ -104,16 +104,8 @@ class _Account:
             self.r.status = "partial"
 
     def _rights(self, day, code, pos):
-        factor = self.m.factor(day, code)
         event = self.actions.get((code, day))
-        if not factor:
-            self.gap(f"{day}/{code}", "权益因子缺失", invalid=True)
-            return
         if not event:
-            if not isclose(factor, pos.factor, abs_tol=1e-10, rel_tol=1e-10):
-                self.gap(
-                    f"{day}/{code}", "权益因子变化，缺登记与实际到账事件", invalid=True
-                )
             return
         new = pos.qty * event.multiplier
         if not isclose(new, round(new), rel_tol=0, abs_tol=1e-7) or (
@@ -122,9 +114,7 @@ class _Account:
             self.gap(f"{day}/{code}", "权益碎股或重叠事件无法结算", invalid=True)
             return
         estimated = (pos.mark - event.cash_per_share) / event.multiplier
-        if estimated <= 0 or not isclose(
-            estimated, pos.mark * pos.factor / factor, abs_tol=0.011, rel_tol=0
-        ):
+        if estimated <= 0:
             self.gap(f"{day}/{code}", "权益事件与价格因子不一致", invalid=True)
             return
         dividend = money(pos.qty * event.cash_per_share)
@@ -140,12 +130,13 @@ class _Account:
         )
         pos.qty = round(new)
         pos.dividend = money(pos.dividend + dividend)
-        pos.factor = factor
         pos.mark = estimated
         if event.multiplier != 1:
             pos.unlock = event.listing_day
 
     def morning(self, day):
+        self.windows = {}
+        self.before = {code: (p.mark, p.factor) for code, p in self.holdings.items()}
         self.occupied = set(self.holdings)
         for code, pos in self.holdings.items():
             if not pos.due and self.indices[day] - pos.index >= self.p.hold:
@@ -177,10 +168,16 @@ class _Account:
         if state.down is None or state.up is None:
             return Fill(reason="无可核实的当日限价"), True
         if side == "buy":
-            if state.st is None or not self.m.factor(day, s.code):
-                return Fill(reason="缺 ST 或权益状态"), True
-            if state.st:
-                return Fill(reason="实验排除当日 ST 开仓"), False
+            prior = self.m.shift(day, -1)
+            known = (
+                self.m.asof(local(day, "09:15")).status(prior, s.code)
+                if prior
+                else None
+            )
+            if not known or known.st is None or not known.listed:
+                return Fill(reason="缺盘前可知的上日 ST 或上市状态"), True
+            if known.st:
+                return Fill(reason="实验排除上一开放日 ST 开仓"), False
         if not window:
             return Fill(reason="缺可验证的成交窗口"), True
         if window.begin < s.available_at or window.end != ts:
@@ -244,6 +241,7 @@ class _Account:
         self.r.orders.append(order)
         if not fill.filled:
             return
+        self.windows[s.code] = (window, fill.price)
         amount = money(fill.price * fill.filled)
         realized = hold = None
         closed = False
@@ -263,7 +261,7 @@ class _Account:
                 fill.filled,
                 cost,
                 fill.price,
-                self.m.factor(day, s.code),
+                None,
             )
             self.cash = money(self.cash - cost)
             self.capacity = money(self.capacity - cost)
@@ -332,22 +330,76 @@ class _Account:
             if self.p.allocation == "equal"
             else self.p.initial_cash * self.p.weight
         )
-        # 不根据成交窗口的价格、缺失或可成交性重分预算。
+        # 先冻结整个窗口。拒单或只成交部分也不能影响同窗其它委托。
+        remaining = self.capacity
+        reserved = set(self.occupied)
+        plan = []
         for s in sorted(
             picks, key=lambda s: (s.available_at, s.rank or 10**6, s.strategy, s.code)
         ):
-            budget = money(min(self.capacity, target))
+            budget = money(min(remaining, target))
             qty = units(s.code, budget / s.price)
             blocked = (
                 "当日已有该代码敞口"
-                if s.code in self.occupied
+                if s.code in reserved
                 else "预算不足最小下单单位"
                 if not qty
                 else ""
             )
+            if not blocked:
+                remaining = money(remaining - budget)
+                reserved.add(s.code)
+            plan.append((s, qty, budget, blocked))
+        for s, qty, budget, blocked in plan:
             self.order(ts, match, s, "buy", qty, "signal", budget, blocked)
 
+    def _audit_day(self, day):
+        # 收盘后独立核对，包含刚刚卖清的证券。不得回写或改变当日委托。
+        for code in sorted(self.before.keys() | self.holdings.keys()):
+            factor = self.m.factor(day, code)
+            if not factor:
+                self.gap(f"{day}/{code}", "权益因子缺失", invalid=True)
+                return
+            if code in self.before:
+                mark, old = self.before[code]
+                event = self.actions.get((code, day))
+                if not event and not isclose(factor, old, abs_tol=1e-10, rel_tol=1e-10):
+                    self.gap(
+                        f"{day}/{code}",
+                        "权益因子变化，缺登记与实际到账事件",
+                        invalid=True,
+                    )
+                    return
+                if event and not isclose(
+                    (mark - event.cash_per_share) / event.multiplier,
+                    mark * old / factor,
+                    abs_tol=0.011,
+                    rel_tol=0,
+                ):
+                    self.gap(f"{day}/{code}", "权益事件与价格因子不一致", invalid=True)
+                    return
+            if code in self.holdings:
+                self.holdings[code].factor = factor
+            if code in self.windows:
+                window, price = self.windows[code]
+                bar = self.m.daily(day, code)
+                if (
+                    not bar
+                    or window.volume > bar.volume
+                    or window.volume * window.price > bar.amount + 1
+                    or any(
+                        v < bar.low - 0.005 or v > bar.high + 0.005
+                        for v in (window.start_price, window.price, window.last, price)
+                    )
+                ):
+                    self.gap(
+                        f"{day}/{code}", "成交窗口与同日日线行情无法核对", invalid=True
+                    )
+                    return
+
     def close(self, day):
+        if self.r.status != "invalid":
+            self._audit_day(day)
         if self.r.status == "invalid":
             self.r.equity.append(
                 {
@@ -373,15 +425,20 @@ class _Account:
                     )
                     return self.close(day)
                 continue
+            tomorrow = self.m.shift(day, 1)
+            if tomorrow and bar.available > local(tomorrow, "09:15"):
+                self.gap(
+                    f"{day}/{code}", "收盘证据未及时到达，次日预算不可用", invalid=True
+                )
+                return self.close(day)
             pos.mark = bar.close
-            if self.p.stop_loss and pos.mark * pos.qty + pos.dividend <= pos.basis * (
-                1 - self.p.stop_loss
+            if (
+                tomorrow
+                and self.p.stop_loss
+                and pos.mark * pos.qty + pos.dividend
+                <= pos.basis * (1 - self.p.stop_loss)
             ):
-                tomorrow = self.m.shift(day, 1)
-                if tomorrow and bar.available <= local(tomorrow, "09:15"):
-                    pos.stop_pending = True
-                elif tomorrow:
-                    self.gap(f"{day}/{code}", "收盘证据未及时到达，停止条件不可用")
+                pos.stop_pending = True
         value = money(sum(pos.qty * pos.mark for pos in self.holdings.values()))
         accrued = money(sum(x for _, x in self.claims))
         nav = money(value + self.cash + accrued)

@@ -72,3 +72,36 @@ def test_receipt_corruption_no_fallback(source):
     with Market(source, DAYS[0], DAYS[-1]) as m:
         assert m.daily(d, A) is None
         assert any(d in k for k in m.gaps)
+
+
+@pytest.mark.parametrize("invalid", ["time", "source", "pages"])
+def test_bad_membership_isolated_and_stale_aggregates_excluded(source, invalid):
+    import json
+
+    day = DAYS[1]
+    with sqlite3.connect(source / "data/trade.db") as db:
+        env = json.loads(
+            db.execute(
+                "SELECT raw_data FROM daily_market WHERE date=?", (day,)
+            ).fetchone()[0]
+        )
+        raw = env["raw_data"]
+        raw["indices"]["shanghai"]["status"] = "source_failed"
+        raw["total_volume"]["shanghai_billion"] = 1
+        raw["breadth"]["errors"] = ["bad"]
+        ev = raw["theme_launch"]["evidence"]
+        if invalid == "time":
+            ev["membership"]["fetched_at"] = DAYS[2] + "T18:35:00+08:00"
+        if invalid == "source":
+            ev["membership_source"] = "unknown"
+        if invalid == "pages":
+            ev["membership"]["themes"]["T.TI"]["pages"] = [3]
+        db.execute(
+            "UPDATE daily_market SET raw_data=? WHERE date=?", (json.dumps(env), day)
+        )
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        view = m.asof(stamp(DAYS[-1] + "T22:59:59+08:00"))
+        assert view.market(day) == {}
+        assert view.theme(day, "T.TI") is None
+        assert view.theme(DAYS[0], "T.TI") == {A}
+        assert m.benchmark(day) is None

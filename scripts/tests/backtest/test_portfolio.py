@@ -127,9 +127,11 @@ def test_locked_or_suspended_no_fictitious_fill(source, mode):
 
 
 def test_stop_is_prior_close_then_real_fill_not_trigger(source):
-    write_day(source / "data/reports", DAYS[2], [A, B], price=9.6)
+    write_day(source / "data/reports", DAYS[2], [A, B], price=9.6, high=10.1)
+    write_day(source / "data/reports", DAYS[3], [A, B], low=9.1)
     set_price(source, 3, 9.2)
     r = run(source, hold=3, stop_loss=0.03)
+    assert r.status == "complete", r.gaps
     assert r.trades[-1]["day"] == DAYS[3]
     assert r.trades[-1]["trigger"] == "stop"
     assert r.trades[-1]["price"] == 9.2
@@ -211,3 +213,55 @@ def test_filter_missing_and_partial_coverage(source):
     assert not run(
         source, [replace(stock(), amount_yi=19000)], min_amount_yi=20000
     ).trades
+
+
+def test_same_window_order_budget_cannot_depend_on_other_fill(source):
+    from .conftest import freeze
+
+    signals = [stock(), stock(code=B, strategy="s2")]
+    kwargs = {"allocation": "fixed", "weight": 0.75}
+    normal = run(source, signals, **kwargs)
+    for slot, qty in (("09:32", 10000), ("09:42", 110000)):
+        freeze(source / "data/reports", DAYS[2], slot, [B], DAYS[1], volume=qty)
+    unavailable = run(source, signals, **kwargs)
+    assert normal.orders[0]["filled"] > 0 and unavailable.orders[0]["filled"] == 0
+    for key in ("budget", "qty", "filled"):
+        assert normal.orders[1][key] == unavailable.orders[1][key]
+    assert unavailable.orders[1]["budget"] == 2500
+
+
+@pytest.mark.parametrize("i,allowed", [(1, False), (2, True)])
+def test_st_filter_only_uses_known_previous_status(source, i, allowed):
+    import hashlib
+    import sqlite3
+
+    with sqlite3.connect(source / "data/trade.db") as db:
+        row = db.execute(
+            "SELECT payload_json FROM raw_interface_payloads WHERE target_date=?",
+            (DAYS[i],),
+        ).fetchone()
+        raw = row[0].replace("600002.SH", A)
+        db.execute(
+            "UPDATE raw_interface_payloads SET payload_json=?,payload_hash=? WHERE target_date=?",
+            (raw, hashlib.sha256(raw.encode()).hexdigest(), DAYS[i]),
+        )
+    r = run(source)
+    assert bool(r.orders[0]["filled"]) == allowed
+
+
+def test_closed_lot_is_still_verified_against_market_on_sale_day(source):
+    set_price(source, 3, 9.2)
+    r = run(source)
+    assert len(r.trades) == 2 and r.trades[-1]["closed"]
+    assert r.status == "invalid" and r.equity[-1]["nav"] is None
+    assert "行情" in str(r.gaps)
+
+
+@pytest.mark.parametrize("factor", [0, "x"])
+@pytest.mark.parametrize("i", [2, 3])
+def test_bad_factor_only_blocks_eod_valuation(source, factor, i):
+    write_day(source / "data/reports", DAYS[i], [A, B], factor=factor)
+    r = run(source)
+    assert r.status == "invalid"
+    assert r.trades[0]["qty"] == 900
+    assert r.equity[-1]["nav"] is None

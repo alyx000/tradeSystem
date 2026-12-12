@@ -19,7 +19,9 @@ DAYS = [
 A, B = "600000.SH", "000001.SZ"
 
 
-def write_day(base, day, stocks, price=10.0, factor=1.0, suspended=()):
+def write_day(
+    base, day, stocks, price=10.0, factor=1.0, suspended=(), high=None, low=None
+):
     d = base / "volume-buildup/runs" / day
     (d / "cache").mkdir(parents=True, exist_ok=True)
     manifest = {"date": day, "source_sha256": {}, "source_receipts": []}
@@ -49,8 +51,8 @@ def write_day(base, day, stocks, price=10.0, factor=1.0, suspended=()):
             dict(
                 r,
                 open=price,
-                high=price + 0.1,
-                low=price - 0.1,
+                high=price + 0.1 if high is None else high,
+                low=price - 0.1 if low is None else low,
                 close=price,
                 vol=10000,
                 amount=1000 * price,
@@ -209,7 +211,24 @@ def source(tmp_path):
                 "themes": {
                     "T.TI": {
                         "status": "complete",
-                        "rows": [{"ts_code": "T.TI", "con_code": s} for s in stocks],
+                        "pages": [len(stocks) + 1, 0],
+                        "rows": [
+                            {
+                                "ts_code": "T.TI",
+                                "con_code": s,
+                                "con_name": "原始样本",
+                                "is_new": "Y",
+                            }
+                            for s in stocks
+                        ]
+                        + [
+                            {
+                                "ts_code": "T.TI",
+                                "con_code": "600018.SH",
+                                "con_name": "失效样本",
+                                "is_new": "N",
+                            }
+                        ],
                     }
                 },
             }
@@ -221,11 +240,28 @@ def source(tmp_path):
                         "trade_date": day,
                         "code": "000001.SH",
                         "close": 3000 + i,
+                        "_source": "tushare:index_daily",
                     }
                 },
-                "breadth": {"advance": 3, "decline": 1, "flat": 1, "total": 5},
-                "total_volume": {"total_billion": 12300},
-                "theme_launch": {"evidence": {"membership": theme}},
+                "breadth": {
+                    "_source": "tushare:daily",
+                    "advance": 3,
+                    "decline": 1,
+                    "flat": 1,
+                    "total": 5,
+                },
+                "total_volume": {
+                    "total_billion": 12300,
+                    "shanghai_billion": 6300,
+                    "shenzhen_billion": 6000,
+                    "_source": "tushare:index_daily",
+                },
+                "theme_launch": {
+                    "evidence": {
+                        "membership": theme,
+                        "membership_source": "tushare:ths_member:snapshot",
+                    }
+                },
             }
             env = {"date": day, "generated_at": day + "T20:01:00", "raw_data": raw}
             c.execute(

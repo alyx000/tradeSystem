@@ -81,6 +81,8 @@ def _parent(m, root, d, cutoff):
         or (d["status"] == "complete" and original["status"] != "complete")
     ):
         raise ValueError("开盘复核与上一开放日尾盘身份、规则或成员不符")
+    # 尾盘本身无上级批次。即使在回测预热区，也重验其模型、全量对局和原始时点。
+    _validate(m, root, original, made)
     return original
 
 
@@ -186,7 +188,7 @@ def _validate(m, root, d, made):
     ]
     prior = m.shift(day, -1)
     if (
-        day not in m.days
+        day not in m.axis
         or not prior
         or prior != d["previous_trade_day"]
         or d["context"]["as_of"] != prior
@@ -208,6 +210,10 @@ def _validate(m, root, d, made):
         raise ValueError("全体候选覆盖不符")
     parent = _parent(m, root, d, cutoff)
     ev = pk_evidence.build_evidence(d)
+    model = d["evaluation"]
+    collected_by = (
+        stamp(model["started_at"]) if model.get("status") == "complete" else finish
+    )
     for r, verified in zip(d["candidates"], ev["candidates"], strict=True):
         limit = d["rules"]["tail_max_pct"] if stage == "tail" else None
         if (
@@ -215,7 +221,7 @@ def _validate(m, root, d, made):
             or _gate(
                 stage, day, d.get("opening_price_rule"), r["price"], r["limits"], limit
             )
-            or not start <= stamp(r["minute"]["requested_at"]) <= finish
+            or not start <= stamp(r["minute"]["requested_at"]) <= collected_by
         ):
             raise ValueError("原始分钟与候选截止价格、采集时间或排除规则不符")
     ai = _model(d, start, finish, parent)
@@ -229,7 +235,7 @@ def _validate(m, root, d, made):
     return cutoff, start, ai, ranks, sector, pure, mechanical["rules_sha256"]
 
 
-def _preserve(m, book, d, batch, ref, made):
+def _preserve(book, d, batch, ref):
     """先记录三种角色与所有对局。任何后续验证失败均不能生成可选信号。"""
     for key, role in (
         ("candidates", "candidate"),
@@ -264,6 +270,9 @@ def _preserve(m, book, d, batch, ref, made):
                 "evidence": ref + "#pk/matches/" + str(match.get("id")),
             }
         )
+
+
+def _register(m, d, batch, ref, made):
     for row in d.get("candidates", []) + d.get("excluded", []):
         block = row.get("minute") or {}
         if block.get("status") == "complete" and block.get("rows"):
@@ -278,15 +287,27 @@ def _preserve(m, book, d, batch, ref, made):
 def _delivery(m, root, d, h):
     path = root / "delivery" / (d["date"] + "-" + d["stage"] + "-result.json")
     if not path.is_file():
-        return "missing"
+        return {"status": "missing"}
     try:
         receipt = m.read(path)
         if receipt["manifest_sha256"] != h:
             raise ValueError("发送回执属于其他批次")
-        return receipt["status"]
+        return {
+            k: receipt.get(k)
+            for k in (
+                "at",
+                "status",
+                "report_status",
+                "message_kind",
+                "pages_total",
+                "pages_attempted",
+                "pages_sent",
+                "pages_unattempted",
+            )
+        }
     except INVALID as exc:
         m.missing(m.relative(path), exc)
-        return "unverified"
+        return {"status": "unverified"}
 
 
 def _extract(m, book, root, path, duplicate):
@@ -326,6 +347,7 @@ def _extract(m, book, root, path, duplicate):
             rank_version=ranking.get("rules_sha256"),
             parent_sha=(d.get("parent") or {}).get("sha256"),
             source_gaps=original_gaps,
+            model_start=ev.get("started_at"),
             model_end=ev.get("finished_at"),
             model_status=ev.get("status"),
             provider=ev.get("provider"),
@@ -333,9 +355,9 @@ def _extract(m, book, root, path, duplicate):
             model_response_sha=ev.get("response_sha256"),
             delivery=_delivery(m, root, d, sha),
         )
-        if duplicate:
+        _preserve(book, d, key, ref)
+        if duplicate and d["status"] != "skipped":
             raise ValueError("同一时点有多份正式档案，暂不选取")
-        _preserve(m, book, d, key, ref, made)
         if d["status"] == "complete" and not d["candidate_coverage"]:
             raise ValueError("完整状态与候选覆盖相矛盾")
         if d["status"] not in ("complete", "partial") or not d["candidate_coverage"]:
@@ -398,6 +420,7 @@ def _extract(m, book, root, path, duplicate):
                     **facts,
                 )
             )
+        _register(m, d, key, ref, made)
         book.signals.extend(verified)
         meta.update(
             verified=True,
@@ -429,7 +452,18 @@ def replay(market):
             for p in sorted(stage.iterdir())
             if p.is_dir() and not p.name.startswith(".")
         ]
+        conflict = False
+        if len(paths) > 1:
+            try:
+                active = [
+                    path
+                    for path in paths
+                    if _load(market, path)[0]["status"] != "skipped"
+                ]
+                conflict = len(active) > 1
+            except INVALID:
+                conflict = True
         for path in paths:
-            _extract(market, book, root, path, len(paths) != 1)
+            _extract(market, book, root, path, conflict)
     book.signals.sort(key=lambda s: (s.available_at, s.batch))
     return book

@@ -127,3 +127,10 @@ def test_longer_samples_and_constant_denominators():
     assert math.isfinite(metrics["sortino"]) and math.isfinite(metrics["sharpe"])
     assert len(metrics["quarters"]) == 3 and len(metrics["years"]) == 2
     assert metrics["benchmark_return"] is None
+
+
+def test_negative_only_profit_factor_is_zero(source):
+    with Market(source, DAYS[0], DAYS[-1]) as market:
+        result = example(DAYS[1:4])
+        result.trades.pop()
+        assert evaluate(market, result, Params(initial_cash=1000))["profit_factor"] == 0

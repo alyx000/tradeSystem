@@ -51,20 +51,14 @@ def label(market, signals):
             "minute_end": None,
             "minute_start_price": None,
             **dict.fromkeys(METRICS),
-            **{f"t{n}_end": None for n in HORIZONS},
+            **{f"t{n}_end": None for n in (*HORIZONS, 4)},
+            "t4": None,
         }
         results.append(row)
         series = market.after(day, code, signal.available_at)
         if series:
             ref, bars = series
-            first = next(
-                (i for i, x in enumerate(bars) if x["vol"] > 0 and x["amount"] > 0),
-                None,
-            )
-            if first is not None and not any(
-                b["vol"] or b["amount"] for b in bars[:first]
-            ):
-                bars = bars[first:]
+            if market.first_minute(day, code, signal.available_at):
                 initial = bars[0]["open"]
                 row.update(
                     minute_source=ref,
@@ -100,7 +94,7 @@ def label(market, signals):
                 state = market.status(target, code)
                 if state and state.up is not None:
                     row["next_limit"] = int(abs(bar.close - state.up) < 0.005)
-            if n in HORIZONS:
+            if n in HORIZONS or n == 4:
                 row[f"t{n}_end"] = target
                 add(row, f"t{n}", signal.price, bar.close * ratio)
             high.append(bar.high * ratio)
@@ -196,6 +190,7 @@ def _contrasts(signals, by_key, seed):
     combos.extend(
         [
             ("pk", 1, "mechanical", "行业优先 Top1 − 纯量价 Top1"),
+            ("observed", 1, "not-observed", "正式观察 − 同榜非观察"),
             ("observed", 1, "rejected", "正式观察 − 明确不纳入"),
             ("observed", 1, "pk", "正式观察 − 同榜 PK Top1"),
             ("observed", 1, "mechanical", "正式观察 − 纯量价 Top1"),
@@ -280,6 +275,7 @@ def summarize(signals, rows, seed):
                 shortlist(comparable, "mechanical", k),
             )
         put("observed", "AI 正式观察", shortlist(board, "observed", 1))
+        put("not-observed", "AI 正式名单外", shortlist(board, "not-observed", 1))
         put("rejected", "AI 明确不纳入", shortlist(board, "rejected", 1))
         put("insufficient", "AI 证据不足", [s for s in board if s.ai == "证据不足"])
         put("ai-assessment", "归档 AI 判断为观察", [s for s in board if s.ai == "观察"])

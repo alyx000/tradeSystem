@@ -153,3 +153,93 @@ def test_legacy_snapshot_locator_uses_hash_checked_report(source):
     path.write_bytes(b"{}")
     with Market(source, DAYS[0], DAYS[-1]) as m:
         assert m.opening(day, A) is None
+
+
+def test_unverified_orderbook_cannot_supply_prices(source):
+    make_tail(source, mutate=lambda d: d["evaluation"].update(response_sha256="f" * 64))
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        book = strategy("board-break").replay(m)
+        assert len(book.population) == 2 and not book.signals
+        assert m.minute_series(DAYS[2], A) is None
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+def test_preserves_duplicate_batches_and_only_ignores_verified_skips(source, skipped):
+    import json
+
+    doc, folder = make_tail(source)
+    other = folder.with_name(folder.name[:-8] + "12345678")
+    other.mkdir()
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    manifest["run_id"] = other.name
+    if skipped:
+        doc.update(
+            status="skipped",
+            candidates=[],
+            excluded=[],
+            unverified=[],
+            pk={},
+            candidate_count=None,
+            candidate_coverage=False,
+            selected_codes=[],
+            universe_codes=[],
+            evaluation={"status": "not_run"},
+        )
+    raw = store.encode(doc)
+    (other / "report.json").write_bytes(raw)
+    (other / "report.md").write_bytes(b"test")
+    manifest["files"]["report.json"] = store.sha(raw)
+    (other / "manifest.json").write_bytes(store.encode(manifest))
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        book = strategy("board-break").replay(m)
+        assert len(book.population) == (2 if skipped else 4)
+        assert len(book.signals) == (2 if skipped else 0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "sha",
+        "parent_model",
+        "parent_time",
+        "early_model",
+        "dates",
+        "parent_selection",
+        None,
+    ],
+)
+def test_morning_revalidates_parent_even_before_experiment_start(source, bad):
+    def parent(report):
+        if bad == "parent_model":
+            report["evaluation"]["response_sha256"] = "a" * 64
+        if bad == "parent_time":
+            report["started_at"] = DAYS[2] + "T09:31:00+08:00"
+        if bad == "parent_selection":
+            report["selected_codes"] = []
+
+    _, folder = make_tail(source, mutate=parent)
+
+    def opening(report):
+        if bad == "early_model":
+            report["evaluation"]["started_at"] = DAYS[3] + "T09:35:01+08:00"
+        if bad == "sha":
+            report["parent"]["sha256"] = "b" * 64
+        if bad == "dates":
+            report["parent"]["baseline_date"] = DAYS[2]
+
+    make_tail(
+        source,
+        i=3,
+        stage="open-review-5m",
+        parent_path=folder / "manifest.json",
+        mutate=opening,
+    )
+    with Market(source, DAYS[3], DAYS[-1]) as m:
+        book = strategy("board-break").replay(m)
+        assert len(book.signals) == (0 if bad else 2), m.gaps
+        assert len(book.batches) == 1 and bool(book.batches[0]["verified"]) == (
+            bad is None
+        )
+        if not bad:
+            assert book.signals[0].observed
+            assert book.signals[0].parent == store.load(folder / "manifest.json")[1]
