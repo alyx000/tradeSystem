@@ -2,6 +2,18 @@
 
 本地实验只消费已存在的事实，不启动采集、在线模型、消息、调度、实盘扫描或交易写入。信号收益、模拟组合与历史留出使用不同分母。参数只用于研究。参见[资产审计](audit.md)、[逐项覆盖](coverage.md)、[技术选型与性能](selection.md)、[实施与验收](plan.md)。
 
+## 交付入口
+
+| 要核对的内容 | 文档 |
+| --- | --- |
+| 结论、回放、组合、滚动验证、风险 | [真实验收与性能](validation.md) |
+| 来源、覆盖与污染 | [资产审计](audit.md) · [日覆盖及原始边界](coverage.md) |
+| 引擎、交易限制、结构 | [技术选型](selection.md) · [架构图与数据适配](architecture.md) |
+| 新增策略与字段 | [策略开发指南](strategy-guide.md) · [API 和字段](api.md) |
+| 审查与处置 | [独立代码审查记录](review.md) |
+
+原实验、交付版回放、诊断和验证资料都只在本机。直接打开[本机离线总览](../../data/reports/backtest/index.html)，可查 24 份交付实验、净值和验证记录。每个实验都可从自己的 `config.json` 再执行。报告中使用的交易假设未经生产确认。
+
 ## 使用
 
 在隔离工作树中运行。系统 Python、生产 `scripts/requirements.txt` 和业务数据库均无需更改。[选型报告](selection.md)载有各引擎许可限制。以下命令限本地研究。
@@ -40,7 +52,6 @@ scripts/project-python -B scripts/main.py backtest compare --runs RUN_ID_1 RUN_I
 `manifest.json` 记录策略、历史规则、代码提交和摘要、框架版本、输入指纹、参数、成交假设、种子及逐文件摘要。`inputs.json` 列出相对证据路径和只读 SQLite 投影指纹。`batches.json` 保存原批次元信息，`data_coverage.json` 逐槽分列状态、来源、反馈缺口、过滤缺失、成交缺口和越界信号。`study.json` 是全量分组和本次参数入选的独立研究，`metrics.json` 区分信号与组合，`optimization.json` 仅在网格实验生成。Parquet 表包括信号、标签、候选角色、对局、订单、成交、权益、持仓与净值。`report.html` 与 `report.md` 离线可读。
 
 同源同参重放比较 `result_sha256`。该摘要覆盖结构化结果与输入清单，不含本次编号和显示层。清单自身的 `seal` 只用于检测意外改写，无外部签名保证。历史源若已丢失或更新，指纹可以发现差异，不能替代原始数据备份。
-
 
 ## 盘后策略与多策略组合
 

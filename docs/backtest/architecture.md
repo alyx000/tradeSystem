@@ -1,5 +1,7 @@
 # 本地回测架构与数据适配
 
+## 方案结论
+
 [判断] 在已有日线和可验签的真实策略归档上，先验证历史信号，单独验证带约束的组合。实验不注册生产策略，不持有实盘账户，也不负责补采。[使用与复跑](README.md) · [来源审计](audit.md) · [策略开发](strategy-guide.md) · [引擎取舍](selection.md)
 
 ## 数据流
@@ -10,7 +12,7 @@ flowchart TB
   Api -->|"标准输入，固定 --no-push"| Cli["scripts/main.py backtest"]
   Human["人工或 Agent"] --> Cli
   Cli --> Job["Job / Params / Grid<br/>同一套请求校验"]
-  Db["SQLite 只读快照<br/>SSE 日历、日级事实"] --> Data["Market / 逐日证据<br/>回执、版本、SHA256"]
+  Db[("SQLite 只读快照<br/>SSE 日历、日级事实")] --> Data["Market / 逐日证据<br/>回执、版本、SHA256"]
   Files["盘中原始快照、分钟<br/>日线、限价、停牌、因子"] --> Data
   Live["live 批次、模型原判<br/>盘后候选、启动和情绪证据"] --> Adapter["注册策略的回放适配器"]
   Job --> Adapter
@@ -29,6 +31,20 @@ flowchart TB
   Run --> Check["清单与逐文件核验"]
   Check --> Api
   Check --> Compare["CLI 对照与独立复算"]
+  subgraph Source["本地证据与可见性"]
+    Db
+    Files
+    Live
+    Data
+    PIT
+  end
+  subgraph Compute["研究与执行"]
+    Adapter
+    Book
+    Research
+    Broker
+    Fold
+  end
 ```
 
 - `scripts/main.py` 仅在直接运行 `backtest` 时跳过业务环境配置、文件日志和持仓分支。读取策略列表无需安装回测引擎。依赖放在工作树 Python 环境。实际运行先检查依赖。独立预览不加载其它业务路由。
