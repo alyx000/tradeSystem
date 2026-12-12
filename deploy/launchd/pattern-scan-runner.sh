@@ -36,4 +36,13 @@ set +a
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') pattern-scan daily start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set}"
 
-exec ./scripts/project-python scripts/main.py pattern-scan daily
+# 原扫描独立完成，保留其推送逻辑和退出码。三项试点只消费各自归档。
+scan_status=0
+(exec ./scripts/project-python scripts/main.py pattern-scan daily) || scan_status=$?
+if [ "${SHAPE_PILOT_DISABLED:-0}" != "1" ]; then
+    echo "===== $(date '+%Y-%m-%d %H:%M:%S') shape-pilot start ====="
+    echo "[env] OPENAI_API_KEY=${OPENAI_API_KEY:+set}"
+    ./scripts/project-python -B scripts/tools/shape_pilot.py scheduled --input-by launchd \
+        || echo "[shape-pilot] 复核存在缺口，请核对本地回执"
+fi
+exit "$scan_status"
