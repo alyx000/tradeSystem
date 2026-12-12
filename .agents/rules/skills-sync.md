@@ -242,6 +242,7 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 - [ ] 所有新增 CLI 子命令都已添加到依赖表
 - [ ] 所有重命名的命令已在表中更新
 - [ ] 所有删除的命令已从表中移除
+- [ ] 核对项目技能清单时，确认 Raindrop 的 `instrument-agent` 和 `setup-agent-replay` 未重复安装到仓库的 `.agents/skills/`
 - [ ] 新增 API 端点已添加到 API 依赖表
 - [ ] `main.py` 新增的 `ingest/plan/knowledge` 命令已同步到相关 skill
 - [ ] `review factor-*` 的双层评分、人工确认、严格 T+1、20 日影子指标及“不进入 TradeDraft”边界已同步到 `daily-review` / `sector-projection-analysis`

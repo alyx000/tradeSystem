@@ -388,7 +388,7 @@
 
 `repo-maintenance-workflows` 不绑定固定业务 API；入口保留授权边界、执行与验证要求，诊断/Review/对齐/巡检细节按需读取维护检查清单，并按 `.agents/rules/skills-sync.md` 核对索引与受影响文档。
 
-Raindrop 的 `instrument-agent` / `setup-agent-replay` 是官方 `raindrop-ai/workshop` 随 CLI 分发的通用工具，不作为本仓库团队 skill 发放。新机器需要时安装 Raindrop 后只运行 `raindrop setup --global`，由 `~/.raindrop/bundles/current/skills/` 安装到用户级 `~/.agents/skills/`；**不要在本仓库运行 `raindrop setup --local`**，否则会重新生成项目内重复 skill。截至 2026-07-19，本机 CLI 为 `0.1.12`，已核对的官方 `v0.1.15` 中两份 skill 内容仍一致。仓库 tracing 与 Workshop MCP 由 `Makefile`、`.mcp.json` 和运行时代码维护，不依赖项目内这两个向导。
+Raindrop 的 `instrument-agent` 和 `setup-agent-replay` 仅保留在用户级 `~/.agents/skills/`。新机器按需运行 `raindrop setup --global`。在仓库内运行 `raindrop setup --local` 会重新生成这两个重复入口。仓库的链路追踪和 Workshop MCP 由 `Makefile`、`.mcp.json` 和运行时代码维护，不依赖项目内的安装向导。
 
 ## 常用 API 总览（按需）
 
