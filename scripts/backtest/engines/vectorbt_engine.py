@@ -32,3 +32,38 @@ def simultaneous(pairs: list[tuple[float, float]]) -> list[float]:
     ):
         raise ArithmeticError("VectorBT 研究成交与独立比价不一致")
     return returns
+
+
+def grid_returns(columns: list[dict[str, float]]) -> list[float | None]:
+    """每组参数一列，每个有结果的日期投入一个单位。无杠杆、无复利的研究对照。"""
+    import vectorbt as vbt
+
+    days = sorted({d for values in columns for d in values})
+    if not days:
+        return [None] * len(columns)
+    prices = np.ones((len(days) * 2, len(columns)))
+    orders = np.zeros_like(prices)
+    for i, day in enumerate(days):
+        for j, col in enumerate(columns):
+            if day in col:
+                prices[i * 2 + 1, j] = 1 + col[day]
+                orders[i * 2 : i * 2 + 2, j] = (1, -1)
+    if not np.all(np.isfinite(prices) & (prices > 0)):
+        raise ValueError("网格收益窗异常")
+    pf = vbt.Portfolio.from_orders(
+        prices,
+        size=orders,
+        init_cash=len(days) + 1.0,
+        fees=0,
+        slippage=0,
+        cash_sharing=False,
+        allow_partial=False,
+        raise_reject=True,
+    )
+    pnl = np.atleast_1d(pf.total_profit())
+    if not np.allclose(pnl, [sum(c.values()) for c in columns], atol=1e-10, rtol=1e-10):
+        raise ArithmeticError("VectorBT 参数列与逐日收益不符")
+    return [
+        float(total) / len(col) if col else None
+        for total, col in zip(pnl, columns, strict=True)
+    ]
