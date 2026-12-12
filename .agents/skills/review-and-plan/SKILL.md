@@ -1,0 +1,135 @@
+---
+name: review-and-plan
+description: 协助用户完成「每日短线复盘（支持指定任意交易日，含多源数据核验、双线异动速查、实盘账本与主观思路整合、归档构建）」及「盘前完整交易预案（支持指定日期、防未来数据截断、隔夜外盘实时拉取、三套情景剧本与持仓执行清单）」。与重型 9 路 HTML 复盘（daily-review）解耦。
+---
+
+# Skill: 短线复盘与预案（review-and-plan）
+
+本 Skill 固化用户的高频短线研究闭环，**均支持指定任意交易日生成**，覆盖两个核心场景：
+
+1. **盘后短线复盘**（触发词：「生成今日复盘」「生成 `12-11` 复盘」「补做 `YYYY-MM-DD` 复盘」「生成今日手动复盘」「重新给我完整的一版」）
+2. **盘前完整预案**（触发词：「给我完整的预案」「生成今日盘前预案」「生成 `12-14` 预案」「今日交易预案」）
+
+> 与 `daily-review` 的边界：`daily-review` 负责 9 路多 Agent 正式 HTML（`data/reports/复盘_*.html`）及数据库八步表单；本 Skill 负责**人机协作的精炼短线复盘（落盘 `data/handwritten-review/`）**与**盘前实盘执行预案**，默认**不写** `daily_reviews`、`teacher_notes`、`trade_plans`、`watchlist` 或 `leader_tracking`，**不触发任何钉钉推送**。
+
+---
+
+## 指定日期与历史回溯边界
+
+- **任意交易日指定**：用户说「生成 `12-11` 复盘」「补做 `2026-12-05` 复盘」「生成 `12-14` 预案」时，将日期规范化为 `YYYY-MM-DD` 传入 `--date`；未指定日期时，盘后默认取当前最近 SSE 开放日，盘前默认取当日（若为休市日则取下一开放日并显式说明）。
+- **防未来数据原则**：
+  - 盘后 `post --date YYYY-MM-DD`：严格按 SSE 开放日历定位上一开放日 `P`，所有行情、连板、两融、开盘啦 ETF、双线异动、2y/10y 新高、龙虎榜、老师观点与 `trade_thesis` 均严格截至目标事实日 `T`；
+  - 同花顺 TZZB 历史日期查询：`queryMoneyHistory`、`queryDayProfitSummary`、`queryPnlSummary` 均传目标历史 `YYYYMMDD`；**注意 `queryStockPosition` 仅返回当前实时持仓，补做历史日期时不得把今日持仓冒充该日收盘持仓**，须明确标注口径或仅展示当日流水与盈亏；
+  - 盘前 `pre --date YYYY-MM-DD`：脚本对 `yfinance` 欧美隔夜资产严格截断 `< 目标日`、亚太早盘严格截断 `<= 目标日`，对 `trade_thesis` 仅取截至目标日盘前仍未关闭的持仓思路，确保历史回溯零未来数据泄露。
+
+---
+
+## 核心铁律（不可违背）
+
+1. **严格区分 `[事实]` 与 `[判断]`**，证据不足标待核，不补零、不跨日拼接、不给买卖建议或价格目标、不替用户判断是否看得懂。
+2. **两阶段人工确认门禁（盘后复盘）**：先输出完整草稿并列出待确认项（节点归属、跨日情绪核心增删、当日最票 5 只增删、完美交易），**必须等用户明确回复「确认录入」**后，才允许跑 Lint 并执行 `handwritten_review.py import` 与 `build`。
+3. **同花顺 TZZB 隐私红线**：实盘交易与持仓数据仅作本地复盘与盘前预案使用，**严禁在任何输出、归档文本或外部渠道暴露原始账户 ID（如 `fundKey`）**。
+4. **全文时间与表述红线**：全文所有事件一律写 **「具体日期＋北京时间」**（如 `12-10（周四）21:30 北京时间`），彻底禁用 `明晚 / 明晨 / 今夜 / 今早 / 明早 / 明日 / 明后天 / 本周五 / 下周一 / 下周 / 昨晚` 等相对时间词；异动空间一律写 **具体百分比与约束线**，禁用 `彻底松绑 / 涨停安全 / 彻底绕完 / 全面解绑` 等过度表述。
+5. **主营与概念标签严区分**：连板股与热门高标必须通过 Tushare `stock_company` 核对主营业务，明确区分主业与未核概念标签（如白色家电股挂「量子科技」标签），未核依据单列进「原文待核事项」；写任何「新高」必须经 2 年／10 年前复权历史高点核验。
+6. **大白话与高结构化防拥挤交付**：正文中一律使用「跨日情绪核心」「当日最票」「申万二级行业」等直白称谓，**禁用 `L1 / L2 / SW L2` 等晦涩缩写**；同时生成盘后复盘与盘前预案（或单份篇幅较长）时，**拆成独立 Markdown 文档（Artifact）输出**，不在聊天气泡堆砌长文与窄宽表；严格执行两份附录中的防拥挤分表与卡片化排版规范。
+
+---
+
+## 场景一：盘后短线复盘标准流程
+
+完整 14 条模板规范与格式要求见 [references/review-template-rules.md](references/review-template-rules.md)。
+
+### Step 1：一键拉取客观事实（只读）
+
+优先运行配套只读采集脚本（复用 `scripts/project-python`、`TushareProvider` 与 `TdxProvider`，绝不写库或推送）：
+
+```bash
+scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_plan.py post \
+  --date YYYY-MM-DD \
+  [--images /path/to/img1.jpg /path/to/img2.jpg /path/to/img3.jpg] \
+  [--l1 002086.SZ,688820.SH,...] \
+  [--extra 000555.SZ,...] \
+  [--out /tmp/review-YYYY-MM-DD.txt]
+```
+
+同步调用 **同花顺 TZZB MCP**（若已连接）拉取目标日实盘交易与盈亏：
+- 先 `promptAccountSelection`（如尚未获知账户绑定）获取真实账户参数（**严禁输出原始账户 ID**）；
+- 并行调用 `queryMoneyHistory`、`queryDayProfitSummary`、`queryPnlSummary`（当日实盘复盘可同时调用 `queryStockPosition`；历史补做日期不将实时持仓冒充历史持仓）。
+- 同步对照脚本拉出的 `data/trade.db` 中截至目标日的 `trade_thesis` / `thesis_review`（合并展示主观买入逻辑、交易定性与明确失效锚）。
+
+### Step 2：交叉核对上传配图与核心口径
+
+- 用户附送的复盘长图（如湖南人、看懂龙头股）**仅作题材归类与热点交叉参考，绝不直接抄表**；所有涨跌停计数、成交额、连板数、龙虎榜、新高均以 Tushare / `daily_market` / `TdxProvider` 实测为准，有口径差异必须并列披露。
+- 若脚本提示 `kaipanla-daily/YYYY-MM-DD/market-alerts.csv` 存在，逐项比对 Day 1 异动空间与 **出监管正反馈**（近 3 个开放日刚出监标的当日表现＋即将出监标的抢跑情况）。
+- 风格化章节严禁机械复读 `trend-leader` 池进出人数，必须综合脚本输出的市值分层、低价股效应、10cm/20cm 首板及连板溢价、断板次日反馈、炸板率与资金流向给出真实判断。
+
+### Step 3：输出草稿并等待用户修订确认
+
+- 按 [references/review-template-rules.md](references/review-template-rules.md) 输出高结构化清爽草稿（以独立 Markdown 文档呈现，保留全部 4 个标准 `## ` 标题：`前日锚点逐条验证`、`固定对象跨日反馈`、`次日具体条件`、`原文待核事项`，且严守标准 Markdown 以兼容 `handwritten_review.py` HTML 渲染），对话中仅附链接与 4 项人工待确认清单。
+- 若用户提出局部修订，先按要求重查数据（如重抓 TDX 或补拉新增老师观点），更新草稿供复核；**未收到「确认录入」前绝不落盘**。
+
+### Step 4：归档前静态 Lint 校验与正式落盘
+
+收到用户明确回复 **「确认录入」** 后：
+
+1. 将原文记录（含发起指令、上传配图 SHA-256、所有修订与确认项）写入 scratch `YYYY-MM-DD-source.txt`；将去除草稿引导语后的完整定稿写入 `YYYY-MM-DD-supplement.md`。
+2. 运行归档前 Lint 校验（返回码 0 才允许继续）：
+
+```bash
+scripts/project-python .agents/skills/review-and-plan/scripts/lint_review_doc.py \
+  --supplement /path/to/YYYY-MM-DD-supplement.md \
+  --source /path/to/YYYY-MM-DD-source.txt
+```
+
+3. 执行标准归档与构建并回读回执：
+
+```bash
+scripts/project-python scripts/tools/handwritten_review.py import \
+  --date YYYY-MM-DD \
+  --source-file /path/to/YYYY-MM-DD-source.txt \
+  --supplement-file /path/to/YYYY-MM-DD-supplement.md \
+  --input-by USER && \
+scripts/project-python scripts/tools/handwritten_review.py build --input-by USER && \
+cat data/handwritten-review/YYYY-MM-DD/receipt.json
+```
+
+> 若同日已归档且用户要求事后修订整理稿，**严禁覆盖原文**，改用 `handwritten_review.py amend --date YYYY-MM-DD --supplement-file NEW.md --expected-sha256 CURRENT_SHA --reason 原因 --input-by USER` 后重新 `build`。
+
+---
+
+## 场景二：盘前完整预案标准流程
+
+完整 6 大板块结构与编写细则见 [references/premarket-plan-rules.md](references/premarket-plan-rules.md)。
+
+### Step 1：拉取目标日盘前隔夜与实时数据（只读）
+
+**绝不直接照搬昨夜盘后结论**——盘前必须重新核验隔夜美股终值、亚太走势、最新两融与当日日历：
+
+```bash
+scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_plan.py pre \
+  --date YYYY-MM-DD
+```
+
+- 若隔夜美股/商品/VIX/DXY 出现剧烈异动（如主要指数单日涨跌 ≥1.5%、SOX ≥2.5%、VIX ≥15% 或重大宏微观事件），**必须同步用 `search_web` 查明真实催化导火索**（如某巨头财报/融资暂停/关税或政策突发），纳入盘前突发变量模块。
+- 若为当日实时盘前预案且需核对最新持仓与可用现金，可只读调用 TZZB MCP `queryStockPosition` 交叉核验（严禁输出原始账户 ID）。
+
+### Step 2：输出 6 大模块可执行预案（独立作战手册）
+
+按 [references/premarket-plan-rules.md](references/premarket-plan-rules.md) 以独立 Markdown 文档一次输出可直接放屏盯盘的作战手册（顶部配 30 秒总控卡与盘中决策流程图，末尾配可勾选分时段清单）：
+1. **盘前突发变量与当日时间锚**（隔夜外盘 × 中概映射 × 两融更新 × 当日指数调样/出监/海外事件具体北京时间）
+2. **大盘与量能三套情景剧本**（情景 A 外跌内强或放量突破 / 情景 B 分化震荡 / 情景 C 恐慌下杀防守）
+3. **现有持仓分优先级执行预案**（按处理紧迫度 P1→Pn 排序，退出锚严格对齐用户 `trade_thesis` 失效条件，标注减负后仓位推演）
+4. **四大核心观察方向与标的强弱锚**（结合上一开放日跨日情绪核心、当日最票、出监管正反馈、断板反包 PK 前排与隔夜外盘映射）
+5. **当日高标双线异动红线警戒速查表**（10 日 100% 与 30 日 200% 双线取小）
+6. **09:15–15:00 分时段执行清单与新开仓硬门槛**（高仓位或周五临近周末时优先做减法，严禁盘中情绪高潮追高）
+
+---
+
+## 参考附录与脚本
+
+| 文件 | 用途 |
+| --- | --- |
+| [references/review-template-rules.md](references/review-template-rules.md) | 盘后短线复盘 15 条永久规则（含防拥挤高结构化排版规范）、标准章节与核验口径 |
+| [references/premarket-plan-rules.md](references/premarket-plan-rules.md) | 盘前完整预案 6 大板块模板、盯盘作战手册排版与持仓对齐规范 |
+| [scripts/collect_review_plan.py](scripts/collect_review_plan.py) | 只读数据采集器（`post` / `pre` 双模式，支持任意 `--date` 与防未来数据截断） |
+| [scripts/lint_review_doc.py](scripts/lint_review_doc.py) | 归档前静态校验脚本（标题、相对时间词、异动夸大词、敏感字段、箭头上限） |

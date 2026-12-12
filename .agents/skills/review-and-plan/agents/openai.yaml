@@ -1,0 +1,4 @@
+interface:
+  display_name: "短线复盘与预案"
+  short_description: "支持指定任意交易日，拉取全量客观数据与实盘账本生成短线复盘草稿、双线异动速查及盘前完整预案，确认后归档"
+  default_prompt: "请用 $review-and-plan 生成指定交易日的短线复盘草稿（或盘前完整预案），严格区分事实与判断，确认录入前不落盘。"
