@@ -126,7 +126,7 @@ class Strategy:
 
 
 def strategies():
-    from .strategies import board_break
+    from .strategies import board_break, post
 
     return [
         Strategy(
@@ -136,7 +136,8 @@ def strategies():
             ("open-review-5m", "open-review", "tail"),
             "board-break-intraday/live",
             board_break.replay,
-        )
+        ),
+        *post.strategies(),
     ]
 
 

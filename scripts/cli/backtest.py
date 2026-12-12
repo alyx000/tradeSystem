@@ -209,9 +209,9 @@ def dispatch(args):
     if args.bt_command == "inspect":
         info = {
             "strategy": strategy(args.strategy).describe(),
-            "params": Params().model_dump(mode="json"),
+            "params": Params(cohort="pk" if args.strategy=="board-break" else "all").model_dump(mode="json"),
             "local_only": True,
-            "description": "只读本地档案。完整批次默认纳入，TopK 按全榜并列保留。",
+            "description": "只读本地档案。完整批次默认纳入，TopK 按全榜并列保留。" if args.strategy=="board-break" else "盘后名单仅选原候选，默认完整批次，次日窗口成交。",
         }
         if args.start is not None or args.end is not None:
             job = Job.model_validate(

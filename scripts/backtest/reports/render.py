@@ -113,6 +113,15 @@ def _story(doc, data):
                 f"显性费用 {num(m['fees'])} 元",
             ),
         ]
+    elif s["strategies"] != ["board-break"]:
+        cards += [
+            card("入选人次", num(s["selected"]), f"共 {c['signal_days']} 个信号日"),
+            card(
+                "已核验批次",
+                num(c["verified_batches"]),
+                f"覆盖 {c['securities']} 只证券",
+            ),
+        ]
     else:
         cards += [
             card(

@@ -27,7 +27,14 @@ STATUS = {
     "evidence_gap": "缺口",
     "invalid_nav": "估值异常",
 }
-SLOT = {"tail": "14:50", "open-review-5m": "09:35", "open-review": "09:40"}
+SLOT = {
+    "tail": "14:50",
+    "open-review-5m": "09:35",
+    "open-review": "09:40",
+    "post-leaders": "盘后候选稿",
+    "post-launch": "启动观察",
+    "post-emotion": "新增二板",
+}
 AXES = {
     "hold": "持有日",
     "top_k": "前 K 名",

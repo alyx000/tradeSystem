@@ -82,6 +82,19 @@ class Request(Strict):
     seed: int = Field(1212, ge=0, le=2**32 - 1, strict=True)
     params: Params = Params()
 
+    @model_validator(mode="before")
+    @classmethod
+    def defaults(cls, obj):
+        if (
+            isinstance(obj, dict)
+            and isinstance(obj.get("strategies"), (list, tuple))
+            and any(name != "board-break" for name in obj["strategies"])
+        ):
+            params = obj.get("params", {})
+            if isinstance(params, dict):
+                return {**obj, "params": {"cohort": "all", **params}}
+        return obj
+
     @model_validator(mode="after")
     def valid(self):
         if (
@@ -93,6 +106,13 @@ class Request(Strict):
         stages = {s for name in self.strategies for s in strategy(name).stages}
         if not set(self.params.stages) <= stages:
             raise ValueError("时槽不属于所选策略")
+        if self.strategies != ("board-break",):
+            if self.params.cohort != "all":
+                raise ValueError(
+                    "含盘后策略的实验使用全候选 all，不套用断板 PK 或 AI 分组"
+                )
+            if self.engine == "rqalpha" and self.params.entry != "next-window":
+                raise ValueError("盘后信号仅支持次日窗口成交")
         a, b = map(date.fromisoformat, (self.start, self.end))
         if (
             a.isoformat() != self.start

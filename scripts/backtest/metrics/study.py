@@ -256,7 +256,13 @@ def summarize(signals, rows, seed, *, selected=None):
     put("all", "完整批次全体", full)
     put("partial", "部分批次单列", [s for s in signals if s.status == "partial"])
     for name in sorted({s.strategy for s in signals}):
-        put(name, "策略 · " + name, [s for s in full if s.strategy == name])
+        put(name, "完整 · " + name, [s for s in full if s.strategy == name])
+        if name != "board-break":
+            put(
+                name + "-partial",
+                "部分 · " + name,
+                [s for s in signals if s.strategy == name and s.status == "partial"],
+            )
     if board or any(s.strategy == "board-break" for s in signals):
         for stage, title in (
             ("open-review-5m", "09:35"),

@@ -1,0 +1,254 @@
+"""盘后策略只读回放。测试样本只含公开字段。"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from hashlib import sha256
+
+import pytest
+from backtest.data.point_in_time import Market, local
+from backtest.registry import strategy
+from backtest.service import Job
+
+from .conftest import DAYS, A
+
+
+def dated(path, data, at):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = (
+        json.dumps(data, ensure_ascii=False) if isinstance(data, dict) else data
+    ).encode()
+    path.write_bytes(raw)
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    return sha256(raw).hexdigest()
+
+
+def proposal(root, *, mutate=None, ident="a" * 32):
+    day = DAYS[2]
+    folder = root / "data/reports/daily-leaders/runs" / day / ident
+    item = {
+        "code": "600000",
+        "stock": "甲公司",
+        "stock_code": "600000",
+        "sector": "银行",
+        "llm_role": "前排活跃",
+        "llm_rank": 1,
+    }
+    response = {
+        "甲公司|银行": {
+            "rank": 1,
+            "role": "前排活跃",
+            "reason": "量价活跃",
+            "risk_flags": [],
+        }
+    }
+    at = local(day, "20:35")
+    proposal = {
+        "date": day,
+        "run_id": ident,
+        "input_by": "unit",
+        "candidate_policy": {
+            "history_context_only": True,
+            "teacher_context_only": True,
+            "backups_observation_only": True,
+        },
+        "llm_status": {"ok": True},
+        "top_leaders": [item],
+        "backup_candidates": [],
+        "readiness": {
+            "status": "ready",
+            "trade_date": day,
+            "post_generated_at": day + "T20:00:00",
+            "quote_count": 5000,
+            "universe_count": 5020,
+        },
+        "llm_audit": {
+            "input_date": day,
+            "prompt_version": "daily-leaders-market-only-v3",
+            "prompt": "private raw",
+            "prompt_sha256": sha256(b"private raw").hexdigest(),
+            "started_at": day + "T20:25:00+08:00",
+            "completed_at": day + "T20:30:00+08:00",
+            "response_text": json.dumps(response, ensure_ascii=False),
+            "model": "test",
+            "provider": "archived",
+            "status": {"ok": True},
+        },
+    }
+    if mutate:
+        mutate(proposal)
+    files = {
+        "proposal.json": dated(folder / "proposal.json", proposal, at),
+        "proposal.md": dated(folder / "proposal.md", "test", at),
+    }
+    dated(
+        folder / "receipt.json",
+        {
+            "run_id": ident,
+            "date": day,
+            "created_at": at.isoformat(),
+            "input_by": "unit",
+            "sha256": files,
+        },
+        at,
+    )
+    return folder
+
+
+def test_post_time_and_default_all_without_ai_reexecution(source, monkeypatch):
+    import subprocess
+
+    proposal(source)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: pytest.fail("禁止重评"))
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        b = strategy("daily-leaders").replay(m)
+        assert len(b.signals) == 1, (b.batches, m.gaps)
+        s = b.signals[0]
+        assert s.available_at == local(DAYS[2], "21:00") > local(DAYS[2], "20:35")
+        assert s.rank == 1 and s.code == A and s.price == 10
+        assert s.origin == "archived_proposal"
+        assert s.status == "complete" and s.observed is None
+        assert "private raw" not in repr(b)
+    args = {
+        "start": DAYS[0],
+        "end": DAYS[-1],
+        "strategies": ["board-break", "daily-leaders"],
+    }
+    assert Job(**args).params.cohort == "all"
+    with pytest.raises(ValueError):
+        Job(**args, params={"cohort": "pk"})
+    with pytest.raises(ValueError):
+        Job(**args, engine="rqalpha", params={"entry": "minute"})
+
+
+@pytest.mark.parametrize(
+    "bad", ["hash", "date", "response", "clock", "duplicate", "failed"]
+)
+def test_daily_leaders_proposal_integrity(source, bad):
+    def corrupt(d):
+        if bad == "date":
+            d["readiness"]["trade_date"] = DAYS[-1]
+        if bad == "response":
+            d["top_leaders"][0]["llm_rank"] = 2
+        if bad == "clock":
+            d["llm_audit"]["completed_at"] = DAYS[3] + "T20:35:00+08:00"
+        if bad == "failed":
+            d["llm_status"] = {"ok": False}
+
+    folder = proposal(source, mutate=corrupt)
+    if bad == "hash":
+        (folder / "proposal.md").write_bytes(b"bad")
+    if bad == "duplicate":
+        proposal(source, ident="b" * 32)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        b = strategy("daily-leaders").replay(m)
+        assert not b.signals and b.batches and not b.batches[0]["verified"]
+
+
+def test_emotion_checks_contemporaneous_limit_chain_and_last_write(source):
+    day = DAYS[1]
+    r = {
+        "code": A,
+        "name": "示例",
+        "candidate_date": day,
+        "launch_date": DAYS[0],
+        "last_limit_up_date": day,
+        "launch_method": "limit_chain",
+        "max_height": 2,
+    }
+    doc = {
+        "date": day,
+        "definition": "非ST二连板自动发现；三板或当日连板高度前二自动晋级；复盘第5步人工核心合并",
+        "generated_at": day + "T20:45:00+08:00",
+        "new_candidates": [r],
+        "missing_dates": [DAYS[0]],
+        "source_errors": [],
+        "current_height": {"as_of": day},
+        "status": "partial",
+    }
+    with sqlite3.connect(source / "data/trade.db") as db:
+        raw = json.loads(
+            db.execute(
+                "select raw_data from daily_market where date=?", (day,)
+            ).fetchone()[0]
+        )
+        raw["raw_data"]["limit_up"] = {
+            "_source": "tushare:limit_list_d",
+            "count": 1,
+            "stocks": [{"code": A, "name": "示例", "limit_times": 2}],
+        }
+        db.execute(
+            "UPDATE daily_market SET raw_data=? WHERE date=?", (json.dumps(raw), day)
+        )
+    folder = source / "data/reports/emotion-leader"
+    at = local(day, "21:11")
+    dated(folder / (day + ".md"), "- 新增二连板候选：示例", at)
+    path = folder / (day + ".json")
+    dated(path, doc, at)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        b = strategy("emotion-leader").replay(m)
+        assert len(b.signals) == 1, (b.batches, m.gaps)
+        assert b.signals[0].status == "partial" and b.signals[0].available_at == at
+    dated(path, doc, local(DAYS[2], "08:45"))
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert not strategy("emotion-leader").replay(m).signals
+    r["max_height"] = 4
+    dated(path, doc, at)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert not strategy("emotion-leader").replay(m).signals
+
+
+def test_trend_only_dated_launch_not_pool_or_tracking(source):
+    from services.trend_leader.observations import LABELS
+    from services.trend_leader.review_evidence import SCHEMA
+
+    day = DAYS[2]
+    row = {
+        "code": "600000",
+        "name": "示例",
+        "trade_date": day,
+        "state": "launched",
+        "label": LABELS["launched"],
+        "status": "partial",
+        "launch_date": day,
+        "sector_support": {
+            "trade_date": day,
+            "status": "missing_data",
+            "supported": None,
+        },
+    }
+    other = {
+        **row,
+        "code": "000001",
+        "state": "tracking",
+        "launch_date": DAYS[1],
+        "label": LABELS["tracking"],
+    }
+    folder = source / "data/reports/trend-leader"
+    at = local(day, "21:22")
+    h = dated(folder / (day + ".md"), "dated report", at)
+    doc = {
+        "schema": SCHEMA,
+        "trade_date": day,
+        "generated_at": day + "T21:21:00+08:00",
+        "report_sha256": h,
+        "observations": [row, other],
+        "cards": [],
+        "source_gaps": [],
+        "status": "partial",
+        "coverage": {
+            "eligible": 2,
+            "collected": 0,
+            "not_collected": ["600000", "000001"],
+        },
+    }
+    dated(folder / (day + ".review.json"), doc, at)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        b = strategy("trend-leader").replay(m)
+        assert len(b.signals) == 1 and len(b.population) == 2, (b.batches, m.gaps)
+        assert b.signals[0].code == A and b.signals[0].status == "partial"
+    dated(folder / (day + ".md"), "replaced", at)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert not strategy("trend-leader").replay(m).signals

@@ -338,7 +338,12 @@ def study(s, t):
         "tail",
         "all",
     }
-    points = [(g["title"], g["metrics"]["t1"]) for g in groups if g["key"] in selected]
+    points = [
+        (g["title"], g["metrics"]["t1"])
+        for g in groups
+        if g["key"] in selected
+        or g["key"].startswith(("daily-leaders", "trend-leader", "emotion-leader"))
+    ]
     if any(r["n"] for _, r in points):
         body += "<h3>T+1 反馈分布</h3>" + intervals("T+1 信号反馈", points)
         body += '<p class="note">实心点与横线为均值和 95% 日期簇自助区间。空心点只有均值。样本构成不同，另见同榜对照。</p>'
