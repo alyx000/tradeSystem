@@ -282,6 +282,15 @@ def summary_for(doc):
     return result
 
 
+def existing_ids(root):
+    folder = _root(root)
+    return (
+        {p.name for p in folder.iterdir() if IDENTITY.fullmatch(p.name)}
+        if folder.is_dir()
+        else set()
+    )
+
+
 def list_runs(root, limit=50):
     root = _root(root)
     rows = []

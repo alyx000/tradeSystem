@@ -200,3 +200,74 @@ def test_shared_archived_views_and_cli_contract(source, app, monkeypatch):
     assert c.get(path).status_code == 404
     assert c.get(path + "/report").status_code == 404
     assert c.get(BASE + "/compare", params={"runs": [rid, rid2]}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ('"hold":1,"hold":2', 422),
+        ('"weight":NaN', 422),
+        ('"stop_loss":1e9999', 422),
+        ('"hold":2' + " " * 1048576, 413),
+    ],
+    ids=("duplicate", "nan", "infinite", "large"),
+)
+def test_reject_raw_json_before_normalization(app, monkeypatch, extra, expected):
+    from api.routes import backtest as bt
+
+    monkeypatch.setattr(bt, "invoke", lambda *a, **k: pytest.fail("无效实验不应启动"))
+    raw = (
+        '{"input_by":"USER","job":{"start":"2026-12-07","end":"2026-12-11","params":{'
+        + extra
+        + "}}}"
+    )
+    r = client_for(app).post(
+        BASE + "/runs",
+        content=raw.encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == expected
+
+
+def test_optimize_defaults_shared_between_model_and_http(app, monkeypatch):
+    from api.routes import backtest as bt
+    from backtest.service import Job
+
+    job = {"start": DAYS[0], "end": DAYS[-1], "operation": "optimize"}
+    assert Job(**job).engine == "rqalpha"
+    monkeypatch.setattr(bt, "_worker", lambda _, body: {"engine": body.job.engine})
+    r = client_for(app).post(BASE + "/runs", json={"input_by": "USER", "job": job})
+    assert r.status_code == 201 and r.json() == {"engine": "rqalpha"}
+
+
+def test_http_only_accepts_current_matching_receipt_and_real_gap(
+    app, monkeypatch, source
+):
+    optional()
+    from api.routes import backtest as bt
+    from backtest.reports import archive
+    from backtest.service import Job, execute
+
+    c = client_for(app)
+    response = None
+
+    def fake(argv, **kw):
+        nonlocal response
+        if mode != "replay":
+            info = execute(
+                source, archive.OUTPUT, Job.model_validate_json(kw["input"]), "USER"
+            )
+            assert info["status"] == "missing_data"
+            response = {**info, "local_only": True, "directory": "/private"}
+        if mode == "wrong_status":
+            response["status"] = "complete"
+        if mode == "wrong_count":
+            response["trades"] = 99
+        return CompletedProcess(
+            argv, 0 if mode == "wrong_rc" else 3, json.dumps(response).encode()
+        )
+
+    monkeypatch.setattr(bt, "invoke", fake)
+    for mode in ("valid", "replay", "wrong_status", "wrong_count", "wrong_rc"):
+        r = c.post(BASE + "/runs", json=ENVELOPE)
+        assert r.status_code == (201 if mode == "valid" else 502), mode

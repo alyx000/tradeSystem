@@ -10,13 +10,14 @@ from subprocess import run as invoke
 from threading import Lock
 from typing import Annotated
 
-from backtest.config import Strict
+from backtest.config import INCOMPLETE, Strict, parse_json
 from backtest.registry import strategies
 from backtest.reports import archive
 from backtest.service import Job, actor_name
 from backtest.workbench import present
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
+from fastapi.routing import APIRoute
 from pydantic import field_validator
 
 SINGLE = Lock()
@@ -47,8 +48,47 @@ def _local(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
 
 
+class JobRoute(APIRoute):
+    """在 FastAPI 将重复键折叠成一个值前，核对原始字节。限制也适用于分块请求。"""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+        if "POST" not in self.methods:
+            return handle
+
+        async def checked(request: Request):
+            if (
+                request.headers.get("content-type", "").split(";")[0].strip().lower()
+                != "application/json"
+            ):
+                raise HTTPException(415, "仅支持 JSON 实验配置")
+            buf = bytearray()
+            async for block in request.stream():
+                if len(buf) + len(block) > 1024 * 1024:
+                    raise HTTPException(413, "实验配置不能超过 1 MiB")
+                buf.extend(block)
+            try:
+                obj = parse_json(buf.decode("utf-8"))
+                # 严格 UTF-8 复编码，拒绝孤立的代理码位。
+                raw = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode()
+            except (ValueError, RecursionError, UnicodeError) as exc:
+                raise HTTPException(
+                    422, "JSON 配置无效，字段不能重复，数值必须有限"
+                ) from exc
+
+            async def receive():
+                return {"type": "http.request", "body": raw, "more_body": False}
+
+            return await handle(Request(request.scope, receive))
+
+        return checked
+
+
 router = APIRouter(
-    prefix="/api/backtest", tags=["backtest"], dependencies=[Depends(_local)]
+    route_class=JobRoute,
+    prefix="/api/backtest",
+    tags=["backtest"],
+    dependencies=[Depends(_local)],
 )
 
 
@@ -139,6 +179,7 @@ def _worker(source, body):
         "--json",
     ]
     try:
+        before = archive.existing_ids(archive.OUTPUT)
         result = invoke(
             argv,
             cwd=archive.ROOT,
@@ -149,7 +190,7 @@ def _worker(source, body):
         )
         if result.returncode not in (0, 2, 3):
             raise ValueError("工作进程异常退出")
-        payload = json.loads(result.stdout)
+        payload = parse_json(result.stdout)
         if result.returncode == 2:
             detail = payload.get("message", "")
             if not detail.startswith(
@@ -165,13 +206,18 @@ def _worker(source, body):
             ):
                 detail = "回测条件未通过，检查日期、训练窗长度、本地依赖及历史覆盖"
             raise HTTPException(422, detail[:160])
+        if payload["run_id"] in before:
+            raise ValueError("工作进程返回既有记录")
         run = archive.load(archive.OUTPUT, payload["run_id"])
         summary = archive.summary_for(run.manifest)
         if (
             payload.get("local_only") is not True
             or run.manifest["actor"] != body.input_by
             or run.json("config") != job.model_dump(mode="json")
-            or payload.get("result_sha256") != summary["result_sha256"]
+            or any(
+                key not in payload or payload[key] != v for key, v in summary.items()
+            )
+            or result.returncode != (3 if summary["status"] in INCOMPLETE else 0)
             or summary["status"] == "superseded"
         ):
             raise ValueError("实验回执与请求不符")

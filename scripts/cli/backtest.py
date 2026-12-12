@@ -127,16 +127,9 @@ _Config.add_constructor(
 )
 
 
-def _unique(pairs):
-    obj = {}
-    for k, v in pairs:
-        if k in obj:
-            raise ValueError("实验配置键不能重复")
-        obj[k] = v
-    return obj
-
-
 def _config(path):
+    from backtest.config import parse_json
+
     if path is None:
         return {}
     pipe = path == Path("-")
@@ -151,7 +144,7 @@ def _config(path):
         else:
             content = path.read_text(encoding="utf-8")
         raw = (
-            json.loads(content, object_pairs_hook=_unique)
+            parse_json(content)
             if pipe or path.suffix.lower() == ".json"
             else yaml.load(content, Loader=_Config)
         )
@@ -187,7 +180,6 @@ def _job(args):
         if value is not None:
             fields[k] = None if k == "stop_loss" and value == "off" else value
     if args.bt_command == "optimize":
-        obj.setdefault("engine", "rqalpha")
         grid = obj.setdefault("grid", {})
         if not isinstance(grid, dict):
             raise TypeError("grid 须为对象")
@@ -263,5 +255,7 @@ def handle_command(args):
             result, ensure_ascii=False, allow_nan=False, indent=None if args.json else 2
         )
     )
-    if result.get("status") in ("invalid", "source_failed", "missing_data"):
+    from backtest.config import INCOMPLETE
+
+    if result.get("status") in INCOMPLETE:
         raise SystemExit(3)

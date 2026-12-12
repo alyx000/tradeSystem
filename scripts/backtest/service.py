@@ -25,6 +25,17 @@ class Job(Request):
     grid: Grid | None = None
     actions: tuple[Action, ...] = ()
 
+    @model_validator(mode="before")
+    @classmethod
+    def engine_default(cls, obj):
+        if (
+            isinstance(obj, dict)
+            and obj.get("operation") == "optimize"
+            and "engine" not in obj
+        ):
+            return {**obj, "engine": "rqalpha"}
+        return obj
+
     @model_validator(mode="after")
     def validate_job(self):
         if self.operation == "run" and self.grid is not None:

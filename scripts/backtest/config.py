@@ -2,12 +2,38 @@
 
 from __future__ import annotations
 
+import json
+import math
 from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .registry import shortlist, strategy
+
+INCOMPLETE = frozenset({"invalid", "source_failed", "missing_data"})
+
+
+def _unique(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError("实验配置键不能重复")
+        obj[k] = v
+    return obj
+
+
+def _finite(raw):
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("实验数值必须有限")
+    return value
+
+
+def parse_json(data):
+    return json.loads(
+        data, object_pairs_hook=_unique, parse_float=_finite, parse_constant=_finite
+    )
 
 
 class Strict(BaseModel):
