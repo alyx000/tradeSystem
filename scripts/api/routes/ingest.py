@@ -120,3 +120,13 @@ def retry_ingest_groups(body: Optional[dict] = None):
         triggered_by="api",
         input_by=body.get("input_by"),
     )
+
+
+@router.get("/operations")
+def ingest_operations(date: str):
+    """只读面板，不提供远程补采操作。"""
+    from ingest.operations import overview
+    try:
+        return overview(date)
+    except ValueError as exc:
+        raise HTTPException(422, "日期须为 YYYY-MM-DD") from exc

@@ -155,7 +155,7 @@ def automation_check(directory):
 def read_plist(path):
     # 部分 macOS plist 含非标准 XML 注释，按系统原生语义解析，只输出到管道。
     return json.loads(subprocess.check_output(
-        ['/usr/bin/plutil', '-convert', 'json', '-o', '-', str(path)], stderr=subprocess.DEVNULL))
+        ['/usr/bin/plutil', '-convert', 'json', '-o', '-', str(path)], timeout=2, stderr=subprocess.DEVNULL))
 
 
 def schedule(data):
@@ -186,13 +186,15 @@ def loaded_arguments(output):
     return [line.strip() for line in match[1].splitlines() if line.strip()]
 
 
-def launch_check(repo, directory):
-    jobs = sorted(directory.glob(PREFIX + '*.plist'))
-    if not jobs:
-        raise ValueError('未发现项目调度配置')
-    issues = []
-    for path in jobs:
+def launch_jobs(repo, directory, *, only=None):
+    """只保留任务名和可公开的核验结果，不回传参数、环境或日志。"""
+    rows = []
+    for path in sorted(directory.glob(PREFIX + '*.plist')):
         label = path.stem
+        if only and label != PREFIX + only:
+            continue
+        row = dict(name=label[len(PREFIX):], check='未核验', state='未核验', exit_code=None)
+        rows.append(row)
         worktree = repo / '.worktrees/intraday-monitor-runtime' if label == PREFIX + 'intraday-monitor' else repo
         try:
             installed = read_plist(path)
@@ -200,17 +202,34 @@ def launch_check(repo, directory):
             if (installed['Label'] != label or template['Label'] != label
                     or installed['ProgramArguments'] != template['ProgramArguments']
                     or schedule(installed) != schedule(template)):
-                issues.append(label + ' 模板差异')
+                row['check'] = '模板差异'
                 continue
             output = subprocess.check_output(
                 ['/bin/launchctl', 'print', f'gui/{os.getuid()}/{label}'],
-                text=True, stderr=subprocess.DEVNULL)
+                text=True, stderr=subprocess.DEVNULL, timeout=2)
             if loaded_arguments(output) != installed['ProgramArguments']:
-                issues.append(label + ' 加载入口差异')
+                row['check'] = '加载入口差异'
             elif loaded_schedule(output) != schedule(installed):
-                issues.append(label + ' 加载时钟差异')
+                row['check'] = '加载时钟差异'
+            else:
+                row['check'] = '一致'
+            state = re.search(r"^\s*state = (.+)$", output, re.M)
+            last = re.search(r'^\s*last exit code = (-?\d+)\s*$', output, re.M)
+            if state:
+                row['state'] = {'running': '运行中', 'not running': '空闲',
+                                'waiting': '等待'}.get(state[1].strip(), '未核验')
+            if last:
+                row['exit_code'] = int(last[1])
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
-            issues.append(label + ' 未核验')
+            continue
+    return rows
+
+
+def launch_check(repo, directory):
+    jobs = launch_jobs(repo, directory)
+    if not jobs:
+        raise ValueError('未发现项目调度配置')
+    issues = [PREFIX + row['name'] + ' ' + row['check'] for row in jobs if row['check'] != '一致']
     return f'已安装 {len(jobs)} 项，入口与时钟核对通过 {len(jobs)-len(issues)} 项。' + '、'.join(issues), bool(issues)
 
 

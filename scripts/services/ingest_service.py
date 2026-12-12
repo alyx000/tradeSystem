@@ -34,6 +34,7 @@ from providers.base import DataResult
 class IngestService:
     db_path: str | None = None
     registry: Any | None = None
+    repair_only: bool = False
 
     def _classify_provider_error(self, error_message: str) -> tuple[str, int]:
         msg = str(error_message or "")
@@ -625,6 +626,10 @@ class IngestService:
         params = self._default_params(interface, target_date)
         with get_db(self.db_path) as conn:
             migrate(conn)
+            if self.repair_only:
+                from ingest.operations import claim
+                claim(conn, target_date, interface["interface_name"], input_by)
+                notes = "ops-repair:" + notes
             conn.execute(
                 """
                 INSERT INTO ingest_runs
@@ -671,6 +676,8 @@ class IngestService:
                 * 1000
             ),
         )
+        if self.repair_only:
+            notes = "ops-repair:" + notes
         with get_db(self.db_path) as conn:
             migrate(conn)
             conn.execute(
@@ -728,6 +735,7 @@ class IngestService:
         provider: str,
         params: dict[str, Any],
         result: DataResult,
+        repair_run_id: str | None = None,
     ) -> tuple[str, int]:
         rows = self._normalize_rows(result.data)
         payload = {
@@ -782,6 +790,21 @@ class IngestService:
             source_meta["query"] = {"request": dict(params), "snapshot_date": target_date}
         with get_db(self.db_path) as conn:
             migrate(conn)
+            if self.repair_only:
+                from ingest.operations import Blocked, has_payload
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                if not repair_run_id or conn.execute(
+                    """SELECT 1 FROM ingest_runs WHERE (biz_date=? OR target_date=?)
+                       AND status='running' AND run_id!=? LIMIT 1""",
+                    (target_date, target_date, repair_run_id),
+                ).fetchone():
+                    raise Blocked("出现并发采集，未保存新回包")
+                if has_payload(conn, target_date, interface["interface_name"]) or conn.execute(
+                    "SELECT 1 FROM raw_interface_payloads WHERE interface_name=? AND dedupe_key=?",
+                    (interface["interface_name"], dedupe_key),
+                ).fetchone():
+                    raise Blocked("补采期间出现回包，已保留原件")
             payload_status = "success" if rows else "empty"
             if interface["interface_name"] == "margin_detail":
                 from providers.margin_detail import preserve_previous_rows, verified_receipt
@@ -1377,7 +1400,25 @@ class IngestService:
             input_by=input_by,
             notes="Executing ingest interface",
         )
-        result = self._call_registered_interface(interface, target_date, params)
+        if self.repair_only:
+            from ingest.operations import Blocked
+            try:
+                result = self._call_registered_interface(interface, target_date, params)
+                if result.success and any(
+                    not isinstance(row, dict)
+                    or str(row.get("trade_date", "")) not in (target_date, target_date.replace("-", ""))
+                    for row in self._normalize_rows(result.data)
+                ):
+                    raise Blocked("补采回包缺少目标交易日或日期错位")
+                if result.success:
+                    dedupe_key, row_count = self._store_payload(
+                        interface, target_date, provider=result.source or interface["provider_method"],
+                        params=params, result=result, repair_run_id=run_id)
+            except Exception as exc:
+                message = str(exc) if isinstance(exc, Blocked) else "补采请求或存储异常"
+                result = DataResult(None, interface["provider_method"], error=message)
+        else:
+            result = self._call_registered_interface(interface, target_date, params)
         provider = result.source or interface["provider_method"]
         if not result.success:
             error_type, retryable = self._classify_provider_error(result.error)
@@ -1411,11 +1452,18 @@ class IngestService:
                 "error": result.error,
             })
 
-        dedupe_key, row_count = self._store_payload(interface, target_date, provider=provider, params=params, result=result)
-        snapshot_ids = self._derive_snapshots(interface, target_date=target_date, result=result)
-        entity_count = self._derive_fact_entities(interface, target_date=target_date, result=result)
+        if not self.repair_only:
+            dedupe_key, row_count = self._store_payload(interface, target_date, provider=provider, params=params, result=result)
         status = "success" if row_count > 0 else "empty"
         notes = "provider execution complete"
+        snapshot_ids, entity_count = [], 0
+        try:
+            snapshot_ids = self._derive_snapshots(interface, target_date=target_date, result=result)
+            entity_count = self._derive_fact_entities(interface, target_date=target_date, result=result)
+        except Exception:
+            if not self.repair_only:
+                raise
+            status, notes = "partial", "原始回包已保存，派生结果未核验"
         if interface["interface_name"] == "margin_detail":
             detail = json.loads(result.note)
             if detail["status"] == "partial":

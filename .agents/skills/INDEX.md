@@ -1,4 +1,6 @@
 
+2026-12-12 [运行健康](../../docs/operations-health.md)由 `GET /api/ingest/operations`、采集工作台与 `scripts/tools/ops_health.py` 共用。调整补采条件须同步 ingest-inspector、AGENTS.md 和接口回归测试。
+
 2026-12-12 盘后健康核验使用 `make ingest-health`，区分未执行、空回包、待披露与来源失败。复盘使用事实日回执。每日最票先按市场证据评选，老师观点单独对照。统一入口保留 `bottom-rebreak`、`shock-feedback`、`dram-price`，盘中监控保留规则管理与逐时段证据。东财数据源同时支持指数行情、指数分钟线和机构调研。
 
 2026-12-12 [盘面跟踪](../../docs/market-followup.md)使用 `scripts/tools/market_followup.py` 与 `services/market_followup`，由独立 launchd 采集，正式复盘②只读重算三项摘录。历史模式回看截至事实日，持仓原始理由、交易归因和卖出后回看仅在独立私人页展示。

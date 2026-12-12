@@ -106,6 +106,21 @@ export interface IngestHealthSummary {
   daily_failures: IngestHealthDailyFailure[]
 }
 
+export interface OperationsHealth {
+  date: string
+  checked_at: string
+  jobs: { name: string; state: string; check: string; exit_code: number | null }[]
+  steps: { name: string; exit_code: number }[]
+  coverage: {
+    status: string
+    verified: number
+    expected: number
+    issues: { interface: string; stage: string; reason: string; hold: string | null; last_success?: string | null; detail?: string }[]
+  } | null
+  repairs: { name: string; status: string; row_count: number; started_at: string }[]
+  gate: string | null
+}
+
 export interface IngestDashboardHealthSummary {
   core: IngestHealthSummary
   extended: IngestHealthSummary

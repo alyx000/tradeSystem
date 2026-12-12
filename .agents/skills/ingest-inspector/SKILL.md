@@ -19,6 +19,10 @@ version: "0.2"
 
 时激活此 skill。
 
+## 运行健康与受限补采
+
+工作日 20:40 的既有「盘后采集校验 Agent」核对原批次、确认无并发后，先用 `scripts/project-python -B scripts/tools/ops_health.py --date YYYY-MM-DD` 查看运行健康。原任务的默认盘后接口定向补采统一调用一次 `scripts/project-python -B scripts/tools/ops_health.py --date YYYY-MM-DD --repair --input-by codex_automation`，以回读结果验收。跳过、失败或部分完成的接口不得再次逐项重试。保留原有专项归档检查、允许的独立指标补采、最终复验及禁推送边界。仅限当日上海时间 20:40 至 22:00 前，禁止补跑整批。见[运行健康](../../../docs/operations-health.md)。
+
 ## 优先入口
 
 优先使用仓库根目录：

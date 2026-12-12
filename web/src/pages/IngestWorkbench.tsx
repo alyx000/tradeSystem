@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api'
+import OperationsPanel from '../components/OperationsPanel'
 import { localDateString } from '../lib/date'
 import {
   getIngestHealthStatus,
@@ -129,6 +130,7 @@ export default function IngestWorkbench() {
     onSuccess: (result: IngestRunStageResult) => {
       setError(null)
       setFeedback(`已执行阶段：${result.stage_label || stageLabel(result.stage)}，记录 ${result.recorded_runs} 条运行`)
+      queryClient.invalidateQueries({ queryKey: ['ingest-operations'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-inspect'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-retry'] })
     },
@@ -146,6 +148,7 @@ export default function IngestWorkbench() {
       setFeedback(
         `已执行接口：${result.run.interface_label || shortInterfaceMeaning(result.name, meta?.notes)}（${result.name}），状态 ${result.run.status_label || statusLabel(result.run.status)}`
       )
+      queryClient.invalidateQueries({ queryKey: ['ingest-operations'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-inspect'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-retry'] })
     },
@@ -163,6 +166,7 @@ export default function IngestWorkbench() {
       setFeedback(
         `已重跑接口：${result.run.interface_label || shortInterfaceMeaning(result.name, meta?.notes)}（${result.name}），状态 ${result.run.status_label || statusLabel(result.run.status)}`
       )
+      queryClient.invalidateQueries({ queryKey: ['ingest-operations'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-inspect'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-retry'] })
     },
@@ -177,6 +181,7 @@ export default function IngestWorkbench() {
     onSuccess: (result: IngestReconcileResult) => {
       setError(null)
       setFeedback(`已清理陈旧运行：${result.reconciled_count ?? 0} 条（阈值 ${result.stale_minutes} 分钟）`)
+      queryClient.invalidateQueries({ queryKey: ['ingest-operations'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-inspect'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-retry'] })
     },
@@ -193,6 +198,7 @@ export default function IngestWorkbench() {
       setFeedback(
         `已批量重跑待重试项：尝试 ${result.attempted_groups ?? 0} 组，关闭旧错误 ${result.resolved_errors ?? 0} 条`
       )
+      queryClient.invalidateQueries({ queryKey: ['ingest-operations'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-inspect'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-retry'] })
     },
@@ -338,6 +344,8 @@ export default function IngestWorkbench() {
           {copiedLinkKey === 'current-view' ? '已复制' : '复制当前视图链接'}
         </button>
       </div>
+
+      <OperationsPanel date={date} />
 
       <div className="bg-white border border-gray-200 rounded-lg p-4">
         <div className="flex items-center justify-between gap-3 mb-3">

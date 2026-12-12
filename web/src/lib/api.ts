@@ -18,6 +18,7 @@ import type {
   IngestRetryRunInput,
   IngestRetryRunResult,
   IngestHealthSummary,
+  OperationsHealth,
   IngestRunRecord,
   IngestRunInterfaceInput,
   IngestRunInterfaceResult,
@@ -280,6 +281,8 @@ export const api = {
     request<PlanReviewRecord>(`/plans/${planId}/review`, { method: 'POST', body: JSON.stringify(data) }),
 
   // Ingest
+  getOperationsHealth: (date: string) =>
+    request<OperationsHealth>(`/ingest/operations?date=${encodeURIComponent(date)}`),
   listIngestInterfaces: () =>
     request<IngestInterfaceRecord[]>('/ingest/interfaces'),
   inspectIngest: (date: string, interfaceName?: string | null, stage?: string | null) => {
