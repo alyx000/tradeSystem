@@ -65,6 +65,6 @@ scripts/project-python -B scripts/tools/backtest_workbench.py --source-root /Use
 ```
 
 - `GET /api/backtest/strategies` 返回本地策略、回放版本、时段和安装版本。`GET /api/backtest/runs?limit=50` 返回清单列表，核验范围为清单本身。
-- `POST /api/backtest/runs` 接收 `{"input_by":"USER","job":{"strategies":["board-break"],"operation":"run","start":"2026-11-26","end":"2026-12-11","engine":"rqalpha","params":{"cohort":"pk","top_k":3}}}`。`operation` 也可设为 `optimize` 并传 `grid`。仅服务器指定数据根。内部启动隔离标准 CLI，`--config -` 只接受 1 MiB 内的 JSON 标准输入，不接收配置路径、可执行命令、推送或目录字段。单个应用进程串行运行，忙时返回 409。收到 201 表示独立实验包通过校验，须再核 `status` 和数据缺口。连接中断先查记录，避免重复提交。
+- `POST /api/backtest/runs` 接收 `{"input_by":"USER","job":{"strategies":["board-break"],"operation":"run","start":"2026-11-26","end":"2026-12-11","engine":"rqalpha","params":{"cohort":"pk","top_k":3}}}`。`operation` 也可设为 `optimize` 并传 `grid`，此时省略 `engine` 自动选择 `rqalpha`。请求整体限 1 MiB，拒绝重复字段和非有限数值。仅服务器指定数据根。内部启动隔离标准 CLI，`--config -` 只接受 1 MiB 内的 JSON 标准输入，不接收配置路径、可执行命令、推送或目录字段。单个应用进程串行运行，忙时返回 409。收到 201 表示已核对本次新建实验、身份、配置、全部文件摘要、结果状态与退出码，须再核 `status` 和数据缺口。连接中断先查记录，避免重复提交。
 - `GET /api/backtest/runs/{run_id}` 返回逐文件核验后的摘要、参数、版本、分组、覆盖、组合表和滚动验证摘要。`GET /api/backtest/runs/{run_id}/report` 打开同一份离线 HTML。`GET /api/backtest/compare?runs=ID1&runs=ID2` 使用与 CLI 相同的核验及可比性判定。
 - 仅支持回环连接、本机请求域和本机页面来源。只在受信任的本机使用，不经反向代理对外发布。回测详情和 HTML 不输出请求者、原模型提示词、账户或真实账本。Agent 执行研究使用 CLI。

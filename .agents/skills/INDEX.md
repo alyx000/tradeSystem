@@ -356,7 +356,7 @@
 | `ingest-inspector` | `/api/ingest/run-interface` | POST | 运行单接口采集 |
 | `ingest-inspector` | `/api/ingest/retry` | GET | 查看待重试分组摘要 |
 | `market-tasks` | `/api/backtest/strategies` | GET | 本地策略、版本与阶段 |
-| `market-tasks` | `/api/backtest/runs` | GET/POST | 查清单或通过标准 CLI 创建本机实验 |
+| `market-tasks` | `/api/backtest/runs` | GET/POST | 仅本机，查清单或以 input_by 与 job 创建实验，JSON 限 1 MiB，须核验本次新归档 |
 | `market-tasks` | `/api/backtest/runs/{run_id}`、`/api/backtest/runs/{run_id}/report` | GET | 已核对清单与文件摘要的详情及本地报告 |
 | `market-tasks` | `/api/backtest/compare` | GET | 比较日期范围、样本、来源、版本和撮合假设 |
 | `market-tasks` | `/api/regulatory-monitor?date=YYYY-MM-DD` | GET | 保留的监管异动兼容查询接口，读取旧结构数据 |
