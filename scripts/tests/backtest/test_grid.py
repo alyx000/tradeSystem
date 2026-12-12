@@ -1,4 +1,5 @@
 import copy
+from importlib.util import find_spec
 
 import pytest
 from backtest.config import Params
@@ -30,7 +31,8 @@ def test_purge_only_before_horizon_and_grid_size_limits():
 
 def test_oos_never_influences_selected_training_model(source):
     pytest.importorskip("vectorbt")
-    pytest.importorskip("rqalpha")
+    if find_spec("rqalpha") is None:
+        pytest.skip("可选依赖")
     from backtest.metrics.study import label
     from backtest.registry import strategy
 
@@ -102,7 +104,8 @@ def test_consistent_comparison_requires_all_folds_and_explicit_reasons():
 )
 def test_window_gate_checks_missing_slots_and_preserves_true_empty(source, case):
     pytest.importorskip("vectorbt")
-    pytest.importorskip("rqalpha")
+    if find_spec("rqalpha") is None:
+        pytest.skip("可选依赖")
     from backtest.metrics.study import label
     from backtest.registry import strategy
     from backtest.reports.coverage import describe

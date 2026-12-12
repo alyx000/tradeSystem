@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+from importlib.util import find_spec
 
 import pytest
 
@@ -20,7 +21,8 @@ def job(**overrides):
 
 def optional():
     for package in ("vectorbt", "rqalpha", "pyarrow"):
-        pytest.importorskip(package)
+        if find_spec(package) is None:
+            pytest.skip("可选依赖")
 
 
 def test_five_ten_pair_and_slots_count_archive_absence_separately(source):

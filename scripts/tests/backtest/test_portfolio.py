@@ -1,4 +1,5 @@
 from dataclasses import replace
+from importlib.util import find_spec
 
 import pytest
 from backtest.config import Params
@@ -10,9 +11,7 @@ from backtest.registry import Signal
 from .conftest import DAYS, A, B, freeze, write_day
 from .fixture_board import minute
 
-pytestmark = pytest.mark.skipif(
-    __import__("importlib").util.find_spec("rqalpha") is None, reason="独立回测依赖"
-)
+pytestmark = pytest.mark.skipif(find_spec("rqalpha") is None, reason="独立回测依赖")
 
 
 def stock(i=1, code=A, strategy="board-break"):

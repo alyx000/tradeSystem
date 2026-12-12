@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -56,7 +57,8 @@ def test_architecture_parser_isolated_and_reject_push():
 
 
 def test_cli_config_and_round_trip(source, tmp_path, monkeypatch, capsys):
-    pytest.importorskip("rqalpha")
+    if find_spec("rqalpha") is None:
+        pytest.skip("可选依赖")
     pytest.importorskip("vectorbt")
     pytest.importorskip("pyarrow")
     import runpy

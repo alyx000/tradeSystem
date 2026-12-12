@@ -6,11 +6,12 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 
 
 def money(x) -> float:
-    return float(Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    with localcontext(Context(prec=34)):
+        return float(Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def lot(code: str) -> tuple[int, int, str]:
@@ -46,18 +47,19 @@ class Fees:
             or notional <= 0
         ):
             raise ValueError("仅支持 2023 年起的 A 股买卖")
-        value = Decimal(str(money(notional)))
-        stamp = Decimal("0.001" if day < "2023-08-28" else "0.0005")
-        return (
-            money(
-                max(
-                    Decimal(str(self.minimum)),
-                    value * Decimal(str(self.commission_bps)) / 10000,
-                )
-            ),
-            money(value * stamp) if side == "sell" else 0.0,
-            money(value * Decimal("0.00001")),
-        )
+        with localcontext(Context(prec=34)):
+            value = Decimal(str(money(notional)))
+            stamp = Decimal("0.001" if day < "2023-08-28" else "0.0005")
+            return (
+                money(
+                    max(
+                        Decimal(str(self.minimum)),
+                        value * Decimal(str(self.commission_bps)) / 10000,
+                    )
+                ),
+                money(value * stamp) if side == "sell" else 0.0,
+                money(value * Decimal("0.00001")),
+            )
 
 
 @dataclass(frozen=True)

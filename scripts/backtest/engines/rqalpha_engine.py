@@ -5,20 +5,26 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Context, Decimal, localcontext
 from functools import lru_cache
 from threading import RLock
 from types import SimpleNamespace
 
 from backtest.execution.rules import Fees, Fill, Quote, lot, money, units
-from rqalpha.const import INSTRUMENT_TYPE, MATCHING_TYPE, POSITION_EFFECT, SIDE
-from rqalpha.core.events import EVENT, Event
-from rqalpha.core.executor import Executor
-from rqalpha.environment import Environment
-from rqalpha.interface import TransactionCost
-from rqalpha.mod.rqalpha_mod_sys_simulation.matcher.bar_matcher import DefaultBarMatcher
-from rqalpha.model.instrument import Instrument
-from rqalpha.model.order import MarketOrder, Order
+
+# 6.5.1 的 api_stock 在导入时会把当前 Decimal 精度设成 10。
+# 不能影响调用方、其它 API 请求或独立对账器。
+with localcontext():
+    from rqalpha.const import INSTRUMENT_TYPE, MATCHING_TYPE, POSITION_EFFECT, SIDE
+    from rqalpha.core.events import EVENT, Event
+    from rqalpha.core.executor import Executor
+    from rqalpha.environment import Environment
+    from rqalpha.interface import TransactionCost
+    from rqalpha.mod.rqalpha_mod_sys_simulation.matcher.bar_matcher import (
+        DefaultBarMatcher,
+    )
+    from rqalpha.model.instrument import Instrument
+    from rqalpha.model.order import MarketOrder, Order
 
 _LOCK = RLock()
 Match = Callable[[Quote, str, int, float], Fill]
@@ -198,7 +204,7 @@ def replay(
         frequency="1m",
         round_price=False,
     )
-    with _LOCK:
+    with _LOCK, localcontext(Context(prec=34)):
         old = Environment._env
         try:
             env = Environment(
