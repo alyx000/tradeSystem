@@ -138,7 +138,51 @@ def _canonical_name(name, code, by_name):
     return None
 
 
-def _handwritten(entry, by_name):
+def _finalized_cores(entry, by_name, cores, gaps):
+    """新版分层表只认原文逐一列出的定稿名单，代码必须与事前证券表完全相符。"""
+    fixed = entry['sections']['固定对象跨日反馈']
+    for tier, title, label, pattern in (
+        ('L1', '情绪核心', '手写L1情绪核心',
+         r'[-*]?\s*L1\s*情绪核心[：:](?:[^\n]*[，,；;])?[ \t]*定稿\s*(\d+)\s*只[（(]([^（）()]+)[）)]'),
+        ('L2', '最', '手写确认L2最票',
+         r'[-*]?\s*L2\s*最定稿\s*(\d+)\s*只[：:]([^；;。\n]+)'),
+    ):
+        matches = re.findall(r'^[ \t]*' + pattern + r'[；;。]?[ \t]*$', entry['raw'], re.M)
+        if not matches:
+            continue
+        if len(matches) != 1:
+            gaps.append(f'{tier} 存在多份定稿名单，未采用')
+            continue
+        count, roster = matches[0]
+        names = [name.strip() for name in roster.split('、')]
+        if not all(names) or len(set(names)) != len(names) or str(len(names)) != count:
+            gaps.append(f'{tier} 定稿名单数量或名称未核验')
+            continue
+        verified = set()
+        body = _subsection(fixed, rf'(?:\d+[）)])?{title}[（(]{tier}\b')
+        column = None
+        for line in body.splitlines():
+            if not line.startswith('|'):
+                column = None
+                continue
+            cells = [c.strip().replace('**', '').replace('`', '') for c in line.strip('|').split('|')]
+            if '股票' in cells:
+                column = (0 if tier == 'L1' and cells[:2] == ['股票', '节点与标签'] else
+                          2 if tier == 'L2' and cells[:3] == ['序号', '角色', '股票'] else None)
+                continue
+            if column is None or len(cells) <= column:
+                continue
+            matched = re.fullmatch(r'(\S+)\s+(\d{6}\.(?:SH|SZ|BJ))', cells[column])
+            if matched and matched[1] in names and _canonical_name(*matched.groups(), by_name):
+                verified.add(matched[1])
+                roles = cores.setdefault(matched[2], [])
+                if label not in roles:
+                    roles.append(label)
+        if len(verified) < len(names):
+            gaps.append(f'{tier} 定稿名单中 {len(names)-len(verified)} 只未通过分层表及证券身份核验')
+
+
+def _handwritten(entry, by_name, *, gaps=None):
     fixed = entry['sections']['固定对象跨日反馈']
     raw = entry['raw']
     l1 = _affirmed(raw, r'(?:L1\s*)?情绪核心')
@@ -169,6 +213,7 @@ def _handwritten(entry, by_name):
                                         and not re.search(r'情绪|反包|异动|监[控管]|核心|最高|连板', tag)]
                     if _explicit_name(name, l2):
                         cores.setdefault(code, []).append('手写确认L2最票')
+    _finalized_cores(entry, by_name, cores, gaps if gaps is not None else [])
     for line in entry['sections'].get('次日具体条件', '').splitlines():
         cells = [part.strip() for part in line.strip('|').split('|')]
         identity = re.fullmatch(r'(?:[\w-]+\s+)?([^\s|]+)\s+`?(\d{6}\.(?:SH|SZ|BJ))`?', cells[0])
@@ -324,7 +369,7 @@ def build_universe(conn, day, *, archive_root=DEFAULT_ARCHIVE, cutoff_time=time(
         meta = entry['meta']
         if datetime.fromisoformat(meta['recorded_at']).astimezone(TZ).date().isoformat() < prior:
             raise ValueError('前夜手写稿记录早于其事实日')
-        cores, proposed, manual_groups = _handwritten(entry, by_name)
+        cores, proposed, manual_groups = _handwritten(entry, by_name, gaps=gaps)
         src['handwritten'] = {k: meta[k] for k in ('recorded_at', 'source_sha256', 'supplement_sha256')}
         src['handwritten'].update(date=prior, revision=meta.get('revision', 0))
         if not cores:

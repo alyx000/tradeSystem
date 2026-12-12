@@ -196,3 +196,23 @@ def test_earlier_live_clock_leaves_later_archive_untouched(run, tmp_path):
         assert result['status']=='skipped' and result['through']=='14:00'
         assert path.read_bytes()==content
     assert json.loads(content)['market_breadth']['through']==late.isoformat()
+
+
+def test_trends_last_resort_preserves_failed_attempts_and_live_cutoff(run, tmp_path):
+    def fallback(provider, code, day):
+        ends = etf.ENDS if provider.endswith('_trends') else ()
+        result = source(provider, code, day, ends, clock=stamp('09:42'))
+        if not ends:
+            result.update(status='source_failed', gap='来源不可用')
+        return result
+    result = run(fallback, scheduled=stamp('09:42').isoformat(), clock=stamp('09:42'),
+                 benchmark_loader=fallback)
+    assert result['observed_count'] == result['expected_count'] == 4
+    report = read(tmp_path, 'live')
+    attempt = report['attempts'][0]
+    for code, index in etf.BENCHMARKS.items():
+        assert [r['accepted_count'] for r in attempt['sources'][code]] == [0, 0, 2]
+        assert [r['accepted_count'] for r in attempt['benchmark_sources'][index]] == [0, 2]
+        assert set(report['funds'][code]['bars']) == {'09:35', '09:40'}
+        assert report['funds'][code]['bars']['09:40']['provider'] == 'eastmoney_trends'
+        assert report['benchmark_references'][index]['bars']['09:40']['provider'] == 'eastmoney_index_trends'

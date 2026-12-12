@@ -5,10 +5,14 @@ import re
 
 from analyzers.strong_stock_feedback import _code
 from services.handwritten_review import DEFAULT_ARCHIVE, load_entry_before
-from .levels import LEVEL_PARSER_VERSION, extract_levels, session_conditions
+from .levels import LEVEL_PARSER_VERSION, _target_date, extract_levels, session_conditions
 
 
-def _focus_table(header):
+def _focus_table(header, day):
+    when = datetime.fromisoformat(day)
+    weekday = '一二三四五六日'[when.weekday()]
+    dated = f'{day[5:]}（周{weekday}）核心观察点'
+    header = ['明日核心观察点' if cell == dated else cell for cell in header]
     return all(header.count(column) == 1 for column in ('股票', '角色', '明日核心观察点'))
 
 
@@ -16,8 +20,8 @@ def _plain_cell(cell):
     return cell.replace('**', '').replace('`', '').strip()
 
 
-def _fixed_columns(header):
-    if _focus_table(header):
+def _fixed_columns(header, focus):
+    if focus:
         return header.index('股票'), header.index('角色')
     if len(header) >= 2 and header[1] in ('固定对象', '固定对象／原称'):
         return 1, 0
@@ -28,7 +32,7 @@ def _fixed_columns(header):
     return None
 
 
-def _next_session_targets(section):
+def _next_session_targets(section, day, errors):
     targets = {}
     in_table = False
     lines = section.splitlines()
@@ -40,6 +44,9 @@ def _next_session_targets(section):
         if i + 1 < len(lines) and re.fullmatch(r'\s*\|[-: |]+\|\s*', lines[i + 1]):
             header = re.sub(r'\s+', '', first.replace('／', '/'))
             in_table = header if header in ('ID/对象', 'ID/标的') else None
+            if in_table and not _target_date(_plain_cell(line), day):
+                errors.append('次日条件表头日期与本次交易日不符')
+                in_table = None
         elif in_table:
             explicit = re.fullmatch(r'(?:\S+\s+)?([^\s|]+)\s+(\d{6}\.(?:SH|SZ|BJ))', first)
             if explicit:
@@ -89,7 +96,7 @@ def load_anchors(basic_rows, day, previous_date, *, root=DEFAULT_ARCHIVE):
     if conditions is None:
         result['errors'].append('次日条件的观察日期与本次交易日不符')
         conditions = ''
-    primary_targets = _next_session_targets(conditions)
+    primary_targets = _next_session_targets(conditions, day, result['errors'])
     targets = {}
     columns = None
     focus_table = False
@@ -99,8 +106,11 @@ def load_anchors(basic_rows, day, previous_date, *, root=DEFAULT_ARCHIVE):
             continue
         cells = [_plain_cell(c) for c in line.strip().strip('|').split('|')]
         if i+1 < len(lines) and re.fullmatch(r'\s*\|[-: |]+\|\s*', lines[i+1]):
-            columns = _fixed_columns(cells)
-            focus_table = _focus_table(cells)
+            focus_table = _focus_table(cells, day)
+            columns = _fixed_columns(cells, focus_table)
+            if not focus_table and '股票' in cells and '角色' in cells and any(
+                    c.endswith('核心观察点') for c in cells):
+                result['errors'].append('固定对象观察日期或表头未核验')
             table_seen = table_seen or columns is not None
             continue
         if not columns or len(cells) <= max(columns) or re.fullmatch(r'[-: ]+', cells[0]):

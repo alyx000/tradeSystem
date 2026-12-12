@@ -230,3 +230,40 @@ def test_focus_table_confirms_primary_objects_and_local_index_levels(archive, ob
         assert {row['original_name'] for row in result['unresolved']} == {'样本乙股', '样本丙股'}
     else:
         assert not levels and result['errors']
+
+
+@pytest.mark.parametrize('label,expected', [('08-18（周一）', 1), ('08-19（周二）', 0), ('08-18（周二）', 0)])
+def test_dated_focus_column_requires_correct_day_and_identity(archive, label, expected):
+    root, add = archive
+    rows = f"""
+| 序号 | 角色 | 股票 | 08-15 事实 | {label}核心观察点 |
+| --- | --- | --- | --- | --- |
+| 01 | 龙头 | **样本甲股** `009971.SZ` | 事实 | 承接 |
+| 02 | 对照 | **样本乙股** `309971.SZ` | 事实 | 承接 |
+"""
+    conditions = """
+| ID / 标的 | 08-18 09:25 竞价锚 |
+| --- | --- |
+| `H0815-01` **样本甲股** | 同看样本乙股 |
+"""
+    add('2025-08-15', '样本甲股、样本乙股', rows, header='无关', conditions=conditions)
+    result = load_anchors(basic(), '2025-08-18', '2025-08-15', root=root)
+    assert len(result['stocks']) == expected
+    assert result['status'] == 'partial'
+
+
+def test_condition_date_conflict_never_confirms_focus(archive):
+    root, add = archive
+    rows = """
+| 序号 | 角色 | 股票 | 今日事实 | 08-18（周一）核心观察点 |
+| --- | --- | --- | --- | --- |
+| 01 | 龙头 | **样本甲股** `009971.SZ` | 事实 | 承接 |
+"""
+    conditions = """
+| ID / 标的 | 08-19 09:25 竞价锚 |
+| --- | --- |
+| H0815-01 **样本甲股** | 竞价 |
+"""
+    add('2025-08-15', '样本甲股', rows, conditions=conditions)
+    result = load_anchors(basic(), '2025-08-18', '2025-08-15', root=root)
+    assert not result['stocks'] and result['errors'] and result['status'] == 'partial'

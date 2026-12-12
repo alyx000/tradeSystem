@@ -140,3 +140,15 @@ def test_auction_disconnect_failure_preserves_per_stock_results_and_other_nodes(
     assert failed["points"] == [] and len(failed["failed_attempts"]) == 4
     assert good["points"] == [dict(time="09:20:00")] and good['received_at']
     assert good['failed_attempts'][0]['phase'] == 'disconnect'
+
+
+def test_compound_theme_table_never_creates_broken_names():
+    def requests(label):
+        body = ('#### 9）题材分组（核心锚）\n| 题材主线 | 连板 / 涨停核心 | 大成交领涨 |\n'
+                f'| **1. {label}** | 某个股 | 另一例股 |')
+        entry = dict(raw='', sections={'次日具体条件':'', '固定对象跨日反馈':body})
+        return [r['requested'] for r in _requests(entry)[0]]
+    assert requests('消费（黄酒／旅游／水产）＋其他') == ['消费', '黄酒', '旅游', '水产', '其他']
+    assert requests('共封装光学(CPO)／甲') == ['共封装光学(CPO)', '甲']
+    assert requests('消费（黄酒/旅游') == ['消费（黄酒/旅游']
+    assert requests('消费（主力强/需回看！）') == ['消费（主力强/需回看！）']

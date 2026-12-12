@@ -145,3 +145,17 @@ def test_non_dict_elements_dropped_not_crash():
     assert r.status == collector.STATUS_DRIFT
     assert r.items == []
     assert r.dropped_count == 3
+
+
+def test_empty_news_bodies_can_move_cursor_but_cannot_certify_coverage():
+    at = '2026-07-23 15:00:02'
+    earlier = '2026-07-23 15:00:00'
+    first = [_item(str(i), at) for i in range(10)]
+    second = first + [_item('no_text', earlier, '')]
+    bottom = _item('end', '2026-07-22 15:00:00')
+    s = FakeSession({ANCHOR0: first, at: second, earlier: [bottom]})
+    result = _collect(s)
+    assert result.status == collector.STATUS_COMPLETE and s.calls == [ANCHOR0, at, earlier]
+    assert len(result.items) == 10 and result.dropped_count == 1
+    stalled = _collect(FakeSession({ANCHOR0: first, at: first + [_item('bad', bottom['time'], '')]}))
+    assert stalled.status == collector.STATUS_STALLED

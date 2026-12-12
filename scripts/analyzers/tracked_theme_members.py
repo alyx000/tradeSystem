@@ -51,6 +51,30 @@ def theme_table(entry):
     return rows
 
 
+def _table_terms(label):
+    """仅按括号外分隔符切组。括号内的并列短名称沿用编号标题口径。"""
+    # 嵌套或残缺的括号保留整项待核，不猜分组。
+    groups = re.split(r"([（(][^（）()]*[）)])", label)
+    if any(re.search(r"[（）()]", text) for text in groups[::2]):
+        return [label]
+    terms = [""]
+    for i, text in enumerate(groups):
+        if i % 2:
+            if (text[0], text[-1]) not in (("（", "）"), ("(", ")")):
+                return [label]
+            inner = text[1:-1]
+            if re.fullmatch(r"[\w ]{1,16}(?:[/／、][\w ]{1,16})+", inner):
+                terms.extend(re.split(r"[/／、]", inner))
+                terms.append("")
+            else:
+                terms[-1] += text
+        else:
+            first, *rest = re.split(r"[／/、＋+]", text)
+            terms[-1] += first
+            terms.extend(rest)
+    return terms
+
+
 def _requests(entry):
     """原文/次日条件显式指令优先；否则仅取既有题材分组的编号标题，正文不参与。"""
     mentions = {}
@@ -99,7 +123,7 @@ def _requests(entry):
                 add(term, line, "handwritten_theme_group")
     if not mentions:
         for row in theme_table(entry):
-            for term in re.split(r"[／/、＋+]", row["label"]):
+            for term in _table_terms(row["label"]):
                 add(term, row["quote"], "handwritten_theme_table")
         if mentions:
             return list(mentions.values()), "handwritten_theme_table"

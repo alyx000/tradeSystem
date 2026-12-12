@@ -20,7 +20,7 @@ ENDS = tuple(f'{minute//60:02}:{minute%60:02}' for start in (570, 780)
              for minute in range(start + 5, start + 121, 5))
 SLOTS = {minute for start in (572, 782) for minute in range(start, start + 120, 10)}
 VALUES = ('open', 'high', 'low', 'close', 'volume', 'amount_yuan')
-PROVIDERS = ('tushare', 'eastmoney')
+PROVIDERS = ('tushare', 'eastmoney', 'eastmoney_trends')
 
 
 def _read(path, identity):
@@ -165,9 +165,9 @@ def _pair_breadth(good, breadth):
     return paired
 
 
-def _index_loader(_provider, code, day):
+def _index_loader(provider, code, day):
     from services.broad_etf_sources import fetch_benchmark
-    return fetch_benchmark(code, day)
+    return fetch_benchmark(code, day, provider=provider)
 
 
 def collect(day, actor, *, scheduled=None, reports=REPORTS, db_path=None, loader=fetch_source,
@@ -228,7 +228,7 @@ def collect(day, actor, *, scheduled=None, reports=REPORTS, db_path=None, loader
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = {code: pool.submit(_observe, code, day, due, mode, plan, loader) for code in todo}
             index_futures = {code: pool.submit(_observe, code, day, due, mode, plan, benchmark_loader,
-                                               ('eastmoney_index',)) for code in needed_indices}
+                                               ('eastmoney_index', 'eastmoney_index_trends')) for code in needed_indices}
             for code, future in futures.items():
                 calls, bars = future.result()
                 attempt['sources'][code] = calls

@@ -182,3 +182,29 @@ def test_tracked_narrow_theme_verifies_real_pagination_hash_and_selection_cutoff
     block['sha256'] = tracker._checksum(block)
     with pytest.raises(ValueError):
         universe._tracked_groups(raw, PRIOR, CUTOFF, older)
+
+
+def test_numbered_review_requires_exact_final_names_and_verified_codes():
+    entry = sample()
+    entry['raw'] = '- L1 情绪核心：删除甲旧，定稿 2 只（甲新、乙）；\n- L2 最定稿 1 只：丙；'
+    entry['sections']['固定对象跨日反馈'] = """
+#### 3）情绪核心（L1，人工维护）
+| 股票 | 节点与标签 | 今日表现 |
+| --- | --- | --- |
+| **甲新** `000002.SZ` | 高位 | A |
+| **甲旧** `000008.SZ` | 旧 | B |
+| **乙** `000002.SZ` | 错码 | C |
+#### 12）最（L2 · 定稿 1 只）
+| 序号 | 角色 | 股票 | 11-26 事实 | 11-27（周五）核心观察点 |
+| --- | --- | --- | --- | --- |
+| 01 | 龙头 | **丙** `000004.SZ` | A | B |
+| 02 | 对照 | **戊** `000006.SZ` | A | B |
+"""
+    gaps = []
+    cores, _, _ = universe._handwritten(entry, BY_NAME, gaps=gaps)
+    assert gaps == ['L1 定稿名单中 1 只未通过分层表及证券身份核验']
+    assert cores == {'000002.SZ':['手写L1情绪核心'], '000004.SZ':['手写确认L2最票']}
+
+    for wording in ['尚未定稿', '暂不定稿', '计划定稿']:
+        entry['raw'] = f'- L1 情绪核心：{wording} 1 只（甲新）；'
+        assert not universe._handwritten(entry, BY_NAME)[0]

@@ -6,6 +6,8 @@
 
 既有盘中异动任务按上海时钟每 10 分钟产生一个时槽，09:32–11:22、13:02–14:52 共 24 槽。工作日盘后宏观快讯成功归档后，可以从当日留存的同一金十流核验其余报道。文件为 `data/reports/theme-catalysts/YYYY-MM-DD.json`。
 
+金十同一秒有多条消息时，若有效正文重复且翻页停住，可使用同页有 ID 和有效时间的更早空正文条目继续翻页。该条目只提供窗口内的翻页位置，仍计入丢弃数，不能用来证明采集已覆盖窗口起点。没有更早依据时仍保留停页状态。
+
 ```sh
 python3 scripts/tools/theme_catalysts.py --scheduled-at 2026-11-30T09:32:00+08:00 --input-by launchd
 python3 scripts/tools/theme_catalysts.py --archive --date 2026-11-27 --input-by USER

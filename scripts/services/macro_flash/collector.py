@@ -141,11 +141,20 @@ def collect_window(window_start: datetime, window_end: datetime, *,
             break
 
         page_oldest: Optional[datetime] = None
+        cursor_time = None
         new_ids = 0
         for item in page:
             ts = _parse_item(item)
             if ts is None:
                 dropped += 1
+                # 无正文的日历卡片不能入库或证明触底，但其时间可用于脱离重复页。
+                if isinstance(item, dict) and item.get("id"):
+                    try:
+                        stamp = datetime.strptime(item["time"], TIME_FMT)
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if window_start < stamp < datetime.strptime(anchor, TIME_FMT):
+                        cursor_time = min(cursor_time or stamp, stamp)
                 continue
             if page_oldest is None or ts < page_oldest:
                 page_oldest = ts
@@ -160,7 +169,9 @@ def collect_window(window_start: datetime, window_end: datetime, *,
             status = STATUS_COMPLETE  # 触底:窗口起点之前的条目已可见
             break
         new_anchor = page_oldest.strftime(TIME_FMT) if page_oldest else anchor
-        if new_ids == 0 or new_anchor == anchor:
+        if page_oldest is not None and new_anchor == anchor and cursor_time:
+            new_anchor = cursor_time.strftime(TIME_FMT)
+        elif new_ids == 0 or new_anchor >= anchor:
             status = STATUS_STALLED
             break
         anchor = new_anchor

@@ -46,14 +46,20 @@ def _read_tushare(code, day):
                       api='etf_mins', params=params)
 
 
-def _read_eastmoney(code, day):
+def _read_eastmoney(code, day, *, trends=False):
     symbol = code.split('.')[0]
     ymd = day.replace('-', '')
     params = dict(secid='1.'+symbol, klt='5', fqt='0', beg=ymd, end=ymd, lmt='1000',
                   fields1='f1,f2,f3,f4,f5,f6', fields2='f51,f52,f53,f54,f55,f56,f57')
+    url, field = EM_URL, 'klines'
+    if trends:
+        url, field = EM_URL.replace('/kline/', '/trends2/'), 'trends'
+        params = dict(secid='1.' + symbol, ndays=5, iscr=0, iscca=0,
+                      fields1='f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13',
+                      fields2='f51,f52,f53,f54,f55,f56,f57,f58')
     with requests.Session() as client:
         client.trust_env = use_http_proxy_for_data_collection()
-        response = client.get(EM_URL, params=params, timeout=(3, 6),
+        response = client.get(url, params=params, timeout=(3, 6),
                               headers={'User-Agent':'Mozilla/5.0', 'Referer':'https://quote.eastmoney.com/'})
         response.raise_for_status()
         packet = response.json()
@@ -61,12 +67,12 @@ def _read_eastmoney(code, day):
         if packet.get('rc') != 0 or not isinstance(data, dict):
             raise ValueError('东财未返回有效 K 线响应')
         if (data.get('code') != symbol or str(data.get('market')) != '1'
-                or not isinstance(data.get('klines'), list)):
+                or not isinstance(data.get(field), list)):
             raise ValueError('东财 K 线代码、市场或结构未通过核验')
         if code in BENCHMARKS and data.get('name') != BENCHMARKS[code]:
             raise ValueError('东财返回的现货指数名称不匹配')
-        return data['klines'], dict(raw_sha256=hashlib.sha256(response.content).hexdigest(),
-                                    hash_basis='HTTP 响应字节', api=EM_URL, params=params,
+        return data[field], dict(raw_sha256=hashlib.sha256(response.content).hexdigest(),
+                                    hash_basis='HTTP 响应字节', api=url, params=params,
                                     returned_name=data.get('name'))
 
 
@@ -80,7 +86,7 @@ def _decimal(value):
         raise ValueError('价量字段含非有限数值') from None
 
 
-def _bar(raw, stamp, values, provider):
+def _bar(raw, stamp, values, provider, *, minute=False):
     op, hi, lo, cl = map(_decimal, values[:4])
     if not (0 < lo <= op <= hi and lo <= cl <= hi):
         raise ValueError('高低开收价格不合理')
@@ -97,6 +103,9 @@ def _bar(raw, stamp, values, provider):
         raise ValueError('成交量单位或量额零值矛盾')
     # 允许东财以整手显示的舍入和源成交额的元位舍入，防止将手当成份。
     tolerance = hi * (multiplier - 1) + 1
+    if minute:
+        # 分时价格只展示到厘，单分钟容许半个末位的舍入。合成后仍按原五分钟标准核验。
+        tolerance += Decimal('0.0005') * shares
     if shares and not (lo * shares - tolerance <= amt <= hi * shares + tolerance):
         raise ValueError('按来源单位核对成交额、成交量和区间价格不符')
     return dict(bar, volume=int(shares), volume_unit='份', raw_volume_unit='手' if multiplier == 100 else '份',
@@ -147,18 +156,65 @@ def decode(provider, code, day, rows):
     return bars, rejected
 
 
+def decode_trends(code, day, rows):
+    """近五日分时只取目标日。首柱含 09:30 竞价，午后从 13:01 重新计时。"""
+    minutes, rejected, conflicts = {}, [], set()
+    source = 'eastmoney_index' if code in BENCHMARKS else 'eastmoney'
+    for idx, row in enumerate(rows):
+        if not isinstance(row, str):
+            raise ValueError('分时行格式异常')
+        label, op, cl, hi, lo, vol, amt, _ = row.split(',')
+        stamp = datetime.strptime(label, '%Y-%m-%d %H:%M').replace(tzinfo=TZ)
+        if stamp.strftime('%Y-%m-%d %H:%M') != label:
+            raise ValueError('分时标签格式异常')
+        if stamp.date().isoformat() != day:
+            continue
+        key = stamp.hour * 60 + stamp.minute
+        try:
+            bar = _bar(row, stamp, [op, hi, lo, cl, vol, amt], source, minute=True)
+            if code in FUNDS and _decimal(vol) != _decimal(vol).to_integral_value():
+                raise ValueError('分时手数非整数')
+            if key in minutes and minutes[key]['raw'] != row:
+                raise ValueError('重复分钟存在冲突')
+            minutes[key] = bar
+        except (ValueError, TypeError) as exc:
+            conflicts.add(key)
+            rejected.append(dict(index=idx, source_label=label, reason=str(exc)))
+
+    bars = {}
+    for end in sorted(ENDS):
+        keys = range(570 if end == 575 else end - 4, end + 1)
+        if any(k in conflicts or k not in minutes for k in keys):
+            continue
+        group = [minutes[k] for k in keys]
+        last = group[-1]
+        values = [group[0]['open'], max(r['high'] for r in group), min(r['low'] for r in group), last['close']]
+        if code in FUNDS:
+            values.extend([sum(r['volume'] for r in group) // 100,
+                           sum(Decimal(str(r['amount_yuan'])) for r in group)])
+        try:
+            bar = _bar(last['raw'], datetime.fromisoformat(last['source_time']), values, source)
+        except ValueError as exc:
+            rejected.append(dict(source_label=last['source_label'], reason=str(exc)))
+            continue
+        bar['raw'] = [r['raw'] for r in group]
+        bars[last['source_label'][-5:]] = bar
+    return bars, rejected
+
+
 def fetch_source(provider, code, day):
     """各调用仅发一只基金一次有界请求；不落盘，不持久化账户或访问凭据。"""
-    if provider not in ('tushare','eastmoney') or code not in FUNDS or date.fromisoformat(day).isoformat() != day:
+    if provider not in ('tushare','eastmoney','eastmoney_trends') or code not in FUNDS or date.fromisoformat(day).isoformat() != day:
         raise ValueError('未登记的来源、基金或日期')
     return _fetch(provider, code, day)
 
 
-def fetch_benchmark(code, day):
+def fetch_benchmark(code, day, *, provider='eastmoney_index'):
     """同窗口两只现货指数，只保存可核验的价格。"""
-    if code not in BENCHMARKS or date.fromisoformat(day).isoformat() != day:
+    if (provider not in ('eastmoney_index', 'eastmoney_index_trends') or code not in BENCHMARKS
+            or date.fromisoformat(day).isoformat() != day):
         raise ValueError('未登记的现货指数或日期')
-    return _fetch('eastmoney_index', code, day)
+    return _fetch(provider, code, day)
 
 
 def _fetch(provider, code, day):
@@ -166,9 +222,10 @@ def _fetch(provider, code, day):
                   status='source_failed', bars={}, gap=None, raw_sha256=None)
     try:
         loader = _read_tushare if provider == 'tushare' else _read_eastmoney
-        rows, meta = loader(code, day)
+        trends = provider.endswith('_trends')
+        rows, meta = _read_eastmoney(code, day, trends=True) if trends else loader(code, day)
         result.update(meta, received_at=datetime.now(TZ).isoformat(), raw_count=len(rows))
-        bars, rejected = decode(provider, code, day, rows)
+        bars, rejected = decode_trends(code, day, rows) if trends else decode(provider, code, day, rows)
         result.update(bars=bars, rejected=rejected)
         if bars:
             result['status'] = 'complete' if len(bars) == 48 else 'partial'

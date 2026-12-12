@@ -162,3 +162,44 @@ def test_index_conflicting_prices_are_quarantined_and_duplicate_prices_accepted(
           DAY+' 09:40,2000,2001,2003,1998,9,3',DAY+' 09:40,2000,2002,2003,1998,9,3']
     bars,bad=s.decode('eastmoney_index','000300.SH',DAY,rows)
     assert list(bars)==['09:35'] and len(bad)==1
+
+
+def test_trends_strict_grid_auction_lunch_and_conflict():
+    def minute(t, day=DAY):
+        return day + ' ' + t + ',2,2.01,2.02,1.99,123,24601,2'
+    rows = [minute(f'09:{n}') for n in range(30, 41)] + [minute(f'13:0{n}') for n in range(1, 6)]
+    bars, bad = s.decode_trends(CODE, DAY, rows + [minute('09:35', '2026-11-24')])
+    assert not bad and list(bars) == ['09:35', '09:40', '13:05']
+    assert bars['09:35']['volume'] == 73800 and bars['09:35']['amount_yuan'] == 147606
+    assert bars['13:05']['volume'] == 61500 and bars['09:35']['raw'] == rows[:6]
+    assert '09:35' not in s.decode_trends(CODE, DAY, rows[1:])[0]
+    bars, bad = s.decode_trends(CODE, DAY, rows + [minute('09:39').replace('24601','24700')])
+    assert bad and '09:40' not in bars
+    assert 'volume' not in s.decode_trends('000300.SH', DAY, rows)[0]['13:05']
+    assert not s.decode_trends(CODE, DAY, [minute('09:35', '2026-11-24')])[0]
+    rows[-1] = rows[-1].replace('24601','1')
+    assert '13:05' not in s.decode_trends(CODE, DAY, rows)[0]
+
+
+def test_trends_source_still_checks_instrument(monkeypatch):
+    packet = dict(rc=0, data=dict(market=1, code='000300', name='沪深300ETF', trends=[]))
+    class Client(requests.Session):
+        def get(self, url, **kwargs):
+            assert url.endswith('/trends2/get')
+            response = requests.Response()
+            response.status_code = 200
+            response._content = json.dumps(packet).encode()
+            return response
+    monkeypatch.setattr(requests, 'Session', Client)
+    assert '名称' in s.fetch_benchmark('000300.SH', DAY, provider='eastmoney_index_trends')['gap']
+    assert '代码' in s.fetch_source('eastmoney_trends', CODE, DAY)['gap']
+
+
+def test_trends_rounding_cannot_bypass_final_five_minute_check():
+    rows = [f'{DAY} 09:{n},2,2,2,2,10000,1999600,2' for n in range(36, 41)]
+    bars, bad = s.decode_trends(CODE, DAY, rows)
+    assert not bars and len(bad) == 1
+    rows[1:] = [row.replace('1999600', '2000100') for row in rows[1:]]
+    assert s.decode_trends(CODE, DAY, rows)[0]['09:40']['amount_yuan'] == 10000000
+    rows[1] = rows[1].replace('10000,', '10000.5,')
+    assert not s.decode_trends(CODE, DAY, rows)[0]
