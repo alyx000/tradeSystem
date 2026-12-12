@@ -45,6 +45,7 @@ docs/*
 !docs/index-volume-monitor.md
 !docs/intraday-price-rules.md
 !docs/intraday-events.md
+!docs/shape-pilot.md
 !docs/opening-environment.md
 !docs/strong-stock-feedback.md
 !docs/sector-core-linkage.md

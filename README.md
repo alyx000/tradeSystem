@@ -456,6 +456,10 @@ cp templates/trade-log.yaml daily/$(date +%Y-%m-%d)/trades.yaml
 或者直接告诉 OpenClaw："开始今天的复盘"，它会自动创建文件并引导你填写。
 也可以通过 Web 前端的「八步复盘工作台」页面直接填写。
 
+## 盘后三项形态复核
+
+[二波、宽幅震荡、堆量与缩量](docs/shape-pilot.md)从 2026-12-14 起试行最多 20 个上交所开放日。工作日 22:45 原扫描结束后调用 GPT-6.3 Astra 复核匿名量价。三项合计每月最多预留和使用 40 美元，其他任务独立计费。只在本机 `data/reports/shape-pilot/index.html` 对照原名单、模型判断和证据，不推送。用 `scripts/project-python -B scripts/tools/shape_pilot.py summary` 只读查费用和覆盖。
+
 ## VPS / 定时任务（生产）
 
 仓库根目录下，推荐 **两个定时点**（上海时区，工作日）：

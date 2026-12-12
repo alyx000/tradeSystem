@@ -14,6 +14,10 @@
 
 适用：用户本机长期开机的 macOS。如果在 VPS 上跑，看仓库 `deploy/systemd/`。
 
+## 盘后三项形态复核
+
+`pattern-scan-runner.sh` 在工作日 22:45 原扫描结束后复用同一时钟，单独执行[盘后三项复核](../../docs/shape-pilot.md)。保留原扫描退出码和发送逻辑，复核不推送。2026-12-14 起最多 20 个 SSE 开放日，`SHAPE_PILOT_DISABLED=1` 可暂停。密钥沿用 `OPENAI_API_KEY`。核对 `/tmp/tradesystem-pattern-scan.log` 及 `data/reports/shape-pilot/scheduled/日期/report.json`，不为验证而重启原任务。
+
 ## 盘中异动采样
 
 盘中异动的 24 个工作日槽位并行运行 A 股盘中采样、前夜题材快讯、外盘报价和宽基 ETF 的 5 分钟行情。各项使用同一上海计划时刻，保留各自实际取得时间和退出状态。涨跌停盘口复用本批新浪行情，只落观察样本。工作日正常 20:00 宏观快讯归档完成后，复用原始归档登记题材催化的可见时间。详见[技术课盘面采集说明](../../docs/course-market-collection.md)。
