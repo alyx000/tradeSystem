@@ -45,7 +45,9 @@
 
 ## 本地量化回测
 
-[本地量化回测](docs/backtest/README.md)用 `backtest list|inspect|run|optimize|compare`。`run` 和 `optimize` 显式带 `--input-by USER --no-push`，只向独立实验目录归档。研究反馈与模拟净值分列。禁推、禁补采，不接实盘、计划或账本。人工可用现有 Web 的 `/backtest`，Agent 仍走标准 CLI。
+[本地量化回测](docs/backtest/README.md)用 `backtest list|inspect|scorecard|run|optimize|compare`。`run` 和 `optimize` 显式带 `--input-by USER --no-push`，只向独立实验目录归档。研究反馈与模拟净值分列。禁推、禁补采，不接实盘、计划或账本。人工可用现有 Web 的 `/backtest`，Agent 仍走标准 CLI。
+
+[每日成绩单与环境研究](docs/backtest/scorecard.md)按原始名单和收盘复算分开跟踪胜率、收益、回撤、连续负反馈及市场环境差异。独立成绩单使用项目标准环境。[样本与限制](docs/backtest/score-validation.md)按日期和覆盖口径说明。
 
 在独立工作树内安装研究依赖。先用 `scripts/project-python -B scripts/main.py backtest list --json` 查看策略，再按开放日与本地覆盖选择实验区间。每次生成独立清单、Parquet、HTML 和 Markdown。
 

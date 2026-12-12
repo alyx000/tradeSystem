@@ -755,6 +755,22 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.board-break.plist
 
 2026-11-04收盘后追加春立医疗A股（688236.SH）突破14.04元监控：`chunli-medical-breakout-14-04-20261105-18`，从下一开放日2026-11-05至11-18首尾包含，共10个交易日，11月19日起停用。新浪实时价格严格>14.04元，等于不触发；沿用盘中每3分钟检查及钉钉，每个交易日首次新鲜行情已在线上提醒、当日持续在线上去重、回落至相等或线下后再突破可重推。复用既有只读交易日历、新鲜度、失败重试及到期保护，不改服务/行情源/调度、不发送真实测试消息。泛亚下线、钧达及安图新价格规则和安图原五周均线规则保持；其它规则定义、正式两份账本、SQLite、持仓、关注池和计划不改。参数化测试同表追加春立，覆盖10开放日、严格边界、缺源/陈旧、去重/重入、失败重试和过期待发取消；不以模拟测试冒充实盘送达。
 
+### 策略成绩单收尾步骤
+
+[策略成绩单](../../docs/backtest/scorecard.md)复用上述工作日 23:20 入口。没有新 plist、二次调度、补发、定时参数变更或业务库写入。原扫描按原环境、发送策略和状态退出。只有服务标识为 `com.alyx.tradesystem.no-new-low`、无手工参数、上海时间 23:20 至 23:59 启动且有本机版本文件时，才在扫描退出后调用 `scorecard_after_close.py`。若原扫描收到终止信号则不再启动。先记录扫描开始日，跨午夜仍按原日期查 SSE 开放日及报告时点。
+
+运行代码来自同仓、干净且指定提交的 `$HOME/.codex/worktrees/<名称>/tradeSystem`。生产侧只需已审查的 `no-new-low-runner.sh`、`scorecard_after_close.py`、项目标准解释器以及本机版本文件。版本文件 `.runtime/backtest-scorecard.pin` 为一行“工作树名称、一个空格、完整的 40 位提交号”，不包括分支前缀和路径。该文件不入库。它及所在目录由运行用户所有，不允许组或其他用户写入，不可为软链接。版本文件建议为 0600。更新需核对工作树与提交，未审查修改会阻止计分。无版本文件时原任务照常执行。
+
+仅成绩单进程清空继承环境，使用原仓的 `scripts/project-python`，切到独立工作树，固定 36 个开放日、`--input-by launchd --no-push`。计分最长 600 秒，超时或收到取消信号时回收独立进程组。原扫描退出码不会被计分状态覆盖。核查 `/tmp/tradesystem-no-new-low.log` 的 `scorecard` 行、JSON 中的日期和文件名，以及目标工作树 `data/reports/backtest/scorecards/` 的清单和文件摘要。返回 3 需核对缺口，不能只看外层退出码。
+
+人工验证只从原仓直接运行收尾脚本。这个命令以 `USER` 计入研究请求者，跳过原扫描及发送。日期按实际待验证的开放日替换。不要为了验证成绩单触发原推送任务。
+
+```sh
+scripts/project-python -I -B deploy/launchd/scorecard_after_close.py 2026-12-11 USER
+```
+
+停用时将本机 `.runtime/backtest-scorecard.pin` 改名为 `backtest-scorecard.pin.disabled`。保留已归档版本，不需要卸载或重载原服务。若设备休眠、服务被停用或原任务未启动，成绩单也不会自行补跑。
+
 ## 低位换手再突破观察（工作日 20:45）
 
 模板 `com.alyx.tradesystem.bottom-rebreak.plist` 调用 `bottom-rebreak-runner.sh`，运行
