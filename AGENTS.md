@@ -7,10 +7,11 @@
 
 工作日 09:15、09:20、09:21、09:24 的竞价采样与正常交易时段分开。十分钟时槽保留封开板与题材扩散证据，盘后按事实日核对。盘中指数监控沿用各自的行情源、时段和回执。手动回验不补发历史。
 
-2026-12-12 新增三项只读分析与可选本地归档能力（均不改 20:00 盘后主任务、不写 SQLite 业务表/关注池/计划层、不推送）：
+2026-12-12 新增只读分析与可选本地归档能力（均不改 20:00 盘后主任务、不写 SQLite 业务表/关注池/计划层、不推送）：
 - **ETF 期权情绪**：`SinaProvider.get_etf_option_chain`（覆盖 50/300/500/科创50 ETF 期权近/次近月全链 T 型报价 + 希腊字母/IV + 标的现货）+ `services/etf_option_sentiment.py` + `scripts/project-python scripts/tools/etf_options.py snapshot|show`（计算 ATM IV、期限结构、25D 偏度、成交/持仓 PCR 与 Max Pain；`--save` 须显式 `--input-by`，原子落 `data/reports/etf-options/YYYY-MM-DD/snapshot.{json,md}`）。
 - **机构扎堆调研**：`EastmoneyProvider`（`scripts/providers/eastmoney_provider.py`，注册于 `setup_providers`，`priority=7`，内置串行限流，声明 `get_institution_surveys`）+ `services/institution_survey.py` + `scripts/project-python scripts/tools/institution_survey.py scan|detail|show`（默认过滤纯业绩说明会/路演，按个股与申万二级行业聚合及前后窗口环比升温；`--save` 须显式 `--input-by`，原子落 `data/reports/institution-survey/YYYY-MM-DD/scan-<days>d.{json,md}`）。
 - **本地筹码分布（CYQ）**：纯函数 `scripts/utils/cyq.py` + `services/chip_distribution.py` + `scripts/project-python scripts/tools/chip_distribution.py calc|show`（复用 `TushareProvider` 日线 + 复权因子 + `daily_basic` 自由流通换手率，强制 `utils.qfq.apply_qfq` 前复权、缺因子 fail-closed；输出获利比例、平均成本、70%/90% 成本区间与集中度、筹码峰与字符分布图；`--save` 须显式 `--input-by`，原子落 `data/reports/chip-distribution/YYYY-MM-DD/<ts_code>.{json,md}`）。
+- 课程第一期模型（`teacher_notes#1493`：MACD+CYQ 涨停/次日盘中状态/20cm 高振幅）`scripts/tools/course_models.py`
 
 2026-12-12 腾讯 3 秒分笔成交接入：`scripts/providers/tencent_provider.py` 实现 `TencentProvider`（注册于 `setup_providers`，`priority=6`，声明 `get_stock_ticks` capability，仅支持沪深 A 股与 ETF，不支持北交所/指数，仅保留最近一个交易日、无历史回补）；保留整秒分界接头拼接与前/后双快照连续竞价及盘后成交额对账校验。独立只读与可选本地归档 CLI 为 `scripts/project-python scripts/tools/stock_ticks.py fetch|show`（输出全 `[事实]` 分档/时段/精确分价表/最大单笔汇总；`--save` 原子落 `data/reports/stock-ticks/YYYY-MM-DD/<ts_code>.json/.md` 且强制要求 `--input-by`，含 `ticks_sha256` 校验）。不改动 20:00 盘后主任务，不写 SQLite 业务表/关注池/计划层，不新增定时调度或推送。
 

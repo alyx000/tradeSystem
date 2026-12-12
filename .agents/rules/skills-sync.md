@@ -13,6 +13,8 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 
 2026-12-12 三项只读能力接入：扩展 `providers/base.py` 与 `sina_provider.py`（`get_etf_option_chain`），新增 `providers/eastmoney_provider.py`（`get_institution_surveys`，于 `main.py` 与 `config.yaml` 注册）、`utils/cyq.py`、三个服务（`etf_option_sentiment.py` / `institution_survey.py` / `chip_distribution.py`）、三个独立 CLI（`tools/etf_options.py` / `tools/institution_survey.py` / `tools/chip_distribution.py`）与 `tests/test_option_survey_cyq.py`，同步 `AGENTS.md` 与 `INDEX.md`。不改 20:00 盘后任务、不写业务表、无调度/推送变更。
 
+2026-12-12 课程第一期模型入口为 `scripts/tools/course_models.py`，调整命令或归档时同步索引及 `scripts/tests/test_course_models.py`。按事实日和时槽匹配，盘后日线单列，缺源保留缺口，不新增调度或推送。
+
 2026-12-12 腾讯 3 秒分笔成交：扩展 `providers/base.py` 新增 `get_stock_ticks`、新增 `providers/tencent_provider.py`、`services/stock_ticks.py`、`tools/stock_ticks.py` 与 `tests/test_tencent_ticks.py`，在 `main.py` (`setup_providers`) 与 `config.yaml` 注册 `TencentProvider`，同步 `AGENTS.md` 与 `INDEX.md`。仅独立 CLI + Provider 只读/可选本地归档，不改 20:00 盘后任务、不写业务表、无调度/推送变更。
 
 2026-12-05 工作日 09:15、09:20、09:21、09:24 采竞价；常规盘中采样留存重点股封开板与题材扩散，20:00 按前夜点名名单回放分钟。见[技术课三项盘面采集](../../docs/course-market-collection.md)。
