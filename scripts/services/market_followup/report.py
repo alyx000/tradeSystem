@@ -16,6 +16,7 @@ from services.intraday_summary.state import atomic_write_text
 from .analysis import auction, breadth, breakdown, pct, profile, themes
 from .capture import chain_complete, validate_chain, validate_hot, validate_tick
 from .enrichment import enrich
+from .presentation import page, render, table  # noqa: F401  保留既有报告渲染入口
 from .sources import ROOT, daily, events, read, sample, seal, volume_rows
 
 INVALID = (
@@ -319,36 +320,6 @@ def cell(v):
     return "未计算" if v is None else str(v)
 
 
-def table(sec, expanded=False):
-    head = "".join("<th>" + escape(str(x)) + "</th>" for x in sec["columns"])
-    body = "".join(
-        "<tr>" + "".join("<td>" + escape(cell(v)) + "</td>" for v in row) + "</tr>"
-        for row in sec["rows"]
-    )
-    content = (
-        (
-            '<div style="overflow-x:auto"><table><thead><tr>'
-            + head
-            + "</tr></thead><tbody>"
-            + body
-            + "</tbody></table></div>"
-        )
-        if body
-        else "<p>未计算</p>"
-    )
-    return (
-        "<details"
-        + (" open" if expanded else "")
-        + "><summary>"
-        + escape(sec["title"])
-        + "</summary><p>"
-        + escape(sec["note"])
-        + "</p>"
-        + content
-        + "</details>"
-    )
-
-
 def coverage(rows):
     return f"{sum(r[3] is not None for r in rows)}/{len(rows)}" if rows else "未计算"
 
@@ -400,67 +371,6 @@ def compact(report):
     )
 
 
-def highlights(sections):
-    lines = []
-    matched = [r for r in sections[0]["rows"] if r[1] == "核心"]
-    if matched:
-        stronger = sum(r[7] > 0 for r in matched)
-        weaker = sum(r[7] < 0 for r in matched)
-        lines.append(
-            f"相对竞价，{len(matched)} 只事前核心收盘走高 {stronger} 只、持平 {len(matched) - stronger - weaker} 只、走低 {weaker} 只。"
-        )
-    for name, n, a, b in sections[2]["rows"][:3]:
-        lines.append(
-            f"{name}两日共同样本 {n} 只，{b[0][:5]} 上涨家数 {a[1]} → {b[1]}，中位涨幅 {a[2]:+.2f}% → {b[2]:+.2f}%。"
-        )
-    pairs = [r for r in sections[3]["rows"] if r[3] is not None and r[6] is not None]
-    if pairs:
-        more = [r for r in pairs if r[5][1] > r[4][1] and r[5][2] > r[4][2]]
-        held = sum(r[6][1] > r[4][1] and r[6][2] > r[4][2] for r in more)
-        lines.append(
-            f"{len(pairs)} 条首封与题材配对有三个采样点。剔除首封股后，{len(more)} 条的上涨数和中位涨幅同步增加，其中 {held} 条约半小时后仍高于首封前。配对可能重叠，不代表因果。"
-        )
-    return "".join("<p>" + escape(line) + "</p>" for line in lines)
-
-
-def render(report):
-    day = escape(report["trade_date"])
-    sections = report["sections"]
-    note = escape("；".join(report["gaps"]))
-    return (
-        '<div data-market-followup="'
-        + day
-        + '"><h3>竞价、题材跟随与风险定价 · '
-        + day
-        + "</h3><p>[事实] "
-        + escape(report["status"])
-        + " · "
-        + (
-            str(len(sections[0]["rows"])) + " 只竞价回放"
-            if sections[0]["rows"]
-            else "竞价未计算"
-        )
-        + " · "
-        + (
-            str(len(sections[1]["rows"])) + " 组题材"
-            if sections[1]["rows"]
-            else "题材未计算"
-        )
-        + " · 首封前后可比 "
-        + coverage(sections[3]["rows"])
-        + "</p>"
-        + overview(report)
-        + highlights(sections)
-        + "".join(table(s, i < 2) for i, s in enumerate(sections))
-        + (
-            "<details><summary>覆盖缺口</summary><p>" + note + "</p></details>"
-            if note
-            else ""
-        )
-        + "</div>"
-    )
-
-
 def review_fragment(day, db_path, root=ROOT):
     if not (root / "market-followup" / day / "receipt.json").exists():
         return "", "尚无采集回执，未计算"
@@ -484,23 +394,6 @@ def review_fragment(day, db_path, root=ROOT):
         return compact(report), gap
     except INVALID:
         return "", "盘面跟踪未通过核验"
-
-
-def page(title, body):
-    return (
-        """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>"""
-        + escape(title)
-        + """</title><style>
-    body{max-width:1100px;margin:auto;padding:18px;color:#163144;background:#f6f8fa;font:15px/1.65 system-ui}
-    details{background:white;padding:16px;border:1px solid #dae3e7;border-radius:12px;margin:12px 0}
-    summary{font-weight:650;cursor:pointer;color:#125960}p{color:#526778}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-    td,th{text-align:right;white-space:nowrap;padding:9px;border-bottom:1px solid #e5ebee}th{background:#eef6f5}
-    td{max-width:32em;white-space:normal;overflow-wrap:break-word;min-width:5em}td:first-child{min-width:8em}th{white-space:nowrap}
-    td:first-child,th:first-child{text-align:left}h3{font-size:22px}</style><body>"""
-        + body
-        + "</body></html>"
-    )
 
 
 def build(root, day, cal, actor):

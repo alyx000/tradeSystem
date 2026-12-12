@@ -4,14 +4,14 @@ import hashlib
 import json
 from collections import defaultdict
 from contextlib import closing
-from html import escape
 from statistics import median
 
 from db.connection import get_readonly_connection
 from services.intraday_summary.state import atomic_write_text
 
 from .history import adjusted, history, value
-from .report import optional, page, table
+from .presentation import page, render_private
+from .report import optional
 from .sources import read
 from .studies import frozen, leading, load
 
@@ -108,12 +108,12 @@ def holdings(root, day, previous, gaps, details=None):
         gaps,
         "题材归档",
         lambda: read(root / "theme-intraday-breadth" / (day + ".json"), day),
-        {},
+        None,
     )
     rows = []
     for h in data["holdings"]:
         names = []
-        for g in groups.get("groups", {}).values():
+        for g in (groups or {}).get("groups", {}).values():
             if g["source"]["date"] == previous and h["code"] in g["members"]:
                 names.append(
                     g["name"]
@@ -123,7 +123,7 @@ def holdings(root, day, previous, gaps, details=None):
             [
                 h["name"] + " " + h["code"],
                 h.get("trade_mode"),
-                " / ".join(names) or "未匹配",
+                " / ".join(names) or ("未匹配" if groups is not None else "未计算"),
                 h["hot_rank_trend"].get("latest_rank"),
                 h["ticks"]["status"],
                 h["notices"].get("recent_3d_count"),
@@ -156,8 +156,19 @@ def build_private(root, day, cal, actor):
         lambda: holdings(root, day, cal["previous"], gaps, details),
         [],
     )
-    body = f"<h3>个人复盘 · {day}</h3><p>仅限本机 · {escape(actor)}</p>"
-    body += table(
+    checks = optional(gaps, "持仓依据", lambda: reasons(details, frames, days), [])
+    focus = [r[0] for r in checks if r[-1].startswith("需复核")]
+    covered = sum(r[1] for r in results)
+    coverage = f"{covered}/{total}" if total is not None else "未计算"
+    sections_list = [
+        {
+            "title": "持仓理由与变化",
+            "columns": "持仓|入场日|原始理由|失效条件|当日行业|涨跌 %|行业中位 %|相对行业 pp|昨日高度→当日|[判断]".split(
+                "|"
+            ),
+            "rows": checks,
+            "note": "原文来自同日体检。仅核对客观变化。相同申万行业至少5只其他股票可比，连续两日跑输且当日下跌，或上日高度前排在相同概念内退出，提示复核。未覆盖和自由文字条件由本人判断。",
+        },
         {
             "title": "持仓与前夜题材",
             "columns": [
@@ -172,45 +183,29 @@ def build_private(root, day, cal, actor):
             "rows": positions,
             "note": "只用同日持仓体检。未匹配指前夜样本未覆盖，不能推断题材逻辑失效。",
         },
-        True,
-    )
-    covered = sum(r[1] for r in results)
-    coverage = f"{covered}/{total}" if total is not None else "未计算"
-    body += table(
+        {
+            "title": "卖出后回看",
+            "columns": "卖出日|标的|卖出均价|后1日 %|后3日 %|后5日 %".split("|"),
+            "rows": sales,
+            "note": "近20个开放日按账户、日期、标的加权合并人民币卖出，包含部分卖出。以未扣费卖出均价与指定开放日复权收盘比较，不跳过停牌，不代表实际盈亏。",
+        },
         {
             "title": "交易模式回看",
             "columns": ["模式", "闭合数", "盈利数", "收益率中位数%"],
             "rows": results,
+            "total": total,
             "note": f"{start} 至 {day} 最近20个开放日，已关闭思路覆盖 {coverage}。整段净现金流除以买入净支出，仅统计人民币、同账户同标的、现金流完整且股数归零的思路。按当前账本回看，可能含事后补录。不同于账户区间收益，样本少不做排序。",
         },
-        True,
-    )
-    checks = optional(gaps, "持仓依据", lambda: reasons(details, frames, days), [])
-    for title, columns, rows, note in (
-        (
-            "持仓理由与变化",
-            "持仓|入场日|原始理由|失效条件|当日行业|涨跌 %|行业中位 %|相对行业 pp|昨日高度→当日|[判断]",
-            checks,
-            "原文来自同日体检。仅核对客观变化。相同申万行业至少5只其他股票可比，连续两日跑输且当日下跌，或上日高度前排在相同概念内退出，提示复核。未覆盖和自由文字条件由本人判断。",
-        ),
-        (
-            "交易模式、入场环境和位置",
-            "分组|类别|笔数|盈利笔数|盈利占比 %|收益中位 %|亏损额占全部亏损 %",
-            groups,
-            "入场日前一开放日已生成的归档确定环境。先看事前核心，再比较前一日完整概念内涨停高度，后排仅指同题材有更高板的涨停股。未覆盖单列。每种分组分别计算，少于3笔不展示比例或中位。",
-        ),
-        (
-            "卖出后回看",
-            "卖出日|标的|卖出均价|后1日 %|后3日 %|后5日 %",
-            sales,
-            "近20个开放日按账户、日期、标的加权合并人民币卖出，包含部分卖出。以未扣费卖出均价与指定开放日复权收盘比较，不跳过停牌，不代表实际盈亏。",
-        ),
-    ):
-        body += table(
-            {"title": title, "columns": columns.split("|"), "rows": rows, "note": note},
-            True,
-        )
-    body += "<p>" + escape("；".join(gaps)) + "</p>"
+        {
+            "title": "交易模式、入场环境和位置",
+            "columns": "分组|类别|笔数|盈利笔数|盈利占比 %|收益中位 %|亏损额占全部亏损 %".split(
+                "|"
+            ),
+            "rows": groups,
+            "note": "入场日前一开放日已生成的归档确定环境。先看事前核心，再比较前一日完整概念内涨停高度，后排仅指同题材有更高板的涨停股。未覆盖单列。每种分组分别计算，少于3笔不展示比例或中位。",
+        },
+    ]
+    body = render_private(day, actor, focus, sections_list, gaps)
     atomic_write_text(
         root / "market-followup" / day / "private.html", page(day + " 个人复盘", body)
     )
