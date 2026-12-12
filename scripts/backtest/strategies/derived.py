@@ -22,6 +22,7 @@ from utils.tdx_indicators import RSI_N, RSI_THRESHOLD
 
 from ..data.calendar import local
 from ..data.history import FIELDS, identity_gaps, week_closed, window
+from ..data.point_in_time import completed_source
 from .post_sources import Archive, Item
 from .scanners import require
 
@@ -157,8 +158,7 @@ def amplitude(m, day, stage):
     limit = limit_rows(data, prev)
     block = data["limit_up"]
     require(
-        block.get("success", True) is True
-        and not block.get("_error")
+        completed_source(block)
         and _valid_list(SimpleNamespace(success=True, data=block), prev),
         "上一日涨停名单为空、失败或身份不一致",
     )
@@ -188,19 +188,28 @@ def amplitude(m, day, stage):
         one = is_one_word_limit_up(previous) if _matches_close(item, previous) else None
         if one:
             continue
-        up = ceilings[1].get(code, (None, None))[0]
+        up, down = ceilings[1].get(code, (None, None))
         quote = current_rows.get(code)
         if (
             one is None
             or not up
-            or not 0 < float(up) < 99999
+            or type(up) not in (int, float)
+            or type(down) not in (int, float)
+            or not 0 < down < up < 99999
             or not quote
-            or not quote.get("open")
+            or any(
+                type(quote.get(key)) not in (float, int)
+                or not 0 < quote[key] < float("inf")
+                for key in ("open", "high", "low", "close", "pre_close", "vol")
+            )
+            or quote["low"] < down - 1e-6
         ):
             missing += 1
             continue
         result = evaluate_20cm_amplitude(
-            {**quote, "up_limit": up}, max_gain=3.0, exclude_limit_up=True
+            {**quote, "up_limit": up, "down_limit": down},
+            max_gain=3.0,
+            exclude_limit_up=True,
         )
         if result["state"] != "ok":
             missing += 1
@@ -214,7 +223,7 @@ def amplitude(m, day, stage):
     require(evaluated or not missing, "20cm 样本均未核实")
     return key, Archive(
         "recomputed",
-        "amp-post-8-5-3-v1",
+        "amp-post-8-5-3-v2",
         "partial" if missing else "complete",
         at,
         picks,

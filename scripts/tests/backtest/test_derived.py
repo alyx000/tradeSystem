@@ -203,6 +203,9 @@ def test_amp_close_uses_yesterday_and_excludes_one_word(source):
         )
     write_day(source / "data/reports", d, [code], 10, high=10.6, low=9.6)
     assert len(prev(10.2).signals) == 1
+    with Market(source, d, d) as m:
+        m._packet(d, "stk_limit")[1][code] = (11, 9.8)
+        assert not strategy("course-amp-close").replay(m).signals
     b = prev(10)
     assert not b.signals and b.batches[0]["verified"]
     with sqlite3.connect(source / "data/trade.db") as db:
@@ -259,3 +262,32 @@ def test_market_identity_gap_downgraded(monkeypatch, source):
         assert book.batches[0]["status"] == "partial" and "身份" in str(
             book.batches[0]["source_gaps"]
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("low", "broken"), ("vol", "bad"), ("vol", True), ("vol", float("inf"))],
+)
+def test_amp_partial_bad_number_does_not_discard_sibling(source, field, value):
+    codes = ["300001.SZ", "300002.SZ"]
+    p, d = DAYS[-2:]
+    write_day(source / "data/reports", p, codes, 10, high=10.2, low=10)
+    write_day(source / "data/reports", d, codes, 10, high=10.6, low=9.6)
+    with sqlite3.connect(source / "data/trade.db") as db:
+        env = json.loads(
+            db.execute(
+                "select raw_data from daily_market where date=?", (p,)
+            ).fetchone()[0]
+        )
+        env["raw_data"]["limit_up"] = {
+            "_source": "tushare:limit_list_d",
+            "count": 2,
+            "stocks": [{"code": code, "name": "甲", "close": 10} for code in codes],
+        }
+        db.execute(
+            "update daily_market set raw_data=? where date=?", (json.dumps(env), p)
+        )
+    with Market(source, d, d) as m:
+        m._packet(d, "daily")[1][codes[0]][field] = value
+        b = strategy("course-amp-close").replay(m)
+        assert [(s.code, s.status) for s in b.signals] == [(codes[1], "partial")]

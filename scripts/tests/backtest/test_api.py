@@ -85,6 +85,8 @@ def test_catalog_and_loopback_boundary(app):
         "trend-breakout",
         "weekly-dip",
         "course-amp-close",
+        "course-yin-close",
+        "course-yin-pool",
         "volume-record",
         "monthly-focus",
     }

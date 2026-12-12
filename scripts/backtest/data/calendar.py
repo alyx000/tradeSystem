@@ -33,7 +33,8 @@ def calendar(db, start, end, inputs):
         or last.isoformat() != end
     ):
         raise ValueError("无效历史区间")
-    begin = first - timedelta(days=60)
+    # 课程三最长需要前 46 个开放日，仅预热可见的历史，不越过未知日。
+    begin = first - timedelta(days=90)
     rows = list(
         db.execute(
             "SELECT date,is_open FROM trade_calendar WHERE exchange='SSE' AND date BETWEEN ? AND ? ORDER BY date",
