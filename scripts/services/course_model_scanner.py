@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from datetime import date as dt_date, datetime, timedelta
+from functools import partial
 import hashlib
 import hmac
 import json
@@ -28,9 +29,11 @@ import tempfile
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from providers.adj_factor_evidence import FactorDayEvidence
 from providers.tencent_provider import normalize_trade_date
 from services.board_break_intraday.store import lock
 from services.chip_distribution import fetch_stock_cyq_bars
+from services.course_factor_check import verify_flat_window
 from utils.course_models import (
     DEFAULT_DIF_LOOKBACK,
     DEFAULT_INTRADAY_STOP_DROP_PCT,
@@ -282,6 +285,7 @@ def scan_macd_cyq_limit_up(
     turnover_mode: str = "free",
     decay: float = 1.0,
     max_limit_times: int | None = None,
+    retrospective: bool = False,
 ) -> dict[str, Any]:
     """扫描 T 日涨停股中满足模式一（MACD DIF 新高 + 均线多头 + CYQ 获利≥95%单峰）的标的。"""
     day_iso = normalize_trade_date(trade_date)
@@ -343,6 +347,11 @@ def scan_macd_cyq_limit_up(
     near_misses: list[dict[str, Any]] = []
     insufficient: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    verifications = []
+    # 独立缓存，不占用常规全市场同日核验的日期额度。
+    verifier = partial(
+        verify_flat_window, calendar_loader=load_verified_calendar_map, day_evidence=FactorDayEvidence(),
+    ) if retrospective else None
     evaluated_count = 0
 
     for item in candidates:
@@ -367,6 +376,7 @@ def scan_macd_cyq_limit_up(
                 end_date=day_iso,
                 lookback_calendar_days=lookback_calendar_days,
                 turnover_mode=turnover_mode,
+                conflict_verifier=verifier,
             )
         except Exception as exc:
             errors.append({"ts_code": ts_code, "name": name, "error": str(exc)})
@@ -460,6 +470,11 @@ def scan_macd_cyq_limit_up(
             },
         }
 
+        if cyq_meta.get("factor_verification"):
+            verifications.append({
+                "ts_code": ts_code, "name": name, **cyq_meta["factor_verification"],
+                "conditions": record["conditions"], "hit": passed_count == 3,
+            })
         if cond_macd and cond_ma and cond_cyq:
             hits.append(record)
         elif passed_count == 2:
@@ -521,6 +536,7 @@ def scan_macd_cyq_limit_up(
         },
         "hits": hits,
         "near_misses": near_misses[:10],
+        **({"factor_verifications": verifications} if verifications else {}),
         "insufficient": insufficient,
         "errors": errors,
     }
@@ -964,8 +980,13 @@ def scan_macd_cyq_intraday(
     # 1) 读取前一日 macd-cyq 命中池（本地归档优先，缺档时可选现算）
     prev_report: dict[str, Any] | None = None
     prev_pool_source = ""
+    reason = "未找到本地归档"
     try:
         envelope = load_archived_course_model_report("macd-cyq", prev_iso, archive_root=archive_root)
+        # 事后价格核验只用于单日复查。盘中池严格重算，禁用重算时按缺档处理。
+        if envelope["report"].get("factor_verifications"):
+            reason = "仅有事后核验版，不能用于盘中"
+            raise FileNotFoundError(reason)
         prev_report = envelope["report"]
         prev_pool_source = f"archived:{prev_iso}"
     except FileNotFoundError:
@@ -979,7 +1000,7 @@ def scan_macd_cyq_intraday(
                 "mode": mode,
                 "generated_at": datetime.now(_SHANGHAI).isoformat(),
                 "status": "source_failed",
-                "error": f"未找到 {prev_iso} 的 macd-cyq 本地归档（且已关闭自动重算）",
+                "error": f"{prev_iso} 的 macd-cyq {reason}（已关闭自动重算）",
                 "params": params,
                 "prev_pool_source": "missing",
                 "summary": {},
@@ -1612,6 +1633,13 @@ def render_macd_cyq_markdown(report: dict[str, Any]) -> str:
         "",
     ])
 
+    for check in report.get("factor_verifications", []):
+        days = "、".join(item["trade_date"] for item in check["conflicts"])
+        lines.append(
+            f"- [事后核验] {check['name']}（{check['ts_code']}）{days} 绝对因子仍冲突。"
+            f"全窗 {check['days']} 个开放日的前复权开高低收与 Tushare stk_factor 一致，"
+            f"相对倍数为 1，{'命中' if check['hit'] else '未命中'}。仅用于本次复查。"
+        )
     hits = report.get("hits") or []
     if params.get("max_limit_times") is not None:
         lines.append(f"- 启用连板上限 {params['max_limit_times']} 板。")
@@ -1889,7 +1917,9 @@ def archive_course_model_report(
                    and report["status"] in ("complete", "empty"))
         preserve = (prior.get("params") != report.get("params") or prior.get("mode") != report.get("mode")
                     or report["status"] == "partial")
-        if report["status"] == "source_failed" or (old and preserve and not promote):
+        # 事后复核不能顶替原始盘中父池，即便从 partial 提升到 complete。
+        retrospective_copy = report.get("factor_verifications") and old and not prior.get("factor_verifications")
+        if report["status"] == "source_failed" or retrospective_copy or (old and preserve and not promote):
             folder = out_dir / "attempts" / day_iso
             json_path = folder / (envelope["content_sha256"] + ".json")
             md_path = json_path.with_suffix(".md")

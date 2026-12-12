@@ -852,3 +852,15 @@ def test_live_time_is_checked_after_receiving_quotes(monkeypatch):
     assert run()["status"] == "complete"
     quote["quote_time"] = "14:50:03"
     assert run()["status"] == "source_failed"
+
+
+def test_recheck_never_replaces_original(tmp_path):
+    original = dict(model="macd-cyq", schema="course-model-macd-cyq-v1", status="partial",
+                    trade_date="2026-12-11", hits=[])
+    kwargs = dict(archive_root=tmp_path, input_by="pytest")
+    archive_course_model_report(original, "# original", **kwargs)
+    revised = dict(original, status="complete", factor_verifications=[{"ts_code": "600123.SH"}])
+    receipt = archive_course_model_report(revised, "# recheck", **kwargs)
+    assert not receipt["canonical"]
+    saved = load_archived_course_model_report("macd-cyq", "2026-12-11", archive_root=tmp_path)
+    assert saved["report"] == original

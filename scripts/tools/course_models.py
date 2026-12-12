@@ -225,6 +225,7 @@ def run_macd_cyq(args: argparse.Namespace, *, tushare_provider: Any | None = Non
             turnover_mode=args.turnover_mode,
             decay=args.decay,
             max_limit_times=args.max_limit_times,
+            retrospective=day_iso < datetime.now(_SHANGHAI).date().isoformat(),
         )
 
     md = render_macd_cyq_markdown(report)

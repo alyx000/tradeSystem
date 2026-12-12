@@ -7,7 +7,7 @@
 
 2026-12-12 三项只读分析工具接入：ETF 期权情绪（`SinaProvider.get_etf_option_chain` + `services/etf_option_sentiment.py` + `tools/etf_options.py snapshot|show`）、机构扎堆调研（`EastmoneyProvider.get_institution_surveys` + `services/institution_survey.py` + `tools/institution_survey.py scan|detail|show`）、本地筹码分布 CYQ（`utils/cyq.py` + `services/chip_distribution.py` + `tools/chip_distribution.py calc|show`），配套测试 `test_option_survey_cyq.py`。均支持 `--save --input-by` 原子归档与 SHA256 校验，不改 20:00 调度、不写业务库、不推送。
 
-2026-12-12 课程第一期只读模型使用 `scripts/project-python scripts/tools/course_models.py`。用 `macd-cyq` 查涨停日，用 `macd-cyq-intraday` 查次日 09:35 或 14:00，另有 `amp-20cm`、`backtest` 和 `show`。仅显式 `--save --input-by USER` 写入本地报告。
+2026-12-12 课程第一期只读模型使用 `scripts/project-python scripts/tools/course_models.py`。用 `macd-cyq` 查涨停日，用 `macd-cyq-intraday` 查次日 09:35 或 14:00，另有 `amp-20cm`、`backtest` 和 `show`。仅显式 `--save --input-by USER` 写入本地报告。历史单日 MACD+CYQ 扫描遇到同日因子冲突时，仅在全窗相对倍数为 1、逐日价格和冲突日归档均核验通过后纳入事后评估。保留绝对因子冲突，不用于盘中父池或回测。
 
 2026-12-12 腾讯 3 秒分笔成交：新增 `providers/tencent_provider.py`（`TencentProvider`，`get_stock_ticks` capability）、`services/stock_ticks.py` 与独立 CLI `scripts/tools/stock_ticks.py fetch|show`（`--save` 须显式 `--input-by`，原子落 `data/reports/stock-ticks/YYYY-MM-DD/<ts_code>.json/.md` 并校验 `ticks_sha256`）及专项测试 `test_tencent_ticks.py`。仅覆盖沪深个股与 ETF 最近交易日约 3 秒 Level-1 分笔，不改 20:00 盘后主任务、不写业务库、不推送。
 

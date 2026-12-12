@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -57,6 +57,7 @@ def fetch_stock_cyq_bars(
     end_date: str,
     lookback_calendar_days: int = 240,
     turnover_mode: str = "free",
+    conflict_verifier: Callable | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """从 Tushare 拉取区间日线 + 复权因子 + 换手率并做严格前复权。"""
     if turnover_mode not in ("free", "total"):
@@ -91,15 +92,22 @@ def fetch_stock_cyq_bars(
 
     # 2) 区间复权因子（严格前复权，缺因子直接 fail-closed）
     adj_res = tushare_provider.get_stock_adj_factor_range(ts_code, start_ymd, end_ymd)
-    if not adj_res.success or not adj_res.data:
-        raise RuntimeError(f"获取 {ts_code} 复权因子失败（拒绝退回未复权）: {adj_res.error or '空结果'}")
+    verification = None
+    factor_rows = adj_res.data
+    if not adj_res.success or not factor_rows:
+        message = f"获取 {ts_code} 复权因子失败（拒绝退回未复权）: {adj_res.error or '空结果'}"
+        if not conflict_verifier or adj_res.success or not (adj_res.error or "").startswith("adj_factor 同日记录冲突:"):
+            raise RuntimeError(message)
+        try:
+            factor_rows, verification = conflict_verifier(
+                tushare_provider, ts_code, start_iso, end_iso, daily_res.data, adj_res.error,
+            )
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            raise RuntimeError(f"{message}；历史价格复核未通过（{reason}）") from exc
     factors = [
-        {
-            "trade_date": _fmt_iso_date(f.get("trade_date")),
-            "adj_factor": f.get("adj_factor"),
-        }
-        for f in adj_res.data
-        if f.get("trade_date")
+        {"trade_date": _fmt_iso_date(f.get("trade_date")), "adj_factor": f.get("adj_factor")}
+        for f in factor_rows if f.get("trade_date")
     ]
     qfq_bars = apply_qfq(raw_bars, factors, keys=DEFAULT_PRICE_KEYS)
     if qfq_bars is None:
@@ -135,6 +143,8 @@ def fetch_stock_cyq_bars(
     fallback_total_days = 0
     for row in df_basic.to_dict(orient="records"):
         td = _fmt_iso_date(row.get("trade_date"))
+        if verification and (row.get("ts_code") != ts_code or td in turn_map):
+            raise RuntimeError(f"{ts_code} 历史复核换手率证券不符或重复")
         val = _safe_turn(row.get(turn_field))
         if val is None and turnover_mode == "free":
             alt = _safe_turn(row.get("turnover_rate"))
@@ -143,6 +153,9 @@ def fetch_stock_cyq_bars(
                 fallback_total_days += 1
         turn_map[td] = val
 
+    if verification and (turn_map.keys() != {bar["trade_date"] for bar in qfq_bars}
+                         or None in turn_map.values()):
+        raise RuntimeError(f"{ts_code} 历史复核换手率与开放日不符")
     latest_trade_date = qfq_bars[-1]["trade_date"]
     if turn_map.get(latest_trade_date) is None:
         raise RuntimeError(
@@ -168,6 +181,8 @@ def fetch_stock_cyq_bars(
         "fallback_total_days": fallback_total_days,
         "missing_turnover_days": missing_turn_days,
     }
+    if verification:
+        meta["factor_verification"] = verification
     return merged, meta
 
 
