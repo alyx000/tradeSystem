@@ -38,7 +38,7 @@ def test_oos_never_influences_selected_training_model(source):
 
     for i in [1, 2, 3, 4, 5]:
         make_tail(source, i)
-    with Market(source, DAYS[0], DAYS[-1]) as market:
+    with Market(source, DAYS[1], DAYS[-1]) as market:
         from backtest.reports.coverage import describe
         from backtest.service import Job
 
@@ -46,16 +46,18 @@ def test_oos_never_influences_selected_training_model(source):
         s = book.signals
         scope = {
             "strategies": ("board-break",),
-            "slots": describe(market, book, Job(start=DAYS[0], end=DAYS[-1]))[
+            "slots": describe(market, book, Job(start=DAYS[1], end=DAYS[-1]))[
                 "by_slot"
             ],
         }
         assert len(s) == 10
         rows = label(market, s)
-        args = Grid(axes={"hold": [1, 2], "top_k": [1, 3]}, train_days=4, test_days=3)
+        args = Grid(axes={"hold": [1, 2], "top_k": [1, 3]}, train_days=3, test_days=3)
         out = optimize(market, s, rows, Params(stages=("tail",)), args, **scope)
         assert len(out["trials"]) == 4
         assert len(out["folds"]) == 1
+        assert out["folds"][0]["selected"] == 1
+        assert out["folds"][0]["chosen_oos"]["eligible_return"] is not None
         assert len(out["sensitivity"]) == 2
         assert len(out["folds"][0]["training"]) == 4
         for t in out["folds"][0]["training"]:
@@ -86,13 +88,17 @@ def test_consistent_comparison_requires_all_folds_and_explicit_reasons():
 
     grid = Grid(axes={"top_k": [1, 2]})
     sample = {"eligible_return": 0.05, "excess": 0.01, "round_trips": 12, "fees": 2}
+    sample["trade_sha256"] = "first"
+    other = {**sample, "trade_sha256": "second"}
     folds = [
-        {"validation": [sample, sample]},
-        {"validation": [sample, {**sample, "excess": None}]},
+        {"validation": [sample, other]},
+        {"validation": [sample, {**other, "excess": None}]},
     ]
     results, _, stable = _aggregate(grid, grid.variants(Params()), folds)
     assert [r["paired_folds"] for r in results] == [2, 1]
     assert not stable
+    folds[1]["validation"][1] = other
+    assert len(_aggregate(grid, grid.variants(Params()), folds)[2]) == 1
     assert _ineligible({"status": "partial"}) == "evidence_gap"
     assert _ineligible({"status": "complete", "selected": 0}) == "no_signal"
     assert _ineligible({"status": "complete", "selected": 3, "trades": 0}) == "no_fill"
