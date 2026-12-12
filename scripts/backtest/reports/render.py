@@ -71,6 +71,8 @@ def _story(doc, data):
         r["n"]
         and s["strategies"] == ["board-break"]
         and doc["params"]["cohort"] == "pk"
+        and not any(doc["params"][k] for k in ("stages", "include_partial", "index_ma"))
+        and all(doc["params"][k] is None for k in ("min_amount_yi", "min_sector_pct"))
     ):
         target = f"Top{doc['params']['top_k']} − 同榜全体"
         v = next(
@@ -120,8 +122,8 @@ def _story(doc, data):
             ),
             card(
                 "正式观察",
-                num(c["observations"]) if c["model_batches"] else None,
-                f"可核模型批次 {c['model_batches']}",
+                num(c["observations"]),
+                f"可核正式名单 {c['formal_batches']} 批",
             ),
         ]
     extra = f"档案覆盖 · {STATUS[c['status']]}　{c['open_days']} 个开放日，{c['batches']} 批原档，{c['verified_batches']} 批通过核验，{c['unarchived']} 个日期时槽无归档。"

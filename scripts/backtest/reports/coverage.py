@@ -55,6 +55,7 @@ def describe(market, book, job):
         status = "partial"
     opening = [b for b in verified if b["stage"] == "open-review"]
     compared = sum(b.get("opening_compared") or 0 for b in opening)
+    formal = sum(b.get("observations") is not None for b in valid)
     signals = book.signals
     return {
         "status": status,
@@ -93,7 +94,8 @@ def describe(market, book, job):
         "complete_signals": sum(s.status == "complete" for s in signals),
         "partial_signals": sum(s.status == "partial" for s in signals),
         "ranked_signals": sum(s.rank is not None for s in signals),
-        "observations": sum(s.observed is True for s in signals),
+        "observations": sum(s.observed is True for s in signals) if formal else None,
+        "formal_batches": formal,
         "securities": len({s.code for s in signals}),
         "features": {
             key: sum(

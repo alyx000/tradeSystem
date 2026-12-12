@@ -111,6 +111,12 @@ def _metadata(job, actor, code, market, book):
             {
                 "model": "rqalpha-local-v1",
                 "entry": p.entry,
+                "initial_cash": p.initial_cash,
+                "allocation": p.allocation,
+                "weight": p.weight if p.allocation == "fixed" else None,
+                "hold": p.hold,
+                "max_exposure": p.max_exposure,
+                "stop_loss": p.stop_loss,
                 "exit": "09:32..09:42",
                 "basis": "unadjusted_vwap",
                 "stop": "close_then_next_window",
@@ -182,6 +188,14 @@ def _summary(job, metrics, study, coverage, extra):
         "fees": metrics.get("fees"),
         "trials": len(extra["trials"]) if extra else None,
         "stable": len(extra["stable_regions"]) if extra else None,
+        "score_contract": extra["score_contract"] if extra else None,
+        "scored_folds": sum(
+            1
+            for w in extra["folds"]
+            if (w["chosen_oos"] or {}).get("eligible_return") is not None
+        )
+        if extra
+        else None,
     }
 
 
@@ -202,6 +216,7 @@ def execute(source, output, job, actor):
         selected, incomplete = job.params.select(book.signals)
         labels = label(market, book.signals)
         study = summarize(book.signals, labels, job.seed, selected=selected)
+        study["selected"]["signal_ids"] = [s.key for s in selected]
         portfolio = None
         metrics = {
             "kind": "signal",
@@ -216,7 +231,14 @@ def execute(source, output, job, actor):
             metrics = {"kind": "portfolio", **evaluate(market, portfolio, job.params)}
         extra = (
             optimize(
-                market, book.signals, labels, job.params, job.grid, actions=job.actions
+                market,
+                book.signals,
+                labels,
+                job.params,
+                job.grid,
+                actions=job.actions,
+                strategies=job.strategies,
+                slots=describe(market, book, job)["by_slot"],
             )
             if job.grid
             else None

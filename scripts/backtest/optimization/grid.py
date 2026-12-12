@@ -9,12 +9,14 @@ from statistics import mean, median
 from typing import Any
 
 from pydantic import Field, model_validator
+from services.board_break_intraday.data import digest
 
 from ..config import Params, Strict
 from ..data.calendar import local
 from ..engines.vectorbt_engine import grid_returns
 from ..execution.portfolio import simulate
 from ..metrics.performance import evaluate
+from .scope import Scope, effective, inactive
 
 AXES = {
     "top_k",
@@ -121,6 +123,8 @@ def _contrast(p):
 
 
 def _ineligible(record):
+    if record.get("invalid_scope"):
+        return record["invalid_scope"]
     if record["status"] != "complete":
         return "evidence_gap"
     if not record["selected"]:
@@ -134,7 +138,7 @@ def _ineligible(record):
     return "invalid_nav" if record["total_return"] is None else None
 
 
-def _segment(market, signals, lookup, params, days, actions):
+def _segment(market, signals, lookup, params, days, actions, scope):
     cache = {}
 
     def execute(group, p):
@@ -144,7 +148,16 @@ def _segment(market, signals, lookup, params, days, actions):
         simulation = simulate(market, group, p, days=days, actions=actions)
         stats = evaluate(market, simulation, p)
         exits = [t["day"] for t in simulation.trades if t["side"] == "sell"]
+        reason, signal_gaps = scope.check(p, days)
         record = {
+            "invalid_scope": reason,
+            "signal_gaps": signal_gaps,
+            "trade_sha256": digest(
+                [
+                    [t["day"], t["code"], t["side"], t["qty"], t["price"], t["cost"]]
+                    for t in simulation.trades
+                ]
+            ),
             **{
                 k: stats[k]
                 for k in (
@@ -170,7 +183,9 @@ def _segment(market, signals, lookup, params, days, actions):
 
     executions = []
     research = []
+    representatives = {}
     for i, p in enumerate(params):
+        canonical = representatives.setdefault(effective(p), i)
         group, removed = purge(signals, days, p)
         selected, _ = p.select(group)
         research.append(_screen(selected, lookup, p, days))
@@ -182,7 +197,7 @@ def _segment(market, signals, lookup, params, days, actions):
         benchmark = base["total_return"] if _ineligible(base) is None else None
         score = (
             net + 0.5 * data["max_drawdown"]
-            if complete and data["round_trips"] >= 2
+            if complete and data["round_trips"] >= 2 and canonical == i
             else None
         )
         executions.append(
@@ -190,6 +205,7 @@ def _segment(market, signals, lookup, params, days, actions):
                 "trial": i,
                 **data,
                 "score": score,
+                "equivalent_to": canonical if canonical != i else None,
                 "eligible_return": net,
                 "ineligible": unavailable,
                 "baseline_gap": _ineligible(base),
@@ -214,10 +230,10 @@ def _select(train):
     return max(usable, key=lambda r: (r["score"], -r["fees"], -r["trial"]))["trial"]
 
 
-def _fold(market, signals, lookup, params, training, validation, actions):
-    train = _segment(market, signals, lookup, params, training, actions)
+def _fold(market, signals, lookup, params, training, validation, actions, scope):
+    train = _segment(market, signals, lookup, params, training, actions, scope)
     selected = _select(train)
-    out = _segment(market, signals, lookup, params, validation, actions)
+    out = _segment(market, signals, lookup, params, validation, actions, scope)
     return {
         "train_start": training[0],
         "train_end": training[-1],
@@ -233,7 +249,9 @@ def _fold(market, signals, lookup, params, training, validation, actions):
 def _aggregate(grid, params, folds):
     trials = []
     by_axis = {}
+    unique = {}
     for i, p in enumerate(params):
+        representative = unique.setdefault(effective(p), i)
         records = [f["validation"][i] for f in folds]
         valid = [r for r in records if r["eligible_return"] is not None]
         values = [r["eligible_return"] for r in valid]
@@ -242,6 +260,9 @@ def _aggregate(grid, params, folds):
         summary = {
             "trial": i,
             "params": {k: getattr(p, k) for k in sorted(grid.axes)},
+            "inactive_axes": sorted(inactive(p) & grid.axes.keys()),
+            "equivalent_to": representative if representative != i else None,
+            "trade_fingerprints": [r.get("trade_sha256") for r in records],
             "valid_folds": len(valid),
             "paired_folds": len(paired),
             "round_trips": trades,
@@ -260,7 +281,13 @@ def _aggregate(grid, params, folds):
         by_axis[key] = []
         for value in axis:
             rows = [x for x in trials if x["params"][key] == value]
-            valid = [x["oos_mean"] for x in rows if x["oos_mean"] is not None]
+            valid = [
+                x["oos_mean"]
+                for x in rows
+                if x["oos_mean"] is not None
+                and x["equivalent_to"] is None
+                and key not in x["inactive_axes"]
+            ]
             by_axis[key].append(
                 {
                     "value": value,
@@ -279,7 +306,9 @@ def _aggregate(grid, params, folds):
                 b = next(x for x in trials if x["params"] == {**a["params"], key: hi})
                 if (
                     all(
-                        x["valid_folds"] == len(folds) >= 2
+                        x["equivalent_to"] is None
+                        and key not in x["inactive_axes"]
+                        and x["valid_folds"] == len(folds) >= 2
                         and x["paired_folds"] == len(folds)
                         and x["round_trips"] >= 10
                         and x["oos_min"] > 0
@@ -287,6 +316,7 @@ def _aggregate(grid, params, folds):
                         and x["oos_excess"] >= 0
                         for x in (a, b)
                     )
+                    and a["trade_fingerprints"] != b["trade_fingerprints"]
                     and abs(a["oos_mean"] - b["oos_mean"]) <= 0.01
                 ):
                     stable.append(
@@ -300,7 +330,9 @@ def _aggregate(grid, params, folds):
     return trials, by_axis, stable
 
 
-def optimize(market, signals, rows, params, grid, *, actions=()):
+def optimize(market, signals, rows, params, grid, *, slots, strategies, actions=()):
+    scope = Scope(strategies, slots, signals)
+    signals = [s for s in signals if not params.stages or s.stage in params.stages]
     days = market.days
     if len(days) < grid.train_days + grid.test_days:
         raise ValueError(
@@ -320,10 +352,11 @@ def optimize(market, signals, rows, params, grid, *, actions=()):
                 days[end - a : end],
                 days[end : end + b],
                 actions,
+                scope,
             )
         )
     fixed = (
-        _fold(market, signals, lookup, variants, days[:a], days[a:], actions)
+        _fold(market, signals, lookup, variants, days[:a], days[a:], actions, scope)
         if len(days) > a + b
         else windows[0]
     )
@@ -364,7 +397,14 @@ def optimize(market, signals, rows, params, grid, *, actions=()):
                 "mean": mean(value.values()) if value else None,
             }
         record["regimes"] = regimes
+    effective_trials = sum(t["equivalent_to"] is None for t in trials)
+    too_short = sum(
+        r["ineligible"] == "window_too_short" for r in windows[0]["validation"]
+    )
     return {
+        "score_contract": "verified-slots-v2",
+        "effective_trials": effective_trials,
+        "short_windows": too_short,
         "grid": grid.model_dump(),
         "fixed": fixed,
         "folds": windows,
@@ -374,6 +414,9 @@ def optimize(market, signals, rows, params, grid, *, actions=()):
         "stable_regions": stable,
         "warnings": [
             f"{len(variants)} 次配置检验存在多重比较风险。没有修正显著性，不能按单项最高收益下结论。",
+            f"当前入场延迟和持有期下，{too_short} 组连一个滚动验证信号日都留不下。窗口过短单独标记。延长验证窗需要更多连续史料。",
+            f"结构去重后有 {effective_trials} 种规则。等权下的固定比例、非排名组的前 K 名和持有一日的收盘止损均无效。等价规则不重复选参，成交完全相同不算稳定。",
+            "未跨界的每个信号日、策略及所选时段必须有唯一完整批次，缺档、跳过、部分或排名缺口均不计分。原始模拟值和研究标签仅供排查。",
             "滚动与固定拆分复用部分日期。配置间、持有窗间并不独立。样本外仅指历史留出，未开展前瞻验证。",
             "训练只比较完整退出且至少两笔平仓的净收益加半个有符号最大回撤。并列先费用后序号，无合格配置留空。",
             "每窗重新以初始现金启动，末尾跨界信号整批剔除，未能平仓或缺源的窗口不参与稳定性评分。",

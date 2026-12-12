@@ -471,13 +471,35 @@ def grid(extra):
     valid = sum(t["valid_folds"] == len(extra["folds"]) for t in trials)
     body = _folds(extra)
     body += notes(extra["warnings"])
+    body += details(
+        "逐组核对无效参数和重复规则",
+        table(
+            ["序号", "参数", "未生效的参数", "等价于序号"],
+            (
+                [
+                    cell(t["trial"]),
+                    cell(trial_name(t["params"])),
+                    cell("、".join(AXES[k] for k in t["inactive_axes"]) or None),
+                    cell(t["equivalent_to"]),
+                ]
+                for t in trials
+            ),
+            cls="long",
+        ),
+    )
     body += "<h3>参数敏感性 · 滚动验证均值的中位数</h3>"
     if len(axes) >= 2:
         a, b = sorted(axes, key=lambda k: {"hold": 0, "top_k": 1}.get(k, 2))[:2]
 
         def box(v, w):
             group = [r for r in trials if r["params"][a] == v and r["params"][b] == w]
-            scores = [r["oos_mean"] for r in group if r["oos_mean"] is not None]
+            scores = [
+                r["oos_mean"]
+                for r in group
+                if r["oos_mean"] is not None
+                and r["equivalent_to"] is None
+                and not set(r["inactive_axes"]) & {a, b}
+            ]
             value = median(scores) if scores else None
             return heat(value, f"{pct(value)} · {len(scores)}/{len(group)}")
 
@@ -485,7 +507,7 @@ def grid(extra):
             [AXES[a], *[f"{AXES[b]} {level(b, w)}" for w in axes[b]]],
             ([cell(level(a, v)), *[box(v, w) for w in axes[b]]] for v in axes[a]),
         )
-    body += '<p class="note">每格展示有结果的组合数与总数。先对每组可计分的验证窗取均值，再对其余参数取中位数。空格代表缺少可比收益，单窗有值也不等于稳定。</p>'
+    body += '<p class="note">每格展示去重后且两个参数有效的有结果组合数与原总数。先对每组可计分的验证窗取均值，再对其余参数取中位数。空格代表缺少可比收益，单窗有值也不等于稳定。</p>'
     body += table(
         ["参数", "取值", "有效 / 总组合", "中位数", "最低", "最高"],
         (

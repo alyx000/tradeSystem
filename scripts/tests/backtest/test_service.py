@@ -198,3 +198,56 @@ def test_missing_five_minute_baseline_is_never_zero_changes(source):
     data = inspect(source, job())
     assert data["changes"] is None
     assert data["missing_comparisons"] == 1
+
+
+def test_compare_actual_selected_identities_and_execution_assumptions(source, tmp_path):
+    optional()
+    from backtest.reports.archive import compare, load
+    from backtest.service import execute
+
+    make_tail(source)
+    out = tmp_path / "local-compare"
+
+    def process(hold, k):
+        return execute(
+            source,
+            out,
+            job(engine="rqalpha", params={"hold": hold, "top_k": k}),
+            "unit",
+        )["run_id"]
+
+    a, b, c = process(1, 3), process(2, 3), process(1, 1)
+    x = compare(out, [a, b])
+    assert x["same_universe"] and x["same_selected"] and not x["same_execution"]
+    y = compare(out, [a, c])
+    assert y["same_universe"] and not y["same_selected"]
+    r = load(out, c)
+    assert len(r.json("study")["selected"]["signal_ids"]) == 1
+    assert r.manifest["selected_sha256"]
+
+
+def test_partial_assessment_does_not_assert_zero_observation(source):
+    from backtest.service import inspect
+
+    make_tail(source, mutate=lambda d: d.update(status="partial", selected_codes=[]))
+    c = inspect(source, job())
+    assert c["model_batches"] == 1
+    assert c["formal_batches"] == 0 and c["observations"] is None
+
+
+def test_filtered_headline_and_real_identities(source, tmp_path):
+    optional()
+    from backtest.reports.archive import load, summary_for
+    from backtest.service import execute
+
+    make_tail(source)
+    out = tmp_path / "filtered"
+    result = execute(source, out, job(params={"stages": ["tail"], "top_k": 1}), "unit")
+    run = load(out, result["run_id"])
+    md = run.files["report.md"].decode()
+    assert "同榜全体" not in md.split("## 信号研究")[0]
+    assert "同榜全体" in md.split("## 信号研究")[1]
+    assert (
+        summary_for({"operation": "optimize", "summary": {"stable": 5}})["status"]
+        == "superseded"
+    )

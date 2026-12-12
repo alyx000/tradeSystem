@@ -19,6 +19,8 @@ STATUS = {
     "filled": "成交",
     "rejected": "未成交",
     "pending": "待处理",
+    "signal_gap": "信号批次缺口",
+    "window_too_short": "窗口过短",
     "no_signal": "无入选",
     "no_fill": "无成交",
     "open_position": "未平仓",

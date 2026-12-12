@@ -151,6 +151,7 @@ def code_identity():
         scripts / "cli/backtest.py",
         scripts / "requirements.txt",
         scripts / "backtest/requirements.txt",
+        scripts / "backtest/reports/style.css",
     }
     for subdir in ("backtest", "analyzers", "db", "services", "utils"):
         selected.update((scripts / subdir).rglob("*.py"))
@@ -266,6 +267,21 @@ def load(root, run_id):
     return Run(doc, files)
 
 
+def summary_for(doc):
+    result = doc["summary"]
+    if (
+        doc["operation"] == "optimize"
+        and result.get("score_contract") != "verified-slots-v2"
+    ):
+        return {
+            **result,
+            "status": "superseded",
+            "stable": None,
+            "warning": "旧版未逐槽核验，已停止使用该网格评分。",
+        }
+    return result
+
+
 def list_runs(root, limit=50):
     root = _root(root)
     rows = []
@@ -275,7 +291,7 @@ def list_runs(root, limit=50):
             if not IDENTITY.fullmatch(p.name):
                 continue
             try:
-                rows.append(_manifest(_target(root, p.name))["summary"])
+                rows.append(summary_for(_manifest(_target(root, p.name))))
             except ValueError:
                 failed.append(p.name)
             if len(rows) >= limit:
@@ -293,11 +309,16 @@ def compare(root, ids):
 
     same_universe = same("universe_sha256") and same("interval")
     return {
-        "runs": [d["summary"] for d in docs],
+        "runs": [summary_for(d) for d in docs],
+        "same_selected": same("selected_sha256")
+        if all(d.get("selected_sha256") for d in docs)
+        else None,
         "same_universe": same_universe,
         "same_inputs": same("input_sha256"),
         "same_interval": same("interval"),
-        "same_execution": same("execution"),
+        "same_execution": same("execution")
+        if all(d["engine"] != "rqalpha" or "hold" in d["execution"] for d in docs)
+        else None,
         "same_code": same("code"),
         "params": [d["params"] for d in docs],
         "versions": [d["strategy_versions"] for d in docs],
@@ -328,6 +349,9 @@ def publish(root, documents, tables, metadata, summary):
         "created_at": now.isoformat(),
         "summary": summary,
         "universe_sha256": checksums["signals.parquet"],
+        "selected_sha256": sha(
+            encoded(sorted(documents["study"]["selected"]["signal_ids"]))
+        ),
         "result_sha256": result_sha,
     }
     md, html = render(doc, documents, tables)

@@ -137,3 +137,14 @@ params:
             run("run", *args)
         capsys.readouterr()
     assert not hasattr(backtest, "push")
+
+
+def test_json_native_float_and_unique_keys(tmp_path):
+    from cli.backtest import _config
+
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"params": {"participation": 0.00001}}))
+    assert _config(config)["params"]["participation"] == 0.00001
+    config.write_text('{"params":{"hold":1,"hold":2}}')
+    with pytest.raises(ValueError):
+        _config(config)

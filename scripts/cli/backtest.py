@@ -127,19 +127,33 @@ _Config.add_constructor(
 )
 
 
+def _unique(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError("实验配置键不能重复")
+        obj[k] = v
+    return obj
+
+
 def _config(path):
     if path is None:
         return {}
     if not path.is_file() or path.stat().st_size > 1024 * 1024:
         raise ValueError("需要 1 MiB 内的本地实验文件")
     try:
-        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_Config)
+        content = path.read_text(encoding="utf-8")
+        raw = (
+            json.loads(content, object_pairs_hook=_unique)
+            if path.suffix.lower() == ".json"
+            else yaml.load(content, Loader=_Config)
+        )
     except (yaml.YAMLError, RecursionError, UnicodeError) as exc:
         raise ValueError("无法解析本地实验文件") from exc
     if not isinstance(raw, dict) or (
         {"push", "input_by", "source_root", "output"} & raw.keys()
     ):
-        raise ValueError("文件必须仅包含实验配置，不能包含身份、路径或操作")
+        raise ValueError("文件必须仅包含实验配置，不能包含身份、路径或推送")
     return raw
 
 
