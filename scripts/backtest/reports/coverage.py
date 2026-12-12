@@ -52,7 +52,7 @@ def describe(market, book, job):
             if any(b["status"] != "skipped" for b in book.batches)
             else "missing_data"
         )
-    elif any(b["state"] not in ("complete", "skipped") for b in by_slot) or not valid:
+    elif any(b["state"] != "complete" for b in by_slot) or not valid:
         status = "partial"
     opening = [b for b in verified if b["stage"] == "open-review"]
     compared = sum(b.get("opening_compared") or 0 for b in opening)

@@ -253,3 +253,32 @@ def test_filtered_headline_and_real_identities(source, tmp_path):
         summary_for({"operation": "optimize", "summary": {"stable": 5}})["status"]
         == "superseded"
     )
+
+
+def test_skipped_open_session_does_not_prove_complete_coverage():
+    from types import SimpleNamespace
+
+    from backtest.registry import Playback
+    from backtest.reports.coverage import describe
+
+    samples = [
+        {
+            "strategy": "board-break",
+            "day": DAYS[0],
+            "stage": slot,
+            "batch": slot,
+            "verified": i > 0,
+            "status": "complete" if i else "skipped",
+            "candidates": 0,
+        }
+        for i, slot in enumerate(("open-review-5m", "open-review", "tail"))
+    ]
+    seen = describe(
+        SimpleNamespace(days=[DAYS[0]], gaps={}), Playback(batches=samples), job()
+    )
+    assert seen["status"] == "partial"
+    assert (
+        seen["by_slot"][0]["state"] == "skipped"
+        and seen["by_slot"][0]["candidates"] is None
+    )
+    assert seen["by_slot"][1]["candidates"] == 0

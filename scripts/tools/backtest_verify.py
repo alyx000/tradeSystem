@@ -354,6 +354,173 @@ def _verify(source, root, rid):
     return {"run_id": rid, "status": "verified", **findings}
 
 
+def verify_prefix(root, left, right):
+    """对照相同配置的两次独立运行，长区间只能新增决策和使未到期标签成熟。"""
+    before, after = (load(root, rid) for rid in (left, right))
+    a, b = before.json("config"), after.json("config")
+    end = a.pop("end")
+    check(end < b.pop("end") and a == b, "前后区间或参数")
+    check(
+        before.manifest["code"]["source_sha256"]
+        == after.manifest["code"]["source_sha256"],
+        "版本不一致",
+    )
+    days = before.json("data_coverage")["days"]
+    check(
+        days == [d0 for d0 in after.json("data_coverage")["days"] if d0 <= end],
+        "交易日轴",
+    )
+    counts = {"end": end}
+    for key in ("signals", "orders", "trades", "equity"):
+        prior = before.rows(key)
+        check(
+            prior == [x for x in after.rows(key) if x["day"] <= end],
+            key + " 被后续日期改变",
+        )
+        counts[key] = len(prior)
+    check(counts["signals"] and counts["trades"], "缺可比信号或成交")
+    labels = {r["signal_id"]: r for r in after.rows("labels")}
+    mature = 0
+    for row in before.rows("labels"):
+        current = labels[row["signal_id"]]
+        i = days.index(row["day"])
+        for k, v in row.items():
+            horizon = (
+                5
+                if k in ("mfe5", "mae5")
+                else 1
+                if k.startswith("next_")
+                else int(k.split("_")[0][1:])
+                if k.startswith("t")
+                else 0
+            )
+            if i + horizon >= len(days):
+                check(v is None, k + " 越界标签")
+            else:
+                check(v == current[k], k + " 已知标签改变")
+                mature += int(k == "t1" and v is not None)
+    return {**counts, "mature_t1": mature}
+
+
+def _short_trade(origin, s, p, budget, buy, sell):
+    """本期单日对账专用。仅限普通主板、无权益和可整笔退出，遇到其它条件停止。"""
+    c = s["code"]
+    check(
+        c.startswith(("00", "60"))
+        and s["day"] < buy < sell
+        and s["available_at"][:10] == s["day"],
+        "当日主板名单",
+    )
+    basis = origin.reference(s)
+    raw, volume, _, _ = origin.window(buy, c)
+    qty = 100 * int(min(budget / basis, volume * d(p["participation"])) // 100)
+    while qty > 0:
+        bp, amount, *fees = match_price_and_cost(raw, qty, "buy", buy, p)
+        if amount + sum(fees) <= budget:
+            break
+        qty -= 100
+    check(qty > 0, "单日复算要求每一笔可买")
+    quote, volume, _, _ = origin.window(sell, c)
+    check(qty <= volume * d(p["participation"]), "单日复算要求下日可卖清")
+    sp, proceeds, *charges = match_price_and_cost(quote, qty, "sell", sell, p)
+    cost = sum(fees) + sum(charges)
+    slippage = cents((bp - raw) * qty) + cents((quote - sp) * qty)
+    return {
+        "code": c,
+        "rank": s["rank"],
+        "qty": qty,
+        "buy": float(bp),
+        "sell": float(sp),
+        "fees": float(cost),
+        "slippage": float(slippage),
+        "net": float(proceeds - amount - cost),
+    }
+
+
+def verify_short_oos(source, root, rid):
+    """只复算单窗固定仓位留出实验的末三日，含同榜基准。独立于训练和模拟器。"""
+    run = load(root, rid)
+    job = run.json("config")
+    grid = run.json("optimization")
+    check(
+        len(grid["folds"]) == 1
+        and job["strategies"] == ["board-break"]
+        and not job["actions"],
+        "仅限断板单窗无权益",
+    )
+    f = grid["folds"][0]
+    i = f["selected"]
+    chosen = f["chosen_oos"]
+    check(
+        i is not None
+        and chosen == f["validation"][i]
+        and chosen["eligible_return"] is not None
+        and chosen["baseline"] is not None,
+        "未同时取得本组和同榜留出结果",
+    )
+    p = {**job["params"], **grid["trials"][i]["params"]}
+    check(
+        p["stages"] == ["tail"]
+        and p["cohort"] == "pk"
+        and p["hold"] == 1
+        and p["allocation"] == "fixed"
+        and p["entry"] == "next-window"
+        and not p["include_partial"]
+        and not p["index_ma"]
+        and p["min_sector_pct"] is None
+        and p["min_amount_yi"] is None,
+        "需要尾盘固定仓位与一日持有",
+    )
+    start, buy, sell = [
+        x
+        for x in run.json("data_coverage")["days"]
+        if f["test_start"] <= x <= f["test_end"]
+    ]
+    group = sorted(
+        [s for s in run.rows("signals") if s["day"] == start and s["stage"] == "tail"],
+        key=lambda s: s["rank"],
+    )
+    check(
+        group and all(s["status"] == "complete" and s["rank"] for s in group),
+        "当日排名不完整",
+    )
+    origin = Original(source, run.json("inputs")["inputs"])
+    with localcontext(Context(prec=40)):
+        cash = cents(d(p["initial_cash"]))
+        budget = cents(cash * d(p["weight"]))
+        check(len(group) * budget <= cash * d(p["max_exposure"]), "固定资金有竞争")
+        rows = [_short_trade(origin, s, p, budget, buy, sell) for s in group]
+        picked = [r for r in rows if r["rank"] <= p["top_k"]]
+        net = sum(d(r["net"]) for r in picked)
+        base = sum(d(r["net"]) for r in rows)
+        check(
+            len(picked) == chosen["round_trips"] == chosen["selected"],
+            "留出入选和平仓数",
+        )
+        check(
+            all(
+                sum(d(r[k]) for r in picked) == d(chosen[k])
+                for k in ("fees", "slippage")
+            ),
+            "留出窗成本",
+        )
+        check(
+            abs(net / cash - d(chosen["eligible_return"])) < d("1e-10")
+            and abs(base / cash - d(chosen["baseline"])) < d("1e-10"),
+            "留出和基准净收益",
+        )
+    return {
+        "signal_day": start,
+        "buy": buy,
+        "sell": sell,
+        "trial": i,
+        "verified_round_trips": len(picked),
+        "net": float(net),
+        "baseline_net": float(base),
+        "rows": rows,
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
