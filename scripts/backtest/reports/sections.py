@@ -144,6 +144,16 @@ def portfolio(m, t, p):
     return region("nav", "组合净值与回撤", basis, body)
 
 
+def order_reason(reason):
+    if not reason:
+        return None
+    if "not enough money" in reason:
+        return "预算不足，按可用资金撮合"
+    if "volume" in reason:
+        return "触及窗口成交量参与上限"
+    return reason
+
+
 def execution(t, p):
     names = {s["signal_id"]: s["name"] for s in t["signals"]}
     assign = (
@@ -227,7 +237,7 @@ def execution(t, p):
                         if r["status"] == "partial"
                         else STATUS.get(r["status"], r["status"])
                     ),
-                    cell(r["reason"] or None, kind="full"),
+                    cell(order_reason(r["reason"]), kind="full", title=r["reason"]),
                 ]
                 for r in t["orders"]
             ),

@@ -2,7 +2,7 @@
 
 ## 先看能检验的范围
 
-[事实] 截至 2026-12-11 收盘。详见[逐表可复算清单](coverage.md)，按观察区间首尾日之间的 SSE 开放日计算。清单的“有数据日”不等于样本齐备，尤其单个静态截面无法证明历史覆盖。核对工作区的 `scripts/db/schema.py`、实际 SQLite 表、`ingest/registry.py`、`ingest_service.py`、`tushare_provider.py`、双写信封及落盘原始回执。复查命令在研究工作树执行，源目录指定持有历史的原工作区。
+[事实] 行情和回测截止 2026-12-11 收盘，资产清单于 2026-12-12 22:24 上海时间复查。非交易日事件保留原始日期。详见[逐表可复算清单](coverage.md)，按观察区间首尾日之间的 SSE 开放日计算。清单的“有数据日”不等于样本齐备，尤其单个静态截面无法证明历史覆盖。核对工作区的 `scripts/db/schema.py`、实际 SQLite 表、`ingest/registry.py`、`ingest_service.py`、`tushare_provider.py`、双写信封及落盘原始回执。复查命令在研究工作树执行，源目录指定持有历史的原工作区。
 
 ```sh
 scripts/project-python -B scripts/tools/backtest_audit.py --source-root /Users/alyx/tradeSystem
@@ -29,7 +29,7 @@ scripts/project-python -B scripts/tools/backtest_audit.py --source-root /Users/a
 | 龙虎榜 | `raw_interface_payloads.top_inst` 实际 `tushare:top_list`，金额、股票、原因 | 151 日是上榜股票汇总，不含机构席位身份，缺少同票多原因消重和真实机构明细。只能做上榜事件 |
 | 业绩与公告 | `disclosure_date` 中预计/实际日期，`earnings_forecast/express` 的 ann_date，`monthly_pattern_financial_snapshots` 的公告日、版本可见日、首次观察、哈希及财务 JSON | 披露日非分钟时间，周末公告须考虑自然日。财务版本需同时过公告、可见和观察门槛。全市场公告停采，持仓与关注股是选择性样本，不读取私人内容。可做公告后反应，不可利用同日未知结果 |
 | 市场环境 | `daily_market` 的金额、上涨与下跌数、指数，`market_timing_signal` 的指数、周期及均线事件，`emotion-leader/D.json` 的核心/晋级/归档 | 当日收盘状态用于后续交易日。旧档可能补写次日反馈，只选白名单字段，不使用最新池替代历史 |
-| 老师意见和最票 | `teacher_notes` 的观点日、发布/抓取/录入时间，`daily-leaders` 候选、`daily_reviews.step5_leaders`、`leader_tracking` | 1492 条仅 25 条有发布时间。录入不证明当时已知，候选稿不等于人工确认。池为可变状态，缺逐版确认时间时只能做描述，禁止回填身份 |
+| 老师意见和最票 | `teacher_notes` 的观点日、发布/抓取/录入时间，`daily-leaders` 候选、`daily_reviews.step5_leaders`、`leader_tracking` | 清单复查时 1,497 条仅 25 条有发布时间。原始日期为 2023-04-08 至 2026-12-12，154 个已知开放日、62 个休市日和 2 个未知日历日期。1 条观点日期晚于 12 月 11 日。录入不证明当时已知，候选稿不等于人工确认。池为可变状态，缺逐版确认时间时只能做描述，禁止回填身份 |
 | 竞价、封开板、盘口、分笔 | `course-opening-auction` 的四次虚拟及最终撮合，`course-board-events` 的核验路径，`broken_board_pool`、`limit-up/down-orderbook` 的采样量价，腾讯 `stock-ticks/2026-12-11` 13 份股票文件 | 竞价有五份源失败。封开板路径已验证 419/542。买一卖一是离散时点，不提供队列顺序、逐单成交或排队成功率。分笔仅单日抽样 |
 | 月线 | `monthly_pattern_bars`、认证表和财务快照 | 58 个完成月 306374 行，2022-02 至 2026-11。需验证当月认证、取得时点和当期上市宇宙。只能从满足条件后检验，不得取未完成月 |
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from math import ceil, floor, log10
+
 from .formatting import e, pct
 
 TEAL = "#007570"
@@ -52,7 +54,16 @@ def series(equity, capital, drawdown=False):
     width, height = 920, 204 if drawdown else 306
     left, right, top, bottom = 80, width - 38, 36, height - 36
     scale = max(hi - lo, 0.001)
-    lo, hi = (lo - 0.075 * scale, hi + 0.075 * scale)
+    # 以零为精确锚点，避免任意等分刻度紧邻零线造成错误读数。
+    target = scale / (3 if drawdown else 5)
+    base = 10 ** floor(log10(target))
+    step = base * min(
+        (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10), key=lambda x: abs(x * base - target)
+    )
+    first, last = floor(lo / step), ceil(hi / step)
+    if first == last:
+        first, last = -1, 0 if drawdown else 1
+    lo, hi = (first - 0.13) * step, (last + 0.13) * step
 
     def x(i):
         return left + (right - left) * i / (len(days) - 1)
@@ -61,16 +72,15 @@ def series(equity, capital, drawdown=False):
         return top + (bottom - top) * (hi - v) / (hi - lo)
 
     parts = []
-    steps = 3 if drawdown else 5
-    for j in range(steps + 1):
-        v = lo + (hi - lo) * j / steps
+    digits = 1 if round(step * 1000, 6).is_integer() else 2
+    for j in range(first, last + 1):
+        v = j * step
         parts.extend(
             [
-                _line(left, y(v), right, y(v)),
-                _label(left - 9, y(v) + 4, pct(v, 1 if scale > 0.01 else 2)),
+                _line(left, y(v), right, y(v), "#99aeb7" if not j else "#dde4e6"),
+                _label(left - 9, y(v) + 4, pct(v, digits)),
             ]
         )
-    parts.append(_line(left, y(0), right, y(0), "#99aeb7"))
     stride = max(1, (len(days) + 7) // 8)
     for i, day in enumerate(days):
         if i == len(days) - 1 or (i % stride == 0 and i + stride < len(days)):

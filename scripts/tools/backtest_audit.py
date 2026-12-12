@@ -35,6 +35,26 @@ def coverage(days, calendar):
     return valid[0], valid[-1], len(valid), ratio
 
 
+def calendar_note(days, calendar):
+    """独立披露真实记录边界。休市和日历未知均不纳入开放日的分子或分母。"""
+    stamps = {x for x in days if x}
+    closed = sum(calendar.get(x) == 0 for x in stamps)
+    unknown = sum(calendar.get(x) not in (0, 1) for x in stamps)
+    missing = sum(not x for x in days)
+    if not (closed or unknown or missing):
+        return ""
+    parts = []
+    if stamps:
+        parts.append(f"原始日期 {min(stamps)} 至 {max(stamps)}")
+    if closed:
+        parts.append(f"休市 {closed} 日")
+    if unknown:
+        parts.append(f"日历未知 {unknown} 日")
+    if missing:
+        parts.append(f"缺日期 {missing} 项")
+    return "，" + "，".join(parts)
+
+
 def inspect_assets(root, db):
     calendar = dict(
         db.execute("SELECT date,is_open FROM trade_calendar WHERE exchange='SSE'")
@@ -45,7 +65,18 @@ def inspect_assets(root, db):
 
     def add(key, days, notes):
         table.append(
-            "| " + " | ".join(map(str, [key, *coverage(days, calendar), notes])) + " |"
+            "| "
+            + " | ".join(
+                map(
+                    str,
+                    [
+                        key,
+                        *coverage(days, calendar),
+                        notes + calendar_note(days, calendar),
+                    ],
+                )
+            )
+            + " |"
         )
 
     def dates(table_name, field, where="1"):
@@ -329,7 +360,7 @@ def inspect_assets(root, db):
         if d["evaluation"]["status"] == "complete":
             scans["模型完成"].append(d["date"])
     for label, days in sorted(scans.items()):
-        add(label, days, f"{len(days)} 条记录，含休市日；live、演练和诊断严格分离")
+        add(label, days, f"{len(days)} 条记录，含休市日。live、演练和诊断严格分离")
     for folder, pattern in [
         ("board-break", "*.md"),
         ("board-break/published", "*.json"),
