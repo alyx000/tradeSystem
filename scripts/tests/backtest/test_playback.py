@@ -32,6 +32,8 @@ def test_matches_production_without_live_side_effects(source, monkeypatch):
         assert m.asof(a.cutoff).minutes(a.day, A) is None
         assert m.after(a.day, A, a.available_at) is None
         assert shortlist(book.signals, "pk", 1) == [a]
+        assert shortlist(book.signals, "ranked", 1) == [a, b]
+        assert shortlist([a, replace(b, rank=None)], "ranked", 1) == []
         assert len(shortlist([a, replace(b, rank=1)], "pk", 1)) == 2
         assert shortlist([a, replace(b, rank=None)], "pk", 1) == []
         assert shortlist(book.signals, "observed", 1) == [a]
