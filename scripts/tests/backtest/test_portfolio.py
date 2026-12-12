@@ -265,3 +265,24 @@ def test_bad_factor_only_blocks_eod_valuation(source, factor, i):
     assert r.status == "invalid"
     assert r.trades[0]["qty"] == 900
     assert r.equity[-1]["nav"] is None
+
+
+def test_halt_conflicts_with_positive_volume_on_held_day(source):
+    from dataclasses import replace
+
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        status = m.status
+
+        def conflict(day, code):
+            result = status(day, code)
+            return (
+                replace(result, suspended=True)
+                if day == DAYS[3] and code == A
+                else result
+            )
+
+        m.status = conflict
+        r = simulate(m, [stock()], setup())
+        assert r.orders[1]["reason"] == "全天停牌"
+        assert r.status == "invalid" and "停牌" in str(r.gaps)
+        assert r.equity[-1]["nav"] is None

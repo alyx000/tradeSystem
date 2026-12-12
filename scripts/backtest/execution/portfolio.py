@@ -380,9 +380,19 @@ class _Account:
                     return
             if code in self.holdings:
                 self.holdings[code].factor = factor
+            state = self.m.status(day, code)
+            bar = self.m.daily(day, code)
+            if (
+                state
+                and state.suspended
+                and not state.partial_halt
+                and bar
+                and bar.volume > 0
+            ):
+                self.gap(f"{day}/{code}", "全天停牌与日线正成交量矛盾", invalid=True)
+                return
             if code in self.windows:
                 window, price = self.windows[code]
-                bar = self.m.daily(day, code)
                 if (
                     not bar
                     or window.volume > bar.volume

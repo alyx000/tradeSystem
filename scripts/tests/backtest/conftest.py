@@ -245,10 +245,10 @@ def source(tmp_path):
                 },
                 "breadth": {
                     "_source": "tushare:daily",
-                    "advance": 3,
-                    "decline": 1,
-                    "flat": 1,
-                    "total": 5,
+                    "advance": 3000,
+                    "decline": 1000,
+                    "flat": 1000,
+                    "total": 5000,
                 },
                 "total_volume": {
                     "total_billion": 12300,

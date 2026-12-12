@@ -7,7 +7,12 @@ from datetime import datetime
 from statistics import mean
 
 from analyzers.theme_launch import MEMBER_SOURCES, _members
-from services.board_break_intraday.data import TZ, digest, valid_source
+from services.board_break_intraday.data import (
+    TZ,
+    breadth_evidence,
+    digest,
+    valid_source,
+)
 from utils.qfq import OHLC_PRICE_KEYS, apply_qfq
 
 from .calendar import local, sql_stamp, stamp
@@ -51,7 +56,12 @@ class Market(IntradaySources):
                 if (
                     not valid_source(obj)
                     or obj.get("_source") != provider
-                    or obj.get("trade_date", day) != day
+                    or any(
+                        str(item[field]).replace("-", "") != day.replace("-", "")
+                        for item in (obj, block)
+                        for field in ("date", "trade_date")
+                        if field in item
+                    )
                 ):
                     raise ValueError("来源或事实日未核实")
                 if name == "indices":
@@ -67,16 +77,10 @@ class Market(IntradaySources):
                         raise ValueError("沪深成交额合计不符")
                     values[key] = total
                 else:
-                    if (
-                        not all(
-                            type(obj[x]) is int and obj[x] >= 0
-                            for x in ("advance", "decline", "flat", "total")
-                        )
-                        or not obj["total"]
-                        or obj["advance"] + obj["decline"] + obj["flat"] != obj["total"]
-                    ):
-                        raise ValueError("市场广度分母不符")
-                    values[key] = obj["advance"] / obj["total"]
+                    breadth = breadth_evidence(obj, day)
+                    if breadth["status"] != "complete":
+                        raise ValueError("市场广度不满足生产来源、日期及覆盖校验")
+                    values[key] = breadth["advance"] / breadth["total"]
                 public[key] = digest(
                     {
                         k: obj.get(k)

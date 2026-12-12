@@ -105,3 +105,31 @@ def test_bad_membership_isolated_and_stale_aggregates_excluded(source, invalid):
         assert view.theme(day, "T.TI") is None
         assert view.theme(DAYS[0], "T.TI") == {A}
         assert m.benchmark(day) is None
+
+
+@pytest.mark.parametrize("mode", ["small", "conflicting"])
+def test_production_minimum_breadth_and_explicit_dates(source, mode):
+    import json
+
+    day = DAYS[1]
+    with sqlite3.connect(source / "data/trade.db") as db:
+        envelope = json.loads(
+            db.execute(
+                "SELECT raw_data FROM daily_market WHERE date=?", (day,)
+            ).fetchone()[0]
+        )
+        raw = envelope["raw_data"]
+        if mode == "small":
+            raw["breadth"].update(advance=2, decline=1, flat=0, total=3)
+        else:
+            for key in ("breadth", "total_volume", "indices"):
+                raw[key]["date"] = DAYS[2]
+        db.execute(
+            "UPDATE daily_market SET raw_data=? WHERE date=?",
+            (json.dumps(envelope), day),
+        )
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        v = m.asof(stamp(DAYS[2] + "T09:35:00+08:00")).market(day)
+        assert "advance_share" not in v
+        if mode == "conflicting":
+            assert not v
