@@ -194,6 +194,8 @@ def test_shared_archived_views_and_cli_contract(source, app, monkeypatch):
     rid2 = r.json()["run_id"]
     opt = c.get(BASE + "/runs/" + rid2).json()["optimization"]
     assert len(opt["trials"]) == 2 and "training" not in opt["folds"][0]
+    assert all(isinstance(t["paired_folds"], int) for t in opt["trials"])
+    assert "配对有效窗" in c.get(BASE + "/runs/" + rid2 + "/report").text
     diff = c.get(BASE + "/compare", params={"runs": [rid, rid2]})
     assert diff.status_code == 200 and diff.json()["same_universe"]
     (archive.OUTPUT / rid / "equity.parquet").write_bytes(b"tampered")

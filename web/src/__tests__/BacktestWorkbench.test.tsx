@@ -258,6 +258,60 @@ describe('本地回测工作台', () => {
     expect(req[1].body).not.toMatch(/push|source_root|output|command/)
     expect(await screen.findByText(/不模拟成交/)).toBeInTheDocument()
   })
+  it('归档复查失败时清掉上一次的对照结论', async () => {
+    renderPage()
+    await screen.findByText('-7.23%')
+    fireEvent.click(screen.getByRole('button', { name: '对比实验' }))
+    fireEvent.change(screen.getByLabelText('对照记录'), { target: { value: id2 } })
+    await screen.findByText('研究与模拟分列')
+    const existing = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      url.includes('/compare?') ? json({ detail: '对照归档核验失败' }, 422) : existing(url, opt),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await screen.findByRole('alert')
+    expect(screen.queryByText('研究与模拟分列')).toBeNull()
+    expect(screen.queryAllByText('相同')).toHaveLength(0)
+  })
+  it('对照记录消失时停用旧对比，保留有效反馈分母', async () => {
+    renderPage()
+    await screen.findByText('-7.23%')
+    fireEvent.click(screen.getByRole('button', { name: '对比实验' }))
+    fireEvent.change(screen.getByLabelText('对照记录'), { target: { value: id2 } })
+    await screen.findByText('研究与模拟分列')
+    expect(screen.getAllByText('有效 6 人次 · 3 日')).toHaveLength(2)
+    const existing = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      url.includes('/runs?') ? json({ runs: [run], unverified: [id2] }) : existing(url, opt),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await screen.findByText(/清单未通过/)
+    expect(screen.queryByText('研究与模拟分列')).toBeNull()
+    expect(screen.queryByLabelText('对照记录')).toBeNull()
+  })
+  it('入场窗口与多策略切换后实际生效的参数统一', async () => {
+    renderPage()
+    await screen.findByText('-7.23%')
+    fireEvent.click(screen.getByRole('button', { name: /新建实验/ }))
+    const form = within(screen.getByRole('form', { name: '新建回测' }))
+    fireEvent.click(form.getByLabelText(/RQAlpha/))
+    const entry = form.getByLabelText(/入场窗口/)
+    fireEvent.change(entry, { target: { value: 'minute' } })
+    const post = form.getByLabelText(/每日最票候选稿/)
+    fireEvent.click(post)
+    expect(entry).toBeDisabled()
+    expect(entry).toHaveValue('next-window')
+    fireEvent.click(post)
+    expect(entry).toBeEnabled()
+    expect(entry).toHaveValue('minute')
+    fireEvent.click(post)
+    fireEvent.click(form.getByRole('button', { name: '运行并归档' }))
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([, opt]) => opt?.method === 'POST')).toBe(true),
+    )
+    const payload = JSON.parse(fetchMock.mock.calls.find(([, opt]) => opt?.method === 'POST')![1].body)
+    expect(payload.job.params.entry).toBe('next-window')
+  })
   it('保留缺源和不可计算，不将旧网格、空结果或失败改成零收益', async () => {
     fetchMock.mockImplementation(async (url: string) =>
       url.includes('strategies')
@@ -269,6 +323,45 @@ describe('本地回测工作台', () => {
     expect(screen.queryByText('0.00%')).toBeNull()
     expect(screen.getByRole('form', { name: '新建回测' })).toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([u]) => u.includes(id))).toBe(false)
+  })
+  it('按归档编号标记入选和等价组，超额另列配对窗数', async () => {
+    const { Grid } = await import('../components/backtest/Tables')
+    const folds = [1, 2, 3].map((day) => ({
+      train_start: run.start,
+      train_end: '2026-12-03',
+      test_start: '2026-12-0' + (day + 3),
+      test_end: run.end,
+      selected: 0,
+      chosen_gap: null,
+      eligible_return: 0.01,
+      validation_status: { eligible: 2 },
+    }))
+    const row = {
+      params: { hold: 1 },
+      valid_folds: 3,
+      paired_folds: 1,
+      oos_mean: 0.01,
+      oos_excess: 0.005,
+      inactive_axes: [],
+    }
+    render(
+      <Grid
+        grid={{
+          folds,
+          trials: [
+            { ...row, trial: 0, equivalent_to: null },
+            { ...row, trial: 1, equivalent_to: 0 },
+          ],
+          effective_trials: 1,
+          uncovered_tail_days: 0,
+          stable_regions: [],
+          warnings: [],
+          sensitivity: {},
+        }}
+      />,
+    )
+    expect(screen.getAllByText('#0')).toHaveLength(5)
+    expect(screen.getAllByText('配对 1 / 3 窗')).toHaveLength(2)
   })
   it('窗口过短不算零收益，参数敏感性按有效配置分母展示', async () => {
     const gridRun = { ...run, operation: 'optimize', trials: 2, stable: 0, scored_folds: 0 }
@@ -315,6 +408,8 @@ describe('本地回测工作台', () => {
     expect(await screen.findByText('窗口过短 2')).toBeInTheDocument()
     expect(screen.getByText('无合格配置')).toBeInTheDocument()
     expect(screen.getByText('参数敏感性')).toBeInTheDocument()
+    expect(screen.getByText('#0')).toBeInTheDocument()
+    expect(screen.getByText('配对窗未核实')).toBeInTheDocument()
     expect(screen.queryByText('0.00%')).toBeNull()
   })
 })

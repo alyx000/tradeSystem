@@ -70,11 +70,13 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
   const [names, setNames] = useState(['board-break'])
   const [mode, setMode] = useState<Mode>('vectorbt')
   const [pool, setPool] = useState('pk')
+  const [entryChoice, setEntryChoice] = useState('next-window')
   const [fixed, setFixed] = useState(false)
   const [problem, setProblem] = useState('')
   const [start, setStart] = useState(previous?.start ?? '')
   const [end, setEnd] = useState(previous?.end ?? '')
   const boardOnly = names.length === 1 && names[0] === 'board-break'
+  const entry = boardOnly ? entryChoice : 'next-window'
   const cohort = boardOnly ? pool : 'all'
   const byRank = ['pk', 'mechanical'].includes(cohort)
   const isTrade = mode !== 'vectorbt'
@@ -110,7 +112,7 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
         stop_loss: pct('stop') || null,
         allocation: fixed ? 'fixed' : 'equal',
         max_exposure: pct('cap'),
-        entry: boardOnly ? val('entry') : 'next-window',
+        entry,
         participation: pct('participation'),
         slippage_bps: n('slip'),
         commission_bps: n('fee'),
@@ -220,7 +222,12 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
               <Numbers label="初始资金（元）" name="capital" initial={1000000} min={100} max={1e11} />
               <label>
                 入场窗口
-                <select name="entry" defaultValue="next-window" disabled={!boardOnly}>
+                <select
+                  name="entry"
+                  value={entry}
+                  onChange={(e) => setEntryChoice(e.target.value)}
+                  disabled={!boardOnly}
+                >
                   <option value="next-window">次日 09:32–09:42</option>
                   <option value="minute">可用后首个完整分钟</option>
                 </select>

@@ -45,7 +45,12 @@ function Matching({ diff: d }: { diff: Difference }) {
                 {label(r)} · {r.selected} 人次
               </small>
             </td>
-            <td>{pct(r.signal_t1)}</td>
+            <td>
+              {pct(r.signal_t1)}
+              <small>
+                有效 {num(r.t1_n)} 人次 · {num(r.t1_days)} 日
+              </small>
+            </td>
             <td>{pct(r.total_return)}</td>
             <td>{pct(r.max_drawdown)}</td>
             <td className="bt-wrap">
@@ -74,7 +79,8 @@ function Matching({ diff: d }: { diff: Difference }) {
   )
 }
 function Compare({ id, rows }: { id: string; rows: Experiment[] }) {
-  const [other, setOther] = useState('')
+  const [chosen, setOther] = useState('')
+  const other = rows.some((r) => r.run_id === chosen && chosen !== id) ? chosen : ''
   const q = useQuery({
     queryKey: ['bt', 'compare', id, other],
     queryFn: () => backtests.compare(id, other),
@@ -97,7 +103,13 @@ function Compare({ id, rows }: { id: string; rows: Experiment[] }) {
       </label>
       {q.error && <Notice type="error">{failure(q.error)}</Notice>}
       {q.isFetching && <p className="bt-muted">核验两份归档中…</p>}
-      {q.data && <Matching diff={q.data} />}
+      {other &&
+        q.isSuccess &&
+        !q.isFetching &&
+        q.data.runs.length === 2 &&
+        [id, other].every((key) => q.data.runs.some((r) => r.run_id === key)) && (
+          <Matching diff={q.data} />
+        )}
     </Section>
   )
 }
@@ -354,7 +366,9 @@ export default function BacktestWorkbench() {
             type="button"
             className="bt-button"
             aria-pressed={panel === 'compare'}
-            disabled={launch.isPending || visible.length < 2}
+            disabled={
+              launch.isPending || !previous || visible.length < 2 || !!list.error || !!detail.error
+            }
             onClick={() => setPanel(panel === 'compare' ? null : 'compare')}
           >
             对比实验
@@ -377,7 +391,9 @@ export default function BacktestWorkbench() {
           cancel={id ? () => setPanel(null) : undefined}
         />
       )}
-      {panel === 'compare' && id && <Compare key={'compare-' + id} id={id} rows={visible} />}
+      {panel === 'compare' && previous && visible.length > 1 && !list.error && !detail.error && (
+        <Compare key={'compare-' + id} id={id} rows={visible} />
+      )}
       {id && detail.isLoading && <Notice>正在核验清单与全部结果文件…</Notice>}
       {detail.error && <Notice type="error">{failure(detail.error)}</Notice>}
       {detail.data && !detail.error && <Result key={'result-' + id} run={detail.data} />}

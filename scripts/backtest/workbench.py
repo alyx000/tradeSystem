@@ -43,16 +43,19 @@ def _validation(data):
         },
         "trials": [
             {
-                k: t[k]
-                for k in (
-                    "params",
-                    "trial",
-                    "valid_folds",
-                    "oos_mean",
-                    "oos_excess",
-                    "equivalent_to",
-                    "inactive_axes",
-                )
+                **{
+                    k: t[k]
+                    for k in (
+                        "params",
+                        "trial",
+                        "valid_folds",
+                        "oos_mean",
+                        "oos_excess",
+                        "equivalent_to",
+                        "inactive_axes",
+                    )
+                },
+                "paired_folds": t.get("paired_folds"),
             }
             for t in data["trials"]
         ],

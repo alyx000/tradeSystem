@@ -133,6 +133,7 @@ export type Validation = {
     params: Record<string, Value | string>
     trial: number
     valid_folds: number
+    paired_folds?: Value
     oos_mean: Value
     oos_excess: Value
     inactive_axes: string[]

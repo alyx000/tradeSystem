@@ -16,7 +16,7 @@ import { caption, num, pct, shade, span, tone } from './format'
 import { Notice, Section, Table } from './Pieces'
 
 const valueAxis = { fontSize: 11, fill: '#64748b' }
-const dateAxis = (d: string) => d.slice(5)
+const dateAxis = (d: string) => (d === '期初' ? d : d.slice(5))
 const tooltipStyle = {
   fontSize: 12,
   borderRadius: 8,
@@ -26,17 +26,21 @@ const tooltipStyle = {
 function NavChart({ run }: { run: Details }) {
   const [focus, setFocus] = useState<'nav' | 'cash'>('nav')
   const m = run.metrics
-  const data = run.equity.map((r) => ({
-    ...r,
-    net: r.nav == null ? null : r.nav / m.initial_cash,
-    index: r.benchmark == null ? null : r.benchmark / m.initial_cash,
-    weight: r.exposure == null ? null : r.exposure * 100,
-    dd: r.drawdown == null ? null : r.drawdown * 100,
-  }))
+  const hasIndex = run.equity.some((r) => r.benchmark != null)
+  const data = [
+    { day: '期初', net: 1, index: hasIndex ? 1 : null, weight: 0, dd: 0 },
+    ...run.equity.map((r) => ({
+      ...r,
+      net: r.nav == null ? null : r.nav / m.initial_cash,
+      index: r.benchmark == null ? null : r.benchmark / m.initial_cash,
+      weight: r.exposure == null ? null : r.exposure * 100,
+      dd: r.drawdown == null ? null : r.drawdown * 100,
+    })),
+  ]
   const nav = focus === 'nav'
   const names = nav ? ['模拟组合', '上证指数'] : ['收盘仓位']
   const unit = nav ? '' : '%'
-  const dots = data.length < 2 ? { r: 3 } : false
+  const dots = data.length <= 2 ? { r: 3 } : false
   return (
     <Section
       title={nav ? '累计净值' : '资金利用'}
@@ -53,7 +57,7 @@ function NavChart({ run }: { run: Details }) {
     >
       <div className="bt-legend">
         <span>{names[0]}</span>
-        {nav && <span className="index">{names[1]}</span>}
+        {nav && (hasIndex ? <span className="index">{names[1]}</span> : <small>同窗指数缺失</small>)}
         <small>{nav ? '期初 = 1.00' : '持仓市值 / 权益'}</small>
       </div>
       <div className="bt-plot" role="img" aria-label={nav ? '收盘净值与同窗上证指数' : '每日收盘仓位'}>
@@ -85,7 +89,7 @@ function NavChart({ run }: { run: Details }) {
               contentStyle={tooltipStyle}
               formatter={(v) => num(Number(v), nav ? 4 : 1) + unit}
             />
-            {nav && (
+            {nav && hasIndex && (
               <Line
                 name={names[1]}
                 type="linear"

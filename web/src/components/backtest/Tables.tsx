@@ -230,7 +230,7 @@ export function Grid({ grid: g }: { grid: Validation }) {
               <td>
                 {f.test_start} 至 {f.test_end}
               </td>
-              <td>{f.selected == null ? '无合格配置' : '#' + (f.selected + 1)}</td>
+              <td>{f.selected == null ? '无合格配置' : '#' + f.selected}</td>
               <td className={tone(f.eligible_return)}>
                 {pct(f.eligible_return)}
                 {f.chosen_gap && <small>{translate(f.chosen_gap)}</small>}
@@ -271,12 +271,12 @@ export function Grid({ grid: g }: { grid: Validation }) {
       </Section>
       <Section
         title="全部参数组"
-        aside={<span className="bt-muted">{g.trials.length} 组 · 按原顺序</span>}
+        aside={<span className="bt-muted">{g.trials.length} 组 · 沿用归档编号，从 0 开始</span>}
       >
         <Table head={['序号', '参数', '有效窗', '均值', '相对对照组', '等价配置', '不生效的参数']}>
           {g.trials.map((r) => (
             <tr key={r.trial}>
-              <td>#{r.trial + 1}</td>
+              <td>#{r.trial}</td>
               <td className="bt-wrap">
                 {Object.entries(r.params)
                   .map(([k, v]) => translate(k) + ' ' + formatAxis(k, v))
@@ -286,8 +286,15 @@ export function Grid({ grid: g }: { grid: Validation }) {
                 {r.valid_folds} / {g.folds.length}
               </td>
               <td className={tone(r.oos_mean)}>{pct(r.oos_mean)}</td>
-              <td>{pct(r.oos_excess)}</td>
-              <td>{r.equivalent_to == null ? '—' : '#' + (r.equivalent_to + 1)}</td>
+              <td>
+                {pct(r.oos_excess)}
+                <small>
+                  {r.paired_folds == null
+                    ? '配对窗未核实'
+                    : '配对 ' + r.paired_folds + ' / ' + g.folds.length + ' 窗'}
+                </small>
+              </td>
+              <td>{r.equivalent_to == null ? '—' : '#' + r.equivalent_to}</td>
               <td>{r.inactive_axes.map(translate).join('、') || '—'}</td>
             </tr>
           ))}
