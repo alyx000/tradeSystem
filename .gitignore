@@ -109,3 +109,9 @@ web/dist/
 !docs/theme-launch.md
 !docs/market-followup.md
 !docs/chinext-weights.md
+
+!docs/backtest/
+!docs/backtest/**
+
+!scripts/backtest/data/
+!scripts/backtest/data/**

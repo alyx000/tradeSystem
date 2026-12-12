@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Link, Navigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { localDateString } from './lib/date'
 
+const BacktestWorkbench = lazy(() => import('./pages/BacktestWorkbench'))
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const ReviewWorkbench = lazy(() => import('./pages/ReviewWorkbench'))
 const MarketOverview = lazy(() => import('./pages/MarketOverview'))
@@ -47,6 +48,7 @@ const NAV = [
   { to: '/knowledge', label: '资料' },
   { to: '/search', label: '查询' },
   { to: '/ingest', label: '采集' },
+  { to: '/backtest', label: '回测' },
   { to: '/commands', label: '命令' },
 ]
 
@@ -55,7 +57,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <div className="min-h-screen bg-gray-50">
-          <nav className="bg-white border-b border-gray-200 px-6 py-3 flex gap-4 items-center">
+          <nav className="bg-white border-b border-gray-200 px-4 md:px-6 py-3 flex flex-wrap gap-x-4 gap-y-2 items-center">
             <span className="font-bold text-lg text-gray-800 mr-4">交易复盘系统</span>
             {NAV.map(n => (
               <Link key={n.to} to={n.to}
@@ -64,13 +66,14 @@ export default function App() {
               </Link>
             ))}
           </nav>
-          <main className="max-w-7xl mx-auto px-6 py-6">
+          <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
             <Suspense fallback={<RouteLoadingFallback />}>
               <Routes>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/market/:date" element={<MarketOverview />} />
                 <Route path="/review/:date" element={<ReviewWorkbench />} />
                 <Route path="/search" element={<SearchCenter />} />
+                <Route path="/backtest" element={<BacktestWorkbench />} />
                 <Route path="/commands" element={<CommandsCenter />} />
                 <Route path="/teachers" element={<TeacherNotes />} />
                 <Route path="/holdings" element={<Holdings />} />

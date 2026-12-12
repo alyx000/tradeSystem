@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from api.routes.backtest import router as backtest_router
 from api.routes.review import router as review_router
 from api.routes.search import router as search_router
 from api.routes.crud import router as crud_router
@@ -34,6 +35,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(backtest_router)
 app.include_router(review_router)
 app.include_router(search_router)
 app.include_router(crud_router)

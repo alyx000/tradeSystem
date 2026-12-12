@@ -65,21 +65,24 @@ _scripts = str(SCRIPT_DIR)
 if _scripts not in sys.path:
     sys.path.insert(0, _scripts)
 
-# 加载 .env
-load_dotenv(SCRIPT_DIR / ".env")
+# 回测命令只读独立的本地证据，避免导入生产配置、通知和持仓依赖。
+_LOCAL_BACKTEST = __name__ == "__main__" and sys.argv[1:2] == ["backtest"]
+if not _LOCAL_BACKTEST:
+    # 加载 .env
+    load_dotenv(SCRIPT_DIR / ".env")
 
-from utils.network_env import without_standard_http_proxy
-from services.holding_signals import build_holding_signals
+    from utils.network_env import without_standard_http_proxy
+    from services.holding_signals import build_holding_signals
 
-# 日志配置
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler(SCRIPT_DIR / "trade_system.log", encoding="utf-8"),
-    ],
-)
+    # 日志配置
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(SCRIPT_DIR / "trade_system.log", encoding="utf-8"),
+        ],
+    )
 logger = logging.getLogger("main")
 
 
@@ -1531,8 +1534,13 @@ def cmd_schedule(config: dict):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="交易系统数据采集与报告")
+    from cli import backtest as backtest_module
+    parser_class = backtest_module.Parser if _LOCAL_BACKTEST else argparse.ArgumentParser
+    parser = parser_class(description="交易系统数据采集与报告")
     subparsers = parser.add_subparsers(dest="command")
+    backtest_module.register_subparser(subparsers)
+    if _LOCAL_BACKTEST:
+        return parser
 
     # check
     subparsers.add_parser("check", help="检查数据源连通性")
@@ -2097,6 +2105,10 @@ def main():
     if not args.command:
         parser.print_help()
         return
+
+    if args.command == "backtest":
+        from cli import backtest as backtest_module
+        return backtest_module.handle_command(args)
 
     config = load_config()
 
