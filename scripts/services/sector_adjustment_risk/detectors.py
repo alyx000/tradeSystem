@@ -48,7 +48,10 @@ def normalize(rows, code, expected, *, minute=False):
             raise ValueError("行情代码不匹配")
         stamp = str(raw.get(key, ""))
         if minute:
-            stamp = datetime.fromisoformat(stamp).strftime("%Y-%m-%d %H:%M:%S")
+            at = datetime.fromisoformat(stamp)
+            if at.microsecond or (at.tzinfo is not None and at.utcoffset().total_seconds() != 8*3600):
+                raise ValueError("分钟时间不是上海整秒")
+            stamp = at.strftime("%Y-%m-%d %H:%M:%S")
         else:
             stamp = datetime.strptime(stamp.replace("-", ""), "%Y%m%d").date().isoformat()
         # 上游多返回边界外行情也不允许泄入计算。
@@ -65,6 +68,21 @@ def normalize(rows, code, expected, *, minute=False):
     if set(output) != set(expected):
         raise ValueError(f"行情缺口：{len(output)}/{len(expected)}")
     return [output[t] for t in expected]
+
+
+def combine_half_hours(rows, code, days):
+    """仅合并同一申万指数的完整30分钟窗口，不跨午休、交易日或缺失时段。"""
+    times = ("10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "15:00")
+    if len(days) != MINUTE_DAYS or days != sorted(set(days)):
+        raise ValueError("分钟交易日窗口不全")
+    expected = [f"{day} {clock}:00" for day in days for clock in times]
+    halves = normalize(rows, code, expected, minute=True)
+    hourly = []
+    for left, right in zip(halves[::2], halves[1::2]):
+        hourly.append(dict(time=right["time"], open=left["open"], close=right["close"],
+                           high=max(left["high"], right["high"]), low=min(left["low"], right["low"]),
+                           vol=number(left["vol"] + right["vol"])))
+    return hourly, halves
 
 
 def ema(values, period):

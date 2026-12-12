@@ -122,3 +122,14 @@ def test_canonical_keeps_richer_original_and_first_identical_receipt(tmp_path):
     assert submit([{**r,"rzmre":None} for r in source],"09:03:00") == ("partial",initial)
     assert submit(source[:1],"09:04:00") == ("partial",initial)
     assert submit([],"09:05:00") == ("empty",initial)
+
+def test_negative_bj_repayment_quarantined_not_published_or_zero():
+    source = [row('600001.SH'), row('000001.SZ'), {**row('920001.BJ'), 'rzche': -1}]
+    result, _ = get(source)
+    assert result.success and result.data[-1]['rzche'] is None
+    report = detail.summary(result.data, result.to_dict(), DAY)
+    assert report['status'] == 'partial' and report['top_rzmre'] is None
+    assert '920001.BJ' in ''.join(detail.report_lines(report))
+    assert report['invalid_fields'][0]['raw'] == -1
+    assert not get([{**source[-1], 'rzche': -2}])[0].success
+    assert not get([{**source[0], 'rzche': -1}])[0].success

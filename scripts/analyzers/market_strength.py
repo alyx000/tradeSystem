@@ -42,7 +42,7 @@ def _aggregate(rows):
     return _stats(rows), {name:_stats(group) for name,group in sorted(groups.items())}
 
 
-def calculate(quotes, identities, st_rows, industry_map, day, *, sources=None, min_count=4000):
+def calculate(quotes, identities, st_rows, industry_map, day, *, suspension=None, sources=None, min_count=4000):
     result=failed(day,'')
     result.update(gaps=[],sources=sources or {})
     try:
@@ -101,7 +101,16 @@ def calculate(quotes, identities, st_rows, industry_map, day, *, sources=None, m
         rows=[dict(code=c,name=basic[c]['name'],pct_chg=valid[c],industry=mapped.get(c,UNKNOWN)) for c in sorted(covered)]
         unknown=sum(r['industry']==UNKNOWN for r in rows)
         result['coverage']['unclassified_count']=unknown
-        if missing:result['gaps'].append(f'宇宙缺行情{len(missing)}只，停牌未逐只核验')
+        from analyzers.theme_market_amount import verify_halts
+        halted, error = verify_halts(suspension, day, seen)
+        if error:
+            result['gaps'].append(error)
+        confirmed = sorted(halted.intersection(missing))
+        if confirmed:
+            result['coverage'].update(confirmed_halts=confirmed, suspension=suspension)
+        unexplained = sorted(set(missing)-halted)
+        if unexplained:
+            result['gaps'].append(f'宇宙缺行情{len(unexplained)}只，停牌未逐只核验')
         if invalid:result['gaps'].append(f'无效行情{len(invalid)}只')
         if unknown:result['gaps'].append(f'行业未分类{unknown}只')
         market,sectors=_aggregate(rows)
@@ -118,7 +127,7 @@ def _source(result):
                 error=getattr(result,'error',None))
 
 
-def collect(registry, day, *, quote_result, stock_st_result, now=None, db_path=None):
+def collect(registry, day, *, quote_result, stock_st_result, suspension=None, now=None, db_path=None):
     """复用同批日线/ST结果；新增两种批量身份来源，随原盘后信封落盘。"""
     from db.connection import get_readonly_connection
     sources={}
@@ -150,7 +159,7 @@ def collect(registry, day, *, quote_result, stock_st_result, now=None, db_path=N
         except Exception as exc:
             industry=None
             sources['industry']=dict(status='source_failed',error=str(exc))
-        return calculate(quote_result.data,basic.data,stock_st_result.data,industry,day,sources=sources)
+        return calculate(quote_result.data,basic.data,stock_st_result.data,industry,day,sources=sources,suspension=suspension)
     except Exception as exc:
         result=failed(day,str(exc));result['sources']=sources
         return result
@@ -195,7 +204,15 @@ def view(block, day):
                 or coverage['unclassified_count']!=sum(r['industry']==UNKNOWN for r in rows)):
             raise ValueError('覆盖统计不一致或未过质量门')
         if not isinstance(block['gaps'],list) or any(not isinstance(g,str) for g in block['gaps']):raise ValueError('缺口结构非法')
-        if block['status']=='complete' and (block['gaps'] or n!=eligible or valid!=raw or coverage['unclassified_count']):
+        confirmed = coverage.get('confirmed_halts', [])
+        if 'confirmed_halts' in coverage or 'suspension' in coverage:
+            from analyzers.theme_market_amount import verify_halts
+            halted, error = verify_halts(coverage.get('suspension'), day, seen | set(coverage['invalid_codes']))
+            missing = set(coverage['missing_codes'])
+            if (error or not confirmed or len(missing) != eligible-n or seen.intersection(missing)
+                    or confirmed != sorted(halted.intersection(missing))):
+                raise ValueError('停牌缺口与逐股证据不符')
+        if block['status']=='complete' and (block['gaps'] or n+len(confirmed)!=eligible or valid!=raw or coverage['unclassified_count']):
             raise ValueError('完整状态与覆盖缺口冲突')
         return block
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError) as exc:

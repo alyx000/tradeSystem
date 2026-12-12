@@ -175,3 +175,25 @@ def test_review_open_day_missing_does_not_fallback(tmp_path):
     assert result["trade_date"] == "2026-09-18"
     assert result["status"] == "source_failed"
     assert "No such file" not in str(result)
+
+def test_cross_day_halts_require_dated_receipts():
+    today, previous, identities, industry = inputs()
+    for i in range(1, 100):
+        code = f'60{i:04}.SH'
+        identities.append(dict(ts_code=code, list_date='20200101', delist_date=None))
+        industry[code] = dict(sw_l2='半导体')
+        previous.append(dict(ts_code=code, trade_date='20260917', amount=100))
+        today.append(dict(ts_code=code, trade_date='20260918', amount=100))
+    today.pop()
+    day = '2026-09-18'
+    receipt = dict(source='tushare:suspend_d', trade_date=day, received_at=day+'T20:00:00+08:00',
+                   rows=[dict(ts_code=code,trade_date='20260918',suspend_type='S',suspend_timing=None)])
+    result = S.calculate(today, previous, identities, industry, day, '2026-09-17',
+                         min_count=2, receipts={day:receipt})
+    assert S.validate(result, day)['status'] == 'complete'
+    from copy import deepcopy
+    forged = deepcopy(result)
+    del forged['coverage'][day]['suspension'], forged['coverage'][day]['confirmed_halts']
+    assert S.validate(forged, day)['status'] == 'source_failed'
+    receipt['rows'][0]['suspend_timing'] = '10:00'
+    assert S.validate(result, day)['status'] == 'source_failed'

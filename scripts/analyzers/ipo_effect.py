@@ -51,7 +51,7 @@ def _metrics(rows, eligible_codes):
 
 
 def calculate_ipo_effect(quote_rows, basic_rows, st_rows, trade_date, *, recent_open_days,
-                         sources=None, min_market_count=MIN_MARKET_COUNT):
+                         sources=None, suspension=None, min_market_count=MIN_MARKET_COUNT):
     """上市天数=目标日-上市日的自然日差；各年龄组嵌套，不能相加。"""
     base = {"trade_date": trade_date, "source": sources or {}, "gaps": []}
     gaps = base["gaps"]
@@ -144,6 +144,18 @@ def calculate_ipo_effect(quote_rows, basic_rows, st_rows, trade_date, *, recent_
     # 历史简称不是当日ST身份真源；以目标日 stock_st 名单执行ST剔除。
     if len(eligible) < min_market_count:
         return fail("证券宇宙有效数量不足")
+    from analyzers.theme_market_amount import verify_halts
+    from analyzers.strong_stock_feedback import _code
+    halted, error = verify_halts(suspension, trade_date, {_code(c) for c in seen})
+    if error:
+        gaps.append(error)
+    confirmed = {c for c, r in eligible.items() if c not in seen and c+'.'+r['exchange'] in halted}
+    if confirmed:
+        coverage.update(confirmed_halts=sorted(confirmed), suspension=suspension,
+                        listed_eligible_count=len(eligible))
+        eligible = {c: row for c, row in eligible.items() if c not in confirmed}
+        if len(eligible) < min_market_count:
+            return fail("扣除已核停牌后证券宇宙有效数量不足")
     valid = [{**row, **quotes[code]} for code, row in eligible.items() if code in quotes]
     market = _metrics(valid, eligible)
     if len(valid) / len(eligible) < MIN_COVERAGE:
@@ -185,7 +197,7 @@ def calculate_ipo_effect(quote_rows, basic_rows, st_rows, trade_date, *, recent_
     return base
 
 
-def collect_ipo_effect(registry, trade_date, *, stock_st_result, now=None, db_path=None):
+def collect_ipo_effect(registry, trade_date, *, stock_st_result, quote_result=None, suspension=None, now=None, db_path=None):
     """20:00盘后采集调用；严格只读日历，未知/休市/未收盘不调用行情源。"""
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     if now.tzinfo is None:
@@ -218,13 +230,13 @@ def collect_ipo_effect(registry, trade_date, *, stock_st_result, now=None, db_pa
         if not getattr(stock_st_result, "success", False):
             return _failed(trade_date, "ST名单来源失败")
         for key, method in (("quotes", "get_market_daily_quotes"), ("identity", "get_stock_universe_as_of")):
-            results[key] = registry.call(method, trade_date)
+            results[key] = quote_result if key == "quotes" and quote_result is not None else registry.call(method, trade_date)
             if not results[key].success:
                 return _failed(trade_date, f"{key}来源失败:{results[key].error}")
         sources = {key: {"source": result.source, "fetched_at": result.fetched_at,
                          "note": result.note} for key, result in results.items()}
         return calculate_ipo_effect(results["quotes"].data, results["identity"].data,
-                                    stock_st_result.data, trade_date, recent_open_days=days, sources=sources)
+                                    stock_st_result.data, trade_date, recent_open_days=days, sources=sources, suspension=suspension)
     except Exception as exc:
         return _failed(trade_date, f"次新股统计失败:{exc}")
 

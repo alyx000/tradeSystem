@@ -172,3 +172,11 @@ def test_st_identity_and_high_limit_mismatch_fail_closed():
     f["quotes"][10]["high"] = 11.01
     with pytest.raises(ValueError,match="低高收"):
         compute(f)
+
+def test_only_verified_suspended_st_may_be_absent_from_st_list():
+    facts = session()
+    facts['universe'][4]['name'] = '*ST停牌'
+    assert compute(facts)['touched'] == 2
+    facts['universe'][1]['name'] = '*ST交易中'
+    with pytest.raises(ValueError, match='ST名单'):
+        compute(facts)

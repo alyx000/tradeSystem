@@ -39,6 +39,13 @@ def _receipt(rows, day, pages):
             or any(type(n) is not int or not 1 <= n <= PAGE_SIZE for n in pages[:-1])):
         raise ValueError("两融明细分页未闭合")
     codes = {_check_row(row, day) for row in rows}
+    anomalies = []
+    for row in rows:
+        if "_invalid_rzche" in row:
+            if (not row["ts_code"].endswith(".BJ") or row.get("rzche") is not None
+                    or row["_invalid_rzche"] != -1):
+                raise ValueError("融资偿还额异常标记不符")
+            anomalies.append(dict(code=row["ts_code"], field="rzche", raw=row["_invalid_rzche"]))
     if len(codes) != len(rows):
         raise ValueError("两融明细包含重复证券")
     exchanges = dict(sorted(Counter(c[-2:] for c in codes).items()))
@@ -46,6 +53,9 @@ def _receipt(rows, day, pages):
     # 当前三市披露口径；历史仅部分交易所的资料仍能留存，但不得冒充三市齐备。
     stock_buys_missing = any(STOCK.fullmatch(r["ts_code"]) and r.get("rzmre") is None for r in rows)
     status = "pending" if not codes else "published" if len(stock_exchanges) == 3 and not stock_buys_missing else "partial"
+    if anomalies:
+        return dict(schema="margin-detail-v1", trade_date=day, page_size=PAGE_SIZE, pages=pages,
+                    exchanges=exchanges, status="partial", invalid_fields=anomalies)
     return dict(schema="margin-detail-v1", trade_date=day, page_size=PAGE_SIZE, pages=pages,
                 exchanges=exchanges, status=status)
 
@@ -67,6 +77,11 @@ def fetch(query, day):
             if not batch:
                 break
             for row in batch:
+                # 北交所个别记录的融资偿还额为 -1。隔离原值，不能解释为零或有效负数。
+                if "_invalid_rzche" in row:
+                    raise ValueError("来源含保留字段")
+                if str(row.get("ts_code")).endswith(".BJ") and row.get("rzche") == -1:
+                    row = {**row, "_invalid_rzche": row["rzche"], "rzche": None}
                 code = _check_row(row, day)
                 if code in seen:
                     raise ValueError("两融明细跨页重复或分页未推进")
@@ -120,6 +135,9 @@ def preserve_previous_rows(raw, digest, previous_meta, rows, day):
             return False
         previous = {_check_row(row, day): row for row in old["rows"]}
         incoming = {r["ts_code"]: r for r in rows}
+        if (any("_invalid_rzche" in r for r in rows)
+                and receipt_is_published(old["rows"], json.loads(previous_meta), day)):
+            return True
         if loses_disclosed_fields(previous.values(), rows):
             return True
         return (previous == incoming and bool(previous)
@@ -143,7 +161,7 @@ def summary(rows, source_meta, day):
     return dict(status=status, requested_date=day, trade_date=day if rows else None,
                 count=len(rows) if rows else None, stock_count=len(stocks) if rows else None,
                 other_security_count=len(rows)-len(stocks) if rows else None, missing_stock_buy_amount=missing_amount if rows else None,
-                top_rzmre=top, exchanges=receipt["exchanges"], stock_exchanges=dict(Counter(r["ts_code"][-2:] for r in stocks)),
+                invalid_fields=receipt.get("invalid_fields", []), top_rzmre=top, exchanges=receipt["exchanges"], stock_exchanges=dict(Counter(r["ts_code"][-2:] for r in stocks)),
                 fetched_at=source_meta.get("fetched_at"),
                 _source=SOURCE)
 
@@ -172,6 +190,8 @@ def report_lines(detail):
             scope += "，部分交易所的股票样本待核"
         lines.append(f"- {label} {day}，{scope}（{counts}），含股票 {block['stock_count']} 只、"
                      f"基金等其他证券 {block['other_security_count']} 只{stamp}")
+        for issue in block.get("invalid_fields", []):
+            lines.append(f"  {issue['code']} 融资偿还额异常（原值 {issue['raw']}），该字段未采用，整批暂停排名。")
         if block.get("top_rzmre"):
             names = [f"{r['ts_code']} {float(r['rzmre'])/1e8:.2f} 亿" for r in block["top_rzmre"][:3]]
             lines.append("  已披露股票中融资买入额居前："+"、".join(names))

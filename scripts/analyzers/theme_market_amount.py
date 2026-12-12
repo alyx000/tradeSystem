@@ -58,7 +58,7 @@ def previous_receipt(conn, day):
         return dict(error='停牌归档结构非法')
 
 
-def _halted_codes(receipt, day, *, archived):
+def _halted_codes(receipt, day, *, archived, all_markets=False):
     if receipt is None:
         return set()
     if isinstance(receipt, dict) and receipt.get('error'):
@@ -80,9 +80,21 @@ def _halted_codes(receipt, day, *, archived):
         seen.add(code)
         if row.get('suspend_type') not in ('S', 'R') or 'suspend_timing' not in row:
             raise ValueError('停牌类别或时段未核验')
-        if si._eligible(code) and row['suspend_type'] == 'S' and row['suspend_timing'] in ('', None):
+        if (all_markets or si._eligible(code)) and row['suspend_type'] == 'S' and row['suspend_timing'] in ('', None):
             halted.add(code)
     return halted
+
+
+def verify_halts(receipt, day, quoted, *, archived=False):
+    """仅同日明确全天停牌且无交易的证券可解释缺口；冲突时保留降级。"""
+    try:
+        halted = _halted_codes(receipt, day, archived=archived, all_markets=True)
+        conflict = sorted(halted.intersection(quoted))
+        if conflict:
+            return set(), '全天停牌与行情冲突：' + '、'.join(conflict)
+        return halted, None
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+        return set(), str(exc) or '停牌回执非法'
 
 
 def denominator_coverage(block, amounts, receipts, previous, day):

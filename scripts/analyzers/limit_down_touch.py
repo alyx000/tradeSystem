@@ -81,7 +81,9 @@ def calculate(day, aligned_inputs, closed_block, sources):
     quotes, limits, active, st = aligned_inputs
     if sources != SOURCES or closed_block["trade_date"] != day or closed_block["status"] != "complete":
         raise ValueError("五项同日原始来源或收盘交叉校验不足")
-    if not st.keys() <= active.keys() or any("ST" in row["name"].upper() and c not in st for c, row in active.items()):
+    # aligned 已逐只证明无行情证券全天停牌，非交易样本不参与触价。
+    conflicts = {c for c, row in active.items() if "ST" in row["name"].upper() and c not in st}
+    if not st.keys() <= active.keys() or conflicts & quotes.keys():
         raise ValueError("ST名单与事实日上市身份无法对齐")
     basis, excluded, unlimited = [], 0, 0
     for code, q in sorted(quotes.items()):
@@ -98,6 +100,8 @@ def calculate(day, aligned_inputs, closed_block, sources):
                     coverage=dict(active=len(active), quoted=len(quotes), suspended=len(active)-len(quotes),
                                   excluded_st_or_delisting=excluded, unlimited=unlimited),
                     verified_closed_codes=sorted(r["code"] for r in closed_block["stocks"] if not r["is_st"]))
+    if conflicts:
+        evidence["halted_st_name_discrepancies"] = sorted(conflicts)
     return _from_evidence(day, evidence)
 
 

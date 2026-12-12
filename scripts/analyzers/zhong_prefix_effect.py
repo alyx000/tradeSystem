@@ -89,6 +89,7 @@ def calculate(day, evidence):
         missing_names = coverage.get('missing_names', {})
         named_gaps = (isinstance(missing_names, dict) and set(missing_names) == set(missing_codes)
                       and all(isinstance(n, str) and n.strip() for n in missing_names.values()))
+        missing_codes = sorted(set(missing_codes) - set(coverage.get('confirmed_halts', [])))
         missing_members = [c for c in missing_codes if missing_names[c].strip().startswith('中')] if named_gaps else None
         complete_members = missing_members == []
         metrics['eligible_count'] = len(selected)+len(missing_members) if missing_members is not None else None

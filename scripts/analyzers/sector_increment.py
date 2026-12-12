@@ -38,7 +38,7 @@ def _day(value):
     return datetime.strptime(text, "%Y%m%d" if len(text) == 8 else "%Y-%m-%d").date().isoformat()
 
 
-def calculate(today, previous, identities, industry_map, day, prev_day, *, min_count=MIN_COUNT):
+def calculate(today, previous, identities, industry_map, day, prev_day, *, min_count=MIN_COUNT, receipts=None):
     """保留两日各自全量成交额，显式列出非共同成分；不把缺行情补为0。"""
     base = dict(schema=SCHEMA, trade_date=day, previous_date=prev_day, definition=DEFINITION,
                 industry_basis="current_snapshot", rows=[], gaps=[], coverage={})
@@ -82,8 +82,19 @@ def calculate(today, previous, identities, industry_map, day, prev_day, *, min_c
                                        ratio=coverage, missing_codes=sorted(expected-set(by_code)))
             if len(by_code) < min_count or coverage < MIN_COVERAGE:
                 raise ValueError("行情数量/证券宇宙覆盖不足")
-            if expected-set(by_code):
-                base["gaps"].append(f"{d}上市宇宙无行情{len(expected-set(by_code))}只（可能停牌，未补0）")
+            from analyzers.theme_market_amount import verify_halts
+            receipt = (receipts or {}).get(d)
+            halted, error = verify_halts(receipt, d, by_code, archived=d == prev_day)
+            if {c for c in halted if _eligible(c)} - expected:
+                error = "停牌名单与当日上市宇宙不符"
+            if error:
+                base["gaps"].append(f"{d} {error}")
+            confirmed = sorted((expected-set(by_code)) & halted)
+            if confirmed:
+                base["coverage"][d].update(confirmed_halts=confirmed, suspension=receipt)
+            unknown = expected-set(by_code)-halted
+            if unknown:
+                base["gaps"].append(f"{d}上市宇宙无行情{len(unknown)}只（可能停牌，未补0）")
             quotes.append(by_code)
         prev, curr = quotes
         union, common = set(prev) | set(curr), set(prev) & set(curr)
@@ -133,7 +144,7 @@ def calculate(today, previous, identities, industry_map, day, prev_day, *, min_c
         return {**base, "status": "source_failed", "gaps": base["gaps"]+[str(exc)], "rows": []}
 
 
-def collect(registry, day, *, now=None, db_path=None):
+def collect(registry, day, *, quote_result=None, suspension=None, now=None, db_path=None):
     """复用盘后信封落盘；只读完整日历，不新增调度或业务表。"""
     try:
         now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
@@ -159,10 +170,15 @@ def collect(registry, day, *, now=None, db_path=None):
         if len(days) < 2:
             raise ValueError("缺少上一开放日")
         prev = days[-2]
+        from analyzers.theme_market_amount import previous_receipt
+        from contextlib import closing
+        with closing(get_readonly_connection(db_path)) as conn:
+            receipts = {day: suspension, prev: previous_receipt(conn, prev)}
         results = []
         for method, args in (("get_market_daily_quotes", (day,)), ("get_market_daily_quotes", (prev,)),
                              ("get_stock_universe_as_of", (day,)), ("get_stock_sw_industry_map", ())):
-            r = registry.call(method, *args)
+            r = (quote_result if method == "get_market_daily_quotes" and args == (day,) and quote_result is not None
+                 else registry.call(method, *args))
             if not r.success:
                 raise ValueError(f"{method}来源失败:{r.error}")
             if method == "get_market_daily_quotes" and r.source != "tushare:daily":
@@ -186,7 +202,7 @@ def collect(registry, day, *, now=None, db_path=None):
                 merged[code] = row
             identity = list(merged.values())
             results.append(previous_identity)
-        result = calculate(results[0].data, results[1].data, identity, results[3].data, day, prev)
+        result = calculate(results[0].data, results[1].data, identity, results[3].data, day, prev, receipts=receipts)
         result["sources"] = [dict(source=r.source, fetched_at=getattr(r, "fetched_at", None)) for r in results]
         result["generated_at"] = now.isoformat()
         return result
@@ -263,6 +279,21 @@ def validate(block, day):
             return {**block, "rows": []}
         if _day(block["previous_date"]) >= day or not block["rows"]:
             raise ValueError("比较日期或行业表非法")
+        for d, key in ((day, "amount_yi"), (block["previous_date"], "previous_amount_yi")):
+            cov = block.get("coverage", {}).get(d, {})
+            if ("confirmed_halts" in cov or "suspension" in cov
+                    or (block["status"] == "complete" and cov.get("missing_codes"))):
+                from analyzers.theme_market_amount import verify_halts
+                quoted = {r["ts_code"] for r in block["components"] if r[key] is not None}
+                halted, error = verify_halts(cov.get("suspension"), d, quoted, archived=d != day)
+                missing = set(cov["missing_codes"])
+                if (error or missing & quoted or len(missing) != len(cov["missing_codes"])
+                        or not cov.get("confirmed_halts") or len(quoted) != cov["quote_count"]
+                        or (block["status"] == "complete" and {c for c in halted if _eligible(c)} != missing)
+                        or len(quoted)+len(missing) != cov["universe_count"]
+                        or sorted(missing & halted) != cov.get("confirmed_halts")
+                        or (block["status"] == "complete" and missing - halted)):
+                    raise ValueError("板块增额停牌证据不符")
         m = block["market"]
         p, t = (_finite_float(m[k]) for k in ("previous_amount_yi", "amount_yi"))
         if p is None or t is None or min(p, t) <= 0:

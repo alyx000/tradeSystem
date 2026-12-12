@@ -375,3 +375,22 @@ def test_strength_points_expose_values_on_keyboard_focus_without_duplicate_title
     assert '<title>近20开放日大涨大跌数量</title>' in fragment
     assert '<desc>' in fragment and '逐日数值可展开下方全市场表查看' in fragment
     conn.close()
+
+def test_halt_proof_requires_exact_day_and_no_quote():
+    q, basic, st, mapping = sources()
+    row = dict(ts_code=q[-1]['ts_code'], trade_date=DAY.replace('-', ''), suspend_type='S', suspend_timing=None)
+    receipt = dict(source='tushare:suspend_d', received_at=DAY+'T20:00:00+08:00', trade_date=DAY, rows=[row])
+
+    def check():
+        return m.calculate(q[:-1], basic, st, mapping, DAY, min_count=1, suspension=receipt)
+    good = check()
+    assert m.view(good, DAY)['status'] == 'complete'
+    assert good['coverage']['confirmed_halts'] == [row['ts_code']]
+    assert good['market']['sample_count'] == 99
+    forged = deepcopy(good)
+    forged['coverage']['suspension']['rows'][0]['trade_date'] = '20200101'
+    assert m.view(forged, DAY)['status'] == 'source_failed'
+    for change in [dict(trade_date='20200101'), dict(suspend_timing='10:00'), dict(suspend_type='R'),
+                   dict(ts_code=q[0]['ts_code'])]:
+        receipt['rows'] = [{**row, **change}]
+        assert check()['status'] == 'partial'

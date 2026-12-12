@@ -198,6 +198,7 @@ def test_collection_permission_circuit_breaker_and_branch_isolation(monkeypatch,
     assert p["status"] == "partial" and pro.minute_calls == 1
     assert p["coverage"]["daily_valid"] == (2 if fail_concept else 3)
     assert p["coverage"]["minute_valid"] == 0
+    assert "多周期信号 未计算" in r.render(p, p["date"])[0]
     assert not any(row["level"] == "confirmed" for row in p["rows"])
     r.validate(p, p["date"])
 
@@ -335,3 +336,39 @@ def test_report_save_preserves_concrete_codes_not_just_count(tmp_path, new_codes
         assert attempt["coverage_change"]["added_daily"] == ["C"]
     else:
         assert {r["code"] for r in json.loads((tmp_path/f"{DATE}.json").read_text())["rows"]} == set(new_codes)
+
+def test_half_hour_fallback_exact_grid_and_recomputed_evidence(monkeypatch):
+    monkeypatch.setattr(c, "calendar", lambda *a, **k: days())
+    pro = Pro(True)
+    times = ("10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "15:00")
+    stamps = [f"{day} {t}:00" for day in days()[-30:] for t in times]
+    def query(ts_code, freq, **kw):
+        if freq == "60min":
+            return pd.DataFrame()
+        assert freq == "30min"
+        return pd.DataFrame([dict(ts_code=ts_code, trade_time=t, open=1, close=2,
+                                  high=3, low=1, vol=i+1) for i, t in enumerate(stamps)])
+    pro.sw_mins = query
+    result = c.collect(SimpleNamespace(get_provider=lambda _: SimpleNamespace(pro=pro)), days()[-1])
+    assert result["coverage"]["minute_valid"] == 2
+    assert "30分钟合成" in r.render(result, days()[-1])[0]
+    row = result["rows"][0]
+    assert row["minute_bars"][2]["time"].endswith("14:00:00")
+    assert row["minute_bars"][2]["vol"] == 11
+    row["half_hour_bars"].pop()
+    with pytest.raises(ValueError):
+        r.validate(result, days()[-1])
+
+
+def test_backup_denied_does_not_disable_hourly(monkeypatch):
+    monkeypatch.setattr(c, "calendar", lambda *a, **k: days())
+    pro = Pro(True)
+    calls = []
+    def query(ts_code, freq, **kw):
+        calls.append(freq)
+        if freq == "30min":
+            raise RuntimeError("权限不足")
+        return pd.DataFrame()
+    pro.sw_mins = query
+    c.collect(SimpleNamespace(get_provider=lambda _: SimpleNamespace(pro=pro)), days()[-1])
+    assert calls == ["60min", "30min", "60min"]

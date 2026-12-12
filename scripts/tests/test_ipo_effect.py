@@ -212,3 +212,13 @@ def test_existing_launchd_is_single_2000_post_schedule():
     schedules = config["StartCalendarInterval"]
     assert {(s["Weekday"], s["Hour"], s["Minute"]) for s in schedules} == {(d, 20, 0) for d in range(1, 6)}
     assert config["ProgramArguments"][-1] == "post"
+
+def test_verified_halt_removed_from_ipo_denominator():
+    q, b, s = inputs()
+    halted = q.pop(1)
+    receipt = dict(source="tushare:suspend_d", trade_date=DAY, received_at=DAY+"T20:00:00+08:00",
+                   rows=[dict(ts_code=halted["ts_code"], trade_date="20260914", suspend_type="S", suspend_timing=None)])
+    result = calculate_ipo_effect(q, b, s, DAY, recent_open_days=OPEN_DAYS, min_market_count=1, suspension=receipt)
+    assert result["status"] == "complete"
+    assert result["coverage"]["confirmed_halts"] == ["000002"]
+    assert result["cohorts"][0]["sample_count"] == result["cohorts"][0]["eligible_count"] == 5

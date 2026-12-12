@@ -52,7 +52,7 @@ def aligned(day, *, quotes, limits, universe, st, suspended):
         raise ValueError('日线、跌停价与上市证券范围未对齐')
     missing = set(active) - set(quotes)
     if any(suspended.get(c, {}).get('suspend_type') != 'S'
-           or suspended[c].get('suspend_timing') for c in missing):
+           or suspended[c].get('suspend_timing', 'unknown') not in (None, '') for c in missing):
         raise ValueError('有上市股票缺日线且无全天停牌证明')
     if any(c in quotes and r.get('suspend_type') == 'S' and not r.get('suspend_timing')
            for c, r in suspended.items()):

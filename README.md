@@ -229,17 +229,35 @@ python3 scripts/main.py monthly-pattern backfill --start-month 2024-01 --end-mon
 
 默认 `daily` 落库、生成 `data/reports/monthly-pattern/YYYY-MM-DD.md` 并推钉钉；`--no-push` 保留落库与报告但不推送；`--dry-run` 在内存副本运行，不落库、不落报告、不推送。财务同公告日修订按内容哈希追加保存，来源不能证明修订独立公开日时，只允许从本机首次观测日起用于 as-of。基本面策略的 `fundamental_verified` 必须在后续严格下一完成月仍满足条件才进入 `active`；`active` 转弱进入 `risk`，`risk` 仅在完成月技术严格重新转强且对应财务/主线资格恢复后回到 `active`。最近两个严格相邻完成月均收于月 MA5 下方后进入 episode 终态 `exited`，后续重新命中另开新 episode。事实与状态落五表：`monthly_pattern_bars`、`monthly_pattern_bar_manifests`、`monthly_pattern_financial_snapshots`、`monthly_pattern_runs`、`monthly_pattern_pool`。`daily` / `backfill` 必须显式带 `--input-by`；扫描日若早于现有 run 或 pool episode 的状态水位会直接拒绝，历史更正须从可信检查点重建后缀，不能在 live pool 上把未来状态回灌旧月份。生产模板每月 2 日 23:10 只运行一次，休眠错过可接受。该观察池不写 `TradeDraft`、`TradePlan` 或关注池，也不提供具体买卖建议。
 
+## 盘后采集核验
+
+运行 `make ingest-health DATE=YYYY-MM-DD DAYS=7` 可只读对照 SSE 日历、当前默认盘后接口和原始回包的日期、来源、哈希与行数。按上海时间 20:00 起算应跑任务，窗口覆盖按接口和开放日计算，失败率仍按运行次数统计。无运行时失败率为 null，日历不全或库未初始化标未核验。历史窗口按当前清单诊断，不代表当时已经部署了每个接口。工作台的逐日缺口列出漏跑、待披露和失败项。
+
+当日行情与停牌回执由盘后任务共享。仅同日有明确全天停牌证据且无交易的证券可解释行情缺口，统计分母只计有效样本。北交所两融明细若融资偿还额为 -1，保留异常原值、对应字段置空，整批标 partial 并暂停排名。已核验的完整旧回包受保护。
+
+申万行业 60 分钟窗口不完整时，尝试同一指数连续 30 个开放日的 240 根半小时线，逐日按上下午各两组聚合并在复盘重算。权限不足时停止重复请求。同花顺概念缺少同口径来源时保留缺口，多周期无有效样本显示未计算。历史报告不会自动改写。
+
 ## 快速开始
 
 ### 1. 安装依赖
 
-```bash
-# Python 后端
-pip install -r scripts/requirements.txt
+后端使用 Python 3.12，同一份直接依赖清单供采集、手工 CLI 和 CI 使用。Mac 需先装好 `python3.12`。安装命令会新建虚拟环境，校验依赖版本、关键模块及绘图后，再原子切换到新环境。已有任务可以用原环境运行到结束。
 
-# React 前端
+```bash
+make bootstrap-python
+make doctor
+
+# 从仓库根目录调用 CLI
+./scripts/project-python scripts/main.py --help
+
+# 激活后可直接运行文中其余 python3 示例
+source .runtime/python/current/bin/activate
+
+# React 前端依赖
 cd web && npm install && cd ..
 ```
+
+可用 `make bootstrap-python PYTHON_BASE=/path/to/python3.12` 指定基础解释器。使用离线包时执行 `PIP_NO_INDEX=1 PIP_FIND_LINKS=/path/to/wheels make bootstrap-python`。安装失败可在解决缺包后重试。后端全量验证用 `make check-scripts`。
 
 ### 2. 初始化数据库
 

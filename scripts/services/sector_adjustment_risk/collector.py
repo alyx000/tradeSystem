@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import mean
 from zoneinfo import ZoneInfo
 
-from .detectors import DAILY_BARS, MINUTE_DAYS, PARAMETERS, SCHEMA, analyze, normalize, number
+from .detectors import DAILY_BARS, MINUTE_DAYS, PARAMETERS, SCHEMA, analyze, normalize, number, combine_half_hours
 
 ACTIVITY_DAYS = 5
 TOP_INDUSTRIES = 10
@@ -139,6 +139,34 @@ def market_context(pro, days):
             "dates": expected, "amount_thousand_yuan": total}
 
 
+def _permission_error(exc):
+    return "权限" in str(exc) or "permission" in str(exc).lower()
+
+
+class _BackupDenied(Exception):
+    """备源权限独立于主源。"""
+
+
+def _industry_minutes(pro, code, days, allow_backup):
+    args = dict(ts_code=code, start_date=days[0]+" 09:00:00", end_date=days[-1]+" 15:00:00")
+    stamps = [d+" "+t for d in days for t in ("10:30:00", "11:30:00", "14:00:00", "15:00:00")]
+    try:
+        raw = records(pro.sw_mins(freq="60min", **args))
+        return normalize(raw, code, stamps, minute=True), None
+    except (ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+        if _permission_error(exc):
+            raise
+    if not allow_backup:
+        raise _BackupDenied
+    try:
+        raw = records(pro.sw_mins(freq="30min", **args))
+    except Exception as exc:
+        if _permission_error(exc):
+            raise _BackupDenied from exc
+        raise
+    return combine_half_hours(raw, code, days)
+
+
 def collect(registry, report_date, *, db_path=None, now=None):
     if db_path is None:
         from db.connection import _DEFAULT_DB_PATH
@@ -167,6 +195,7 @@ def collect(registry, report_date, *, db_path=None, now=None):
         "branches": {},
     }
     minute_unavailable = None
+    allow_backup = True
     for kind, api in (("industry", "sw_daily"), ("concept", "ths_daily")):
         try:
             taxonomy = records(pro.index_classify(level="L2", src="SW2021") if kind == "industry" else pro.ths_index(type="N"))
@@ -201,12 +230,15 @@ def collect(registry, report_date, *, db_path=None, now=None):
                 gap = "同花顺概念无已核验同口径60分钟源" if kind == "concept" else minute_unavailable
                 if kind == "industry" and not minute_unavailable:
                     try:
-                        stamps = [d+" "+t for d in days[-MINUTE_DAYS:] for t in ("10:30:00", "11:30:00", "14:00:00", "15:00:00")]
-                        minute_raw = records(pro.sw_mins(ts_code=item["code"], freq="60min", start_date=days[-MINUTE_DAYS]+" 09:00:00", end_date=report_date+" 15:00:00"))
-                        minutes = normalize(minute_raw, item["code"], stamps, minute=True)
+                        minutes, halves = _industry_minutes(pro, item["code"], days[-MINUTE_DAYS:], allow_backup)
+                        if halves:
+                            row.update(minute_source="tushare:sw_mins:30min", half_hour_bars=halves)
+                    except _BackupDenied:
+                        allow_backup = False
+                        gap = "申万60分钟未核齐，30分钟备源权限不足"
                     except Exception as exc:
                         gap = "申万60分钟来源失败或时间覆盖不完整"
-                        if "权限" in str(exc) or "permission" in str(exc).lower():
+                        if _permission_error(exc):
                             minute_unavailable = gap = "申万60分钟权限不足（本次运行停止重复请求）"
                 row.update(analyze(daily, minutes))
                 row.update(status="complete" if minutes and not excluded else "partial", daily_bars=daily,

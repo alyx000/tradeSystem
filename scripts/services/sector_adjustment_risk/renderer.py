@@ -60,6 +60,15 @@ def validate(payload, report_date):
             stamps = [d+" "+t for d in days[-MINUTE_DAYS:] for t in ("10:30:00", "11:30:00", "14:00:00", "15:00:00")]
             raw_minutes = [{**b, "ts_code": code, "trade_time": b["time"]} for b in row["minute_bars"]]
             minutes = normalize(raw_minutes, code, stamps, minute=True)
+        if row.get("minute_source") == "tushare:sw_mins:30min" or "half_hour_bars" in row:
+            from .detectors import combine_half_hours
+            if (row.get("minute_source") != "tushare:sw_mins:30min" or row["kind"] != "industry"
+                    or not code.endswith(".SI")):
+                raise ValueError("30分钟来源与指数身份不符")
+            raw_halves = [{**b, "ts_code": code, "trade_time": b["time"]} for b in row["half_hour_bars"]]
+            combined, _ = combine_half_hours(raw_halves, code, days[-MINUTE_DAYS:])
+            if combined != minutes:
+                raise ValueError("60分钟重算与30分钟来源不符")
         excluded = row.get("excluded_closed_dates", [])
         if any(x in days or not days[0] <= x <= days[-1] for x in excluded):
             raise ValueError("不得排除开放日或范围外行情")
@@ -129,9 +138,11 @@ def render(payload, report_date):
     counts = Counter(r["level"] for r in valid)
     status = payload["status"]
     gaps = list(dict.fromkeys(payload.get("gaps", [])+[g for r in rows for g in r.get("gaps", [])]))
+    minute_count = sum(r.get("minute_status") == "complete" for r in valid)
+    multi = f'{counts["confirmed"]}（可核验 {minute_count}）' if minute_count else "未计算"
     summary = (f'覆盖 {len(valid)}/{len(rows)} 个活跃板块；'
-               f'多周期信号 {counts["confirmed"]}，日线加强 {counts["daily_break"]}，动能预警 {counts["warning"]}。'
-               f'60分钟完整 {sum(r.get("minute_status") == "complete" for r in rows)}/{len(rows)}，缺失不能解释为无风险。') if rows else "未取得可用板块风险数据，未判断。"
+               f'多周期信号 {multi}，日线加强 {counts["daily_break"]}，动能预警 {counts["warning"]}。'
+               f'60分钟完整 {minute_count}/{len(rows)}，缺失不能解释为无风险。') if valid else "未取得可用板块风险数据，未判断。"
     if status == "skipped":
         summary = "休市日，未计算板块调整风险。"
     fragment = [f'<div data-sector-adjustment-risk="v1" data-as-of="{report_date}" data-source-status="{status}">',
@@ -156,6 +167,8 @@ def render(payload, report_date):
             daily = "、".join(x for flag, x in [(r.get("daily_divergence"), "双峰背离"), (r.get("hist_weakening"), "红柱衰减"), (r.get("bearish_engulfing"), "放量阴包阳")] if flag) or ("本规则未触发" if r["status"] != "source_failed" else "未计算")
             minute = "、".join(x for flag, x in [(r.get("minute_divergence"), "顶背离"), (r.get("minute_break"), "支撑代理跌破")] if flag)
             minute = minute or ("本规则未触发" if r.get("minute_status") == "complete" else "未核验")
+            if r.get("half_hour_bars"):
+                minute += "（申万同指数30分钟合成）"
             if r.get("gaps"):
                 minute += "；"+"；".join(r["gaps"])
             cells = [r["name"]+" / "+("申万二级" if r["kind"] == "industry" else "同花顺概念")+" / "+r["code"], LABELS[r["level"]], rise, daily, minute]

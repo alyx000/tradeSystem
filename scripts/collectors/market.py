@@ -1071,8 +1071,10 @@ class MarketCollector:
             }
 
         from analyzers.market_strength import collect as collect_market_strength
+        from analyzers.theme_market_amount import current_receipt, SHANGHAI
+        suspension = current_receipt(shared_suspensions, date, datetime.now(SHANGHAI))
         result['market_strength'] = collect_market_strength(
-            self.registry, date, quote_result=shared_daily_quotes, stock_st_result=stock_st_result)
+            self.registry, date, quote_result=shared_daily_quotes, stock_st_result=stock_st_result, suspension=suspension)
 
         from analyzers.zhong_prefix_effect import collect as collect_zhong_prefix_effect
         result['zhong_prefix_effect'] = collect_zhong_prefix_effect(
@@ -1083,12 +1085,14 @@ class MarketCollector:
 
         result["ipo_effect"] = collect_ipo_effect(
             self.registry, date, stock_st_result=stock_st_result,
+            quote_result=shared_daily_quotes, suspension=suspension,
         )
         logger.info("次新股赚钱效应统计: status=%s", result["ipo_effect"].get("status"))
 
         # 全量板块增额归因，独立失败保持盘后主链可用，随原信封双写。
         from analyzers.sector_increment import collect as collect_sector_increment
-        result["sector_increment"] = collect_sector_increment(self.registry, date)
+        result["sector_increment"] = collect_sector_increment(
+            self.registry, date, quote_result=shared_daily_quotes, suspension=suspension)
 
         # 题材启动只展示事实证据；当前成员不回填历史，失败独立隔离。
         from analyzers.theme_launch import collect as collect_theme_launch

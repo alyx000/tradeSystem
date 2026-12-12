@@ -147,7 +147,7 @@ def prepare_margin_detail_for_post(registry, observed_date, *, db_path=None, inp
         statuses = {"success": "published", "partial": "partial", "empty": "pending",
                     "failed": "source_failed", "already_published": "published"}
         state = statuses.get(check["status"], "source_failed")
-        reasons = {"published": "重查收到三市明细", "partial": "重查只收到部分交易所明细",
+        reasons = {"published": "重查收到三市明细", "partial": "重查明细仅部分通过核验",
                    "pending": "本次重查该事实日返回空页，尚无逐证券明细",
                    "source_failed": "本次重查未取得通过核验的来源回包"}
         attempt = dict(status=state, observed_date=observed_date, run_id=check.get("run_id"),
