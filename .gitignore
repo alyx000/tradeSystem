@@ -85,3 +85,17 @@ web/dist/
 !docs/theme-intraday-breadth.md
 !docs/tracked-theme-members.md
 !docs/tdx-index-5m.md
+
+# 本地采集原件、临时汇总和生成图表
+/.codex-tmp/
+/.tmp-qq-*/
+/scripts/csi2000.json
+/scripts/gz2000.json
+/scripts/micro_recent.json
+/scripts/ths_883418.json
+/scripts/temp_aggregator.py
+/work/fund-subscription-visuals/*.html
+
+# 独立版本库由各自的站点管理
+/sites/daily-review/
+/sites/review-2026-07-26/
