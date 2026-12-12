@@ -370,6 +370,16 @@ def _extract(m, book, root, path, duplicate):
             comparison = opening_comparison.compare(root, d)
             meta["opening_comparison"] = comparison.get("status")
             meta["opening_compared"] = comparison.get("compared")
+            meta["opening_changes"] = (
+                len(comparison.get("changes", []))
+                if comparison.get("compared")
+                else None
+            )
+            meta["opening_reference_sha"] = comparison.get("sha256")
+            meta["opening_gaps"] = comparison.get("gaps", [])
+            marker = root / "delivery" / (day + "-open-review-5m.json")
+            if marker.is_file():
+                m.read(marker)
             if d.get("opening_comparison") and d["opening_comparison"].get(
                 "sha256"
             ) != comparison.get("sha256"):

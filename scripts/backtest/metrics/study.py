@@ -228,7 +228,7 @@ def _contrasts(signals, by_key, seed):
     return result
 
 
-def summarize(signals, rows, seed):
+def summarize(signals, rows, seed, *, selected=None):
     if len(rows) != len(signals) or [s.key for s in signals] != [
         r["signal_id"] for r in rows
     ]:
@@ -251,6 +251,8 @@ def summarize(signals, rows, seed):
             }
         )
 
+    put("selected", "本次参数入选", full if selected is None else selected)
+    focus = groups.pop()
     put("all", "完整批次全体", full)
     put("partial", "部分批次单列", [s for s in signals if s.status == "partial"])
     for name in sorted({s.strategy for s in signals}):
@@ -298,6 +300,7 @@ def summarize(signals, rows, seed):
             put(attr + "-low", lo, [s for s in valid if getattr(s, attr) < cut])
             put(attr + "-high", hi, [s for s in valid if getattr(s, attr) >= cut])
     return {
+        "selected": focus,
         "groups": groups,
         "pairs": _paired_days(board, by_key, seed),
         "contrasts": _contrasts(board, by_key, seed),
