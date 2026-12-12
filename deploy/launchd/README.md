@@ -14,9 +14,9 @@
 
 适用：用户本机长期开机的 macOS。如果在 VPS 上跑，看仓库 `deploy/systemd/`。
 
-## 盘后三项形态复核
+## 盘后六组形态复核
 
-`pattern-scan-runner.sh` 在工作日 22:45 原扫描结束后复用同一时钟，单独执行[盘后三项复核](../../docs/shape-pilot.md)。保留原扫描退出码和发送逻辑，复核不推送。2026-12-14 起最多 20 个 SSE 开放日，`SHAPE_PILOT_DISABLED=1` 可暂停。密钥沿用 `OPENAI_API_KEY`。核对 `/tmp/tradesystem-pattern-scan.log` 及 `data/reports/shape-pilot/scheduled/日期/report.json`，不为验证而重启原任务。
+`pattern-scan-runner.sh` 在工作日 22:45 原扫描结束后复用同一时钟，单独执行[盘后六组复核](../../docs/shape-pilot.md)。保留原扫描退出码和发送逻辑，复核不推送。2026-12-14 起最多 20 个 SSE 开放日，`SHAPE_PILOT_DISABLED=1` 可暂停。密钥沿用 `OPENAI_API_KEY`。核对 `/tmp/tradesystem-pattern-scan.log` 及 `data/reports/shape-pilot/scheduled/日期/report.json`，不为验证而重启原任务。
 
 ## 盘中异动采样
 
