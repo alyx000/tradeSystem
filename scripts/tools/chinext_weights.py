@@ -17,6 +17,8 @@ def main(argv=None, root=cw.ARCHIVE):
     sub = parser.add_subparsers(dest="command", required=True)
     daily = sub.add_parser("daily", help="交易日盘后采集当前成员和月度权重")
     daily.add_argument("--date", type=date.fromisoformat, required=True)
+    disclosure = sub.add_parser("disclosure", help="只核验并归档指定事实日的国证当期成分和已披露权重")
+    disclosure.add_argument("--date", type=date.fromisoformat, required=True)
     history = sub.add_parser("backfill", help="逐月补采 Tushare 历史快照")
     history.add_argument("--start-month", required=True)
     history.add_argument("--end-month", required=True)
@@ -25,7 +27,7 @@ def main(argv=None, root=cw.ARCHIVE):
     load.add_argument("--file", required=True, type=Path)
     load.add_argument("--source-url", help="原件的实际国证下载地址")
     load.add_argument("--kind", required=True, choices=["monthly", "current"])
-    for command in (daily, history, load):
+    for command in (daily, disclosure, history, load):
         command.add_argument("--input-by", required=True)
     show = sub.add_parser("show", help="按事实日回查，默认最近完整权重")
     show.add_argument("--as-of", required=True, type=date.fromisoformat)
@@ -52,6 +54,8 @@ def main(argv=None, root=cw.ARCHIVE):
             requested = cw.now()
             if args.command == "daily":
                 result = cw.daily(root, args.date, args.input_by)
+            elif args.command == "disclosure":
+                result = cw.disclosure(root, args.date, args.input_by)
             elif args.command == "backfill":
                 result = cw.backfill(root, args.start_month, args.end_month, args.input_by, refresh=args.refresh)
                 result.update(start_month=args.start_month, end_month=args.end_month)
@@ -64,7 +68,7 @@ def main(argv=None, root=cw.ARCHIVE):
                 result.update(index_code=cw.INDEX, command=args.command, requested_at=requested.isoformat(),
                               input_by=args.input_by.strip(), receipt=str(receipt))
                 cw.atomic_text(receipt, cw.json_text(result))
-    except (ValueError, OSError, sqlite3.Error, cw.BadZipFile, KeyError) as exc:
+    except cw.SOURCE_ERRORS + (sqlite3.Error,) as exc:
         print("创业板指采集失败，" + cw.failure(exc), file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False, indent=2))

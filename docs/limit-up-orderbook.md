@@ -27,3 +27,7 @@
 常规十分钟槽单独保存[东财盘口异动](https://quote.eastmoney.com/changes/)的封板和开板列表。盘后按本日盘口中的固定或已观察对象复核。异动表只含时分秒，需用指定交易日的封板或炸板日榜、收盘状态、首次与末次封板、开板次数和限价核对。多只股票的首封秒数吻合后才接受逐股匹配的路径。同秒多事件、顺序或次数冲突时仅展示有日期证据的摘要。开板秒数来自东财，再用通达信指定日分笔核对开板所在分钟是否有对应价格与低于涨停价的成交。日线最高价低于当日涨停价的固定股单列为全天未触板。
 
 盘后入口为 `python3 scripts/tools/course_board_events.py --date YYYY-MM-DD --input-by USER`。日档 `data/reports/course-board-events/YYYY-MM-DD.json` 保留逐次事件、逐次旁证、原始来源、未核原因。日档完整度计入通过日期复核的事件路径和可证实的全天未触板；缺源重试保留已核实证据。
+
+需要用稍晚归档的日线核对未匹配项时，运行 `scripts/project-python -B scripts/tools/course_board_events.py --date YYYY-MM-DD --recheck-local --input-by USER`。只读同日盘后批次、原异动、限价和盘口、已校验的日线缓存。原件保留在 `revisions`，新增证据按实际复核时间记录。常规盘后核验遇到日线缓存尚未生成时，可单次查询同日 Tushare 日线。
+
+最高价等于涨停价只标记触价，未形成可靠路径时保留缺口。日榜与异动首末封秒数或开板次数不符时记录差异，逐次事件仍为空。盘口观测与日线冲突时不能判为全天未触板。

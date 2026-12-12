@@ -109,6 +109,59 @@ def valid_points(items):
     return points
 
 
+def _a50_sessions(rows):
+    """保留 T 时段首尾成交特征。实际校准只取目标日之前的两个完整交易日。"""
+    sessions = {}
+    for row in rows:
+        fields = row.split(',')
+        label = fields[0]
+        day, hm = label.split(' ')
+        if not '09:00' <= hm <= '16:35':
+            continue
+        values = sessions.setdefault(day, {})
+        try:
+            if len(fields) != 8 or hm in values or not fields[5].isdigit():
+                raise ValueError
+            values[hm] = (number(fields[2], positive=True), int(fields[5]))
+        except (ValueError, TypeError):
+            values[hm] = None
+    return sessions
+
+
+def _a50_boundary(sessions, slot):
+    """用日盘开市与收盘集合竞价校准该响应，不把合约月份或供方标签定义当作已披露。"""
+    day = slot.date().isoformat()
+    minute = slot.hour * 60 + slot.minute
+    if not 551 <= minute <= 990:
+        return None
+    days = sorted(d for d in sessions if d < day)[-2:]
+    if len(days) != 2:
+        return None
+    proof = []
+    for d in [*days, day]:
+        bars = sessions.get(d, {})
+        if (date.fromisoformat(d).weekday() >= 5 or '09:00' in bars
+                or any(not bars.get(f'{i//60:02}:{i%60:02}') for i in range(541, (minute if d == day else 995)+1))
+                or bars['09:01'][1] <= 0):
+            return None
+        if d == day:
+            break
+        close, volume = bars['16:30']
+        if (not volume or not bars['16:35'][1] or
+                any(bars[f'16:{i}'] != (close, 0) for i in range(31, 35))):
+            return None
+        proof.append(dict(date=d, first='09:01', first_volume=bars['09:01'][1],
+                          close_1630=close, volume_1630=volume, flat_zero_volume='16:31-16:34',
+                          volume_1635=bars['16:35'][1]))
+    volumes = {field: sessions[day][t.strftime('%H:%M')][1]
+               for field, t in [('current', slot), ('baseline', slot - 10 * MIN)]}
+    if not all(volumes.values()):
+        return None
+    return dict(endpoint_volumes=volumes, method='sgx_day_grid_v1', sessions=proof, target_date=day,
+                grid_through=slot.strftime('%H:%M'), first_volume=sessions[day]['09:01'][1],
+                schedule='https://www.sgx.com/derivatives/products/chinaA50')
+
+
 def decode(key, spec, raw):
     if key == 'a50':
         d = raw.get('data')
@@ -120,7 +173,7 @@ def decode(key, spec, raw):
             label, _, close, *_ = row.split(',')
             t = datetime.strptime(label, '%Y-%m-%d %H:%M').replace(tzinfo=ZoneInfo(spec['timezone']))
             values.append((t, close, label))
-        return valid_points(values), dict(symbol=d['code'], exchange_market=d['market'], name=d['name'],
+        return valid_points(values), dict(_sessions=_a50_sessions(d['trends']), symbol=d['code'], exchange_market=d['market'], name=d['name'],
                                          time_label='东财分时分钟标签，起止边界未披露', timezone=spec['timezone'],
                                          market_status_code=d.get('status'), vendor_delay_minutes=None)
     chart = raw['chart']
@@ -201,14 +254,24 @@ def fetch_one(key, slot, mode, loader, clock, wait, shared=None):
             points, identity = result
             received = datetime.fromisoformat(receipt['received_at'])
         target = slot - 10 * MIN
+        identity = dict(identity)
+        sessions = identity.pop('_sessions', {})
         item.update(source_identity=identity, source_row_count=len(points))
         if mode == 'live' and not slot <= received < slot + 3 * MIN:
             raise ValueError('响应超出本槽三分钟实采窗口')
         item['observed_during_live_window'] = mode == 'live'
+        calibration = _a50_boundary(sessions, slot) if key == 'a50' and received >= slot + MIN else None
+        if calibration:
+            item['boundary_evidence'] = calibration
         for field, moment in [('current', slot), ('baseline', target)]:
             # 东财原始分时标签未证明左右边界；回看不得借用尚未结束的可能区间。
             if key != 'a50' or received >= moment + MIN:
                 item[field] = observation(points, moment, key)
+                if calibration and item[field] is None and moment in points:
+                    point = points[moment]
+                    item[field] = dict(price=point['close'], minute_end=moment.isoformat(),
+                                       time_basis='SGX 日盘时段与同响应前两日分钟序列校准的收盘边界',
+                                       raw_labels=[point['raw_label']])
                 if key == 'a50':
                     item.setdefault('label_evidence', {})[field] = [points[t] for t in (moment - MIN, moment) if t in points]
         usable = {t: p for t, p in points.items() if t <= slot - (MIN if key == 'a50' else timedelta(0))
@@ -242,7 +305,13 @@ def fetch_one(key, slot, mode, loader, clock, wait, shared=None):
             item.update(status='complete', synchronous=True,
                         pct_change_10m=round((item['current']['price']/item['baseline']['price']-1)*100, 6))
         else:
-            item.update(status='partial', gap='缺目标或严格前10分钟报价，或分钟标签边界未核验')
+            gap = '缺目标或严格前10分钟报价，或分钟标签边界未核验'
+            if key == 'hstech' and item['current'] and not item['baseline'] and slot.strftime('%H:%M') in ('09:32', '13:02'):
+                gap = '前10分钟基准位于港股常规连续交易时段外，未取得恒生科技现货同刻行情'
+            elif key == 'nq':
+                missing = [t.strftime('%H:%M') for t, v in ((target, item['baseline']), (slot, item['current'])) if not v]
+                gap = f"{spec['symbol']} 缺上海时间 {'、'.join(missing)} 的已闭合分钟"
+            item.update(status='partial', gap=gap)
     except (requests.RequestException, KeyError, IndexError, TypeError, OSError, ValueError) as exc:
         gap = http_failure(exc) if isinstance(exc, requests.RequestException) else str(exc)
         item.update(status='source_failed', gap=f'{type(exc).__name__}: {gap}')

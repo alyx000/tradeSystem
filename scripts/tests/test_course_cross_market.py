@@ -216,3 +216,53 @@ def test_batch_failure_keeps_existing_slot_and_retry_shares_receipts(tmp_path, m
     assert 'private-address' not in str(r)
     current = json.loads((tmp_path/'2026-11-27/replay/1002.json').read_text())
     assert current['sha256'] == first['sha256']
+
+
+def calibrated_packet(moment):
+    rows = []
+    for shift in (-2, -1, 0):
+        midnight = moment.replace(hour=0, minute=0) + timedelta(days=shift)
+        for minute in range(541, 996 if shift else 603):
+            price = 10000 + min(minute, 990)
+            volume = 0 if 991 <= minute <= 994 else 3
+            rows.append((midnight + minute * m.MIN).strftime('%Y-%m-%d %H:%M') +
+                        f',0,{price},{price},{price},{volume},0,0')
+    raw = packet('a50', {}, moment)
+    raw['data']['trends'] = rows
+    return raw
+
+
+def test_a50_prior_sessions_calibrate_close_without_borrowing_future():
+    at = slot()
+    raw = calibrated_packet(at)
+    def query():
+        return m.fetch_one('a50', at, 'replay', lambda *_: (raw, 'a'*64), lambda: at + m.MIN, None)
+    item = query()
+    assert item['synchronous'] and item['current']['price'] == 10602
+    assert item['baseline']['price'] == 10592 and len(item['boundary_evidence']['sessions']) == 2
+    assert not item['observed_during_live_window']
+    assert item['boundary_evidence']['endpoint_volumes'] == dict(current=3, baseline=3)
+    for index in (-1, -11):
+        raw = calibrated_packet(at)
+        raw['data']['trends'][index] = raw['data']['trends'][index].replace(',3,0,0', ',0,0,0')
+        assert not query()['synchronous']
+    raw = calibrated_packet(at)
+    raw['data']['trends'] = [r for r in raw['data']['trends'] if '2026-11-27 09:53' not in r]
+    assert not query()['synchronous']
+    raw = calibrated_packet(at)
+    raw['data']['trends'][450] = raw['data']['trends'][450].replace(',0,0,0', ',3,0,0')
+    assert not query()['synchronous']
+    raw = calibrated_packet(at)
+    raw['data']['trends'] = [r for r in raw['data']['trends'] if '2026-11-25' not in r]
+    assert not query()['synchronous']
+    raw = calibrated_packet(at)
+    raw['data']['trends'].append('2026-11-27 09:00,0,1,1,1,2,0,0')
+    assert not query()['synchronous']
+
+
+def test_hstech_session_break_retains_current_and_no_synthetic_return():
+    at = slot(hm='13:02')
+    r = m.fetch_one('hstech', at, 'replay',
+                    lambda k, spec, t: (packet('hstech', spec, at, {0:200}), 'f'*64), lambda: at + m.MIN, None)
+    assert r['current'] and r['baseline'] is None and not r['synchronous']
+    assert '连续交易' in r['gap'] and r['pct_change_10m'] is None

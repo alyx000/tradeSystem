@@ -152,3 +152,81 @@ def test_compound_theme_table_never_creates_broken_names():
     assert requests('共封装光学(CPO)／甲') == ['共封装光学(CPO)', '甲']
     assert requests('消费（黄酒/旅游') == ['消费（黄酒/旅游']
     assert requests('消费（主力强/需回看！）') == ['消费（主力强/需回看！）']
+
+
+@pytest.mark.parametrize('high,outcome', [(9.8, 'no_touch'), (10, 'touch_only'), (10.1, None), (9.3, None)])
+def test_board_local_recheck_preserves_original_and_checks_high(tmp_path, monkeypatch, high, outcome):
+    day, code = '2026-12-11', '000001.SZ'
+    quote = dict(name='甲', price=9.2, high_so_far=9.5, up_limit=10, quote_at=day+'T14:52:00+08:00')
+    book = dict(batches=[dict(rows={code:quote})])
+    old = dict(schema='course-board-events-v1', verification_version=2, trade_date=day, post='original',
+               gaps=[], dated_rows={}, raw_feed=dict(trade_date=day, feeds={'4':[], '16':[]}),
+               stocks={code:dict(name='甲', events=None, dated_summary=None, gap='未知')})
+    monkeypatch.setattr(board.data, 'archive', lambda *_: ({}, 'original'))
+    monkeypatch.setattr(board.data, 'limit_rows', lambda *_: [])
+    monkeypatch.setattr(board, '_read', lambda p, d: dict(ceilings={code:10}) if 'references' in p.parts else book)
+    def bars(root, date, codes, local_only):
+        assert local_only and date == day and codes == {code}
+        return {code:dict(high=high, sha256='sha')}
+    monkeypatch.setattr(board, '_bars', bars)
+    result = board.recheck_local(None, tmp_path, day, 'USER', old)
+    row = result['stocks'][code]
+    assert row['events'] is None and old['stocks'][code]['gap'] == '未知'
+    assert row.get('no_touch', False) == (outcome == 'no_touch')
+    assert row.get('touch_only', False) == (outcome == 'touch_only')
+    assert result == board.recheck_local(None, tmp_path, day, 'USER', result)
+    with pytest.raises(ValueError):
+        board.recheck_local(None, tmp_path, day, 'USER', dict(old, post='changed'))
+
+
+def test_board_seconds_or_count_conflict_never_becomes_event():
+    ref = dict(name='甲', first='10:00:01', last='10:00:01', opens=1)
+    rows = {'000001.SZ':dict(name='甲', events=None, dated_summary=ref)}
+    feed = dict(feeds={'4':[dict(c='000001', m=0, n='甲', t=4, tm=100002)]})
+    board._supplement(None, '2026-12-11', rows, {}, {}, set(), feed)
+    assert rows['000001.SZ']['comparison']['differences'] == ['first', 'last', 'opens']
+    assert rows['000001.SZ']['events'] is None
+    rows['000001.SZ'].pop('comparison')
+    feed['feeds']['4'][0]['m'] = 1
+    board._supplement(None, '2026-12-11', rows, {}, {}, set(), feed)
+    assert 'comparison' not in rows['000001.SZ']
+
+
+def test_board_cache_not_ready_limits_daily_to_requested_day(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    calls = []
+    def query(self, name, **kw):
+        calls.append((name, kw['trade_date']))
+        return SimpleNamespace(to_dict=lambda _: [
+            dict(ts_code=code, trade_date=d, open=1, high=2, low=1, close=2, vol=50)
+            for code, d in [('A', '20261211'), ('B', '20261210'), ('C', '20261211'), ('C', '20261211')]])
+    monkeypatch.setenv('TUSHARE_TOKEN', 'test')
+    monkeypatch.setattr(board.TushareMirrorClient, 'query', query)
+    assert not board._bars(tmp_path,'2026-12-11',set('ABC'),True)
+    assert set(board._bars(tmp_path,'2026-12-11',set('ABC'),False)) == {'A'}
+    assert calls == [('daily','20261211')]
+
+
+@pytest.mark.parametrize('new_high,conflict', [(9.8, False), (9.9, True)])
+def test_board_refresh_never_discards_rechecked_evidence(tmp_path, monkeypatch, new_high, conflict):
+    from types import SimpleNamespace
+    from tools import course_board_events as cli
+    day = '2025-12-11'
+    base = tmp_path/'data/reports/course-board-events'
+    path = base/(day+'.json')
+    old = dict(trade_date=day, verification_version=2, coverage={}, local_recheck=dict(input_by='USER'),
+               stocks={'A':dict(no_touch=True, daily_high=9.8, up_limit=10)})
+    cli._write(path, old)
+    monkeypatch.setattr(cli, 'SCRIPTS', tmp_path/'scripts')
+    monkeypatch.setattr(cli, 'get_readonly_connection', lambda *_: SimpleNamespace(close=lambda:None))
+    monkeypatch.setattr(cli.data, 'calendar', lambda *_: dict(is_open=True, dates={day:True}))
+    monkeypatch.setattr(cli, 'download_feed', lambda *_: dict(feeds={'4':[], '16':[]}))
+    new = dict(old, status='complete', gaps=[], stocks={'A':dict(no_touch=True, daily_high=new_high, up_limit=10)})
+    new.pop('local_recheck')
+    monkeypatch.setattr(cli, 'build', lambda *_: new)
+    cli.run(SimpleNamespace(input_by='USER', date=day, live_slot=None))
+    assert cli._read(path, day) == (old if conflict else new)
+    if conflict:
+        assert cli._read(next((base/'attempts'/day).glob('*.json')),day) == new
+    else:
+        assert cli._read(base/'revisions'/day/(cli.data.digest(old)+'.json'),day) == old

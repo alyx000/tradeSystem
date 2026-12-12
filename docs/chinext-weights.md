@@ -10,6 +10,10 @@
 
 国证原始下载、指数说明和 Tushare 字段可对照查验。[国证指数](https://www.cnindex.com.cn/module/index-detail.html?activeName=2&indexCode=399006) · [Tushare 指数成分和权重](https://tushare.pro/document/2?doc_id=96)
 
+## 迟到的当期披露
+
+盘后取得的国证当期表若仍属前一日，回执标记 `pending_disclosure`。可用 `scripts/project-python -B scripts/tools/chinext_weights.py disclosure --date YYYY-MM-DD --input-by USER` 单查指定日期。只有原表事实日完全一致时才写入该日快照，取得时间按实际下载时间记录。回查当晚已知数据请带 `--known-by`。原件归档成功与完整权重披露分别判断，未披露权重保持空值。该操作不启动历史和月度批次。
+
 ## 查询
 
 以下命令在仓库根目录运行。默认取观察日及以前最近一份完整权重；返回的 `fact_date` 是这份权重自己的日期。`--view members` 取最近的完整名单，附其当日实际披露的权重。`--view disclosed` 也可查只获部分证据的早期快照。每个视图选用同一来源的一个版本。`--code` 可重复使用。

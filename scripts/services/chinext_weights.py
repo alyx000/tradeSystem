@@ -489,6 +489,32 @@ def history_batch(root, before, cutoff):
     return [month for _, month in pending[:6]]
 
 
+def disclosure(root, day, actor, *, clock=now, fetch=fetch_cni, connect=get_readonly_connection):
+    """单查国证当期表。迟到的披露按实际取得时间保留，不启动月度或历史批次。"""
+    from services.board_break_intraday.data import calendar
+    instant = clock().astimezone(TZ)
+    if not actor.strip() or day > instant.date():
+        raise ValueError('请求者或日期无效')
+    with closing(connect()) as conn:
+        market = calendar(conn, day.isoformat())
+    if not market['is_open'] or (day == instant.date() and instant.hour < 16):
+        return dict(status='skipped', date=day.isoformat(), reason='休市或尚未收盘归档')
+    source = 'cni_current'
+    body = fetch(source)
+    obtained = clock()
+    rows = parse_cni(body, source)
+    if len(rows) != 1:
+        raise ValueError('当期表包含多个日期')
+    fact = rows[0]['fact_date']
+    if fact != day.isoformat():
+        return dict(status='pending_disclosure' if fact < day.isoformat() else 'date_mismatch',
+                    date=day.isoformat(), fact_date=fact, obtained_at=record_time(obtained))
+    stored, = ingest_file(root, body, source, actor, obtained, cutoff=day,
+                          acquisition='http_download', request_url=SOURCES[source])
+    return dict(status='archived', date=day.isoformat(), snapshot=summary(stored),
+                undisclosed_count=stored['member_count'] - stored['weight_count'])
+
+
 def daily(root, day, actor, *, clock=now, fetch=fetch_cni, fetch_month=fetch_ts, connect=get_readonly_connection):
     from services.board_break_intraday.data import calendar
     instant = clock().astimezone(TZ)
@@ -523,6 +549,10 @@ def daily(root, day, actor, *, clock=now, fetch=fetch_cni, fetch_month=fetch_ts,
         timely = False
     success = (timely and monthly["status"] == "complete" and history["status"] == "complete"
                and all(isinstance(item, list) for item in streams.values()))
-    return dict(status="complete" if success else "partial",
+    current_rows = streams["cni_current"]
+    dates = [r["fact_date"] for r in current_rows] if isinstance(current_rows, list) else []
+    disclosure_state = ("available" if timely else "pending_disclosure" if dates and max(dates) < day.isoformat()
+                        else "unverified")
+    return dict(status="complete" if success else "partial", disclosure_status=disclosure_state,
                 date=day.isoformat(), members_for_date=timely, monthly_target=target_month,
                 sources=streams, monthly=monthly, history=history)

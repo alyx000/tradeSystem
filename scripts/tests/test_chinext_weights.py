@@ -362,3 +362,22 @@ def test_later_verified_holiday_removes_unverified_source_date(tmp_path, monkeyp
     assert cw.lookup(tmp_path, DAY)["fact_calendar_status"] == "source_date_only"
     monkeypatch.setattr(cw, "verified_sessions", lambda month: {"2026-10-29"})
     assert cw.lookup(tmp_path, DAY) is None
+
+
+def test_targeted_current_only_accepts_exact_day_and_keeps_real_disclosure(tmp_path):
+    earlier = DAY - timedelta(days=1)
+    def refresh(day):
+        return cw.disclosure(tmp_path, DAY, 'USER', fetch=lambda _: workbook(day, disclosed=10),
+                             clock=lambda: NOW, connect=calendar_connection)
+    assert refresh(earlier)['status'] == 'pending_disclosure'
+    assert not (tmp_path / 'snapshots').exists()
+    assert refresh(DAY + timedelta(days=3))['status'] == 'date_mismatch'
+    assert not (tmp_path / 'snapshots').exists()
+    result = refresh(DAY)
+    assert result['status'] == 'archived' and result['snapshot']['weight_count'] == 10
+    assert result['undisclosed_count'] == 90 and not result['snapshot']['weights_complete']
+    assert cw.lookup(tmp_path, DAY, 'members')['members'][-1]['weight_pct'] is None
+    assert not cw.lookup(tmp_path, DAY, 'weights')
+    assert not cw.lookup(tmp_path, DAY, 'members', NOW - timedelta(hours=1))
+    assert refresh(DAY)['status'] == 'archived'
+    assert len(cw.archive_at(tmp_path/'snapshots'/f'{DAY}.json')['versions']) == 1
