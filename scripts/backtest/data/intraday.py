@@ -84,7 +84,14 @@ class IntradaySources(DailySources):
         ):
             try:
                 receipt = self.read(path)
-                when = stamp(receipt["scheduled_at"])
+                # 旧格式无调度字段。先由原始捕获时刻定位，再由 read_report 逐份验签。
+                when = (
+                    stamp(receipt["scheduled_at"])
+                    if receipt.get("scheduled_at")
+                    else pk_sector._captured(path.parent, receipt).replace(
+                        second=0, microsecond=0
+                    )
+                )
                 if when.date().isoformat() != day:
                     raise ValueError("指定采样日不一致")
                 slots.setdefault(when.strftime("%H:%M"), []).append(
@@ -106,6 +113,7 @@ class IntradaySources(DailySources):
         if (
             report["schema"] != "intraday-events-v1"
             or report["status"] not in ("complete", "partial")
+            or (not receipt.get("scheduled_at") and at.strftime("%H:%M") != slot)
             or snap["source"] != "sina"
             or ctx["trade_date"] != day
             or ctx["previous_date"] != self.shift(day, -1)

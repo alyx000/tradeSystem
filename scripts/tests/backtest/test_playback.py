@@ -1,0 +1,153 @@
+from dataclasses import replace
+
+import pytest
+from backtest.data.point_in_time import Market, stamp
+from backtest.registry import shortlist, strategy
+from services.board_break_intraday import llm, store
+
+from .conftest import DAYS, A, B
+from .fixture_board import make_tail, minute
+
+
+def test_matches_production_without_live_side_effects(source, monkeypatch):
+    d, _ = make_tail(source)
+
+    def fail(*args, **kwargs):
+        pytest.fail("禁止调用生产副作用")
+
+    monkeypatch.setattr(store, "deliver", fail)
+    monkeypatch.setattr(llm, "evaluate", fail, raising=False)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        book = strategy("board-break").replay(m)
+        assert book.batches[0]["verified"] is True, m.gaps
+        assert len(book.matches) == 1 and len(book.population) == 2
+        assert {s.code: s.rank for s in book.signals} == {
+            r["code"]: r["rank"] for r in d["pk"]["rows"]
+        }
+        a, b = book.signals
+        assert a.observed and a.ai == "观察" and b.observed is False
+        assert a.available_at == stamp(DAYS[2] + "T14:51:30.12+08:00")
+        assert a.available_at > a.cutoff
+        assert len(m.asof(a.available_at).minutes(a.day, A)) == 230
+        assert m.asof(a.cutoff).minutes(a.day, A) is None
+        assert m.after(a.day, A, a.available_at) is None
+        assert shortlist(book.signals, "pk", 1) == [a]
+        assert len(shortlist([a, replace(b, rank=1)], "pk", 1)) == 2
+        assert shortlist([a, replace(b, rank=None)], "pk", 1) == []
+        assert shortlist(book.signals, "observed", 1) == [a]
+        assert shortlist(book.signals, "rejected", 1) == [b]
+        assert (
+            shortlist([replace(a, ai="证据不足", observed=False)], "rejected", 1) == []
+        )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "sha",
+        "match",
+        "partial",
+        "delay",
+        "future",
+        "missing",
+        "rules",
+        "universe",
+        "closed",
+    ],
+)
+def test_quarantine_incomplete_or_changed_evidence(source, bad):
+    def corrupt(d):
+        if bad == "match":
+            d["pk"]["matches"] = []
+        if bad == "partial":
+            d["candidate_coverage"] = False
+        if bad == "delay":
+            d["evaluation"]["finished_at"] = DAYS[2] + "T15:01:00+08:00"
+        if bad == "future":
+            d["context"]["as_of"] = DAYS[-1]
+        if bad == "missing":
+            d["candidates"][0]["minute"]["rows"].pop()
+        if bad == "rules":
+            d["rules_sha256"] = "0" * 64
+        if bad == "universe":
+            d["universe_codes"] = [A]
+        if bad == "closed":
+            d["previous_trade_day"] = "2026-12-06"
+
+    _, folder = make_tail(source, mutate=corrupt)
+    if bad == "sha":
+        (folder / "report.md").write_bytes(b"modify")
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        book = strategy("board-break").replay(m)
+        assert not book.signals and not book.batches[0]["verified"]
+        assert m.gaps
+
+
+def test_delay_missing_minutes_and_no_clock_leak(source):
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        d = DAYS[2]
+        t = stamp(d + "T09:36:30+08:00")
+        m.add_minutes(
+            d, B, minute(d, "09:40"), stamp(d + "T09:41:00+08:00"), "ref", "09:40"
+        )
+        window = m.first_minute(d, B, t)
+        assert window.begin.strftime("%H:%M") == "09:37"
+        assert window.end.strftime("%H:%M") == "09:38"
+        assert m.first_minute(d, A, t) is None
+        block = minute(d, "09:40")
+        block["rows"].pop(6)
+        with pytest.raises(ValueError):
+            m.add_minutes(d, A, block, stamp(d + "T09:41:00+08:00"), "ref", "09:40")
+        assert m.opening(d, A).volume == 100000
+        assert m.opening(d, A).price == 10
+
+
+def test_no_downgrade_from_bad_ai_to_production(source):
+    make_tail(source, mutate=lambda d: d["evaluation"].update(response_sha256="f" * 64))
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        book = strategy("board-break").replay(m)
+        assert not book.signals and book.population and m.gaps
+
+
+def test_price_gate_tracks_archived_version():
+    from backtest.strategies.board_break import _gate
+
+    limits = {"up_limit": 5.27, "down_limit": 4.31, "pre_close": 4.79}
+    assert not _gate("open-review", "2026-12-03", None, 5.27, limits, None)
+    assert _gate(
+        "open-review",
+        "2026-12-04",
+        "exclude_cutoff_limit_up_or_down",
+        5.27,
+        limits,
+        None,
+    )
+    assert _gate("open-review", "2026-12-03", None, 4.31, limits, None)
+    with pytest.raises(ValueError):
+        _gate("open-review", "2026-12-10", None, 5.27, limits, None)
+
+
+def test_legacy_snapshot_locator_uses_hash_checked_report(source):
+    import hashlib
+    import json
+
+    day = DAYS[2]
+    folder = source / "data/reports/intraday-events" / day
+    for path in folder.glob("*/report.json"):
+        doc = json.loads(path.read_bytes())
+        doc.pop("scheduled_at")
+        doc.pop("started_at")
+        raw = json.dumps(doc).encode()
+        path.write_bytes(raw)
+        receipt = {
+            "batch": path.parent.name,
+            "input_by": "test",
+            "trade_date": day,
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        path.with_name("receipt.json").write_text(json.dumps(receipt))
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert m.opening(day, A).price == 10.0
+    path.write_bytes(b"{}")
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert m.opening(day, A) is None

@@ -112,7 +112,7 @@ def freeze(base, day, slot, stocks, prev=None, price=10, volume=10000):
         "trade_date": day,
         "previous_date": prev,
         "universe": stocks,
-        "frozen_at": dt,
+        "frozen_at": day + "T09:32:00+08:00",
         "industry_map": {c: "银行Ⅱ" for c in stocks},
         "sources": {
             "industry": {
