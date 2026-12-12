@@ -62,3 +62,50 @@ def test_missing_key_never_launches_model(monkeypatch):
     monkeypatch.setattr(gemini_api.subprocess, 'run', lambda *args, **kwargs: pytest.fail('缺密钥不能启动'))
     with pytest.raises(gemini_api.GeminiError, match='model_start_failed'):
         gemini_api.generate('证据', timeout=9)
+
+
+@pytest.mark.parametrize('status,message,expected', [
+    (429,'Too many requests','rate_limited'), (429,'quota requests_per_day','quota_exhausted'),
+    (429,'quota exceeded per minute','rate_limited'), (403,'bad key','auth_failed'),
+    (404,'not found','model_unavailable'), (503,'server busy','model_unavailable'),
+    (400,'bad request','invalid_request'), (500,'secret','model_api_failed'),
+])
+def test_safe_http_errors(monkeypatch, status, message, expected):
+    monkeypatch.setenv('GEMINI_API_KEY', 'test')
+    monkeypatch.setattr(gemini_api.requests, 'post', lambda *a, **kw: SimpleNamespace(
+        status_code=status, json=lambda: {'error': {'message': message + ' SECRET'}}))
+    with pytest.raises(gemini_api.GeminiError) as exc:
+        gemini_api._request('x', timeout=10, schema=None)
+    assert str(exc.value) == expected
+
+
+def test_usage_allowlist_and_price(monkeypatch):
+    monkeypatch.setenv('GEMINI_API_KEY', 'test')
+    usage = dict(promptTokenCount=1000, cachedContentTokenCount=500, candidatesTokenCount=10,
+                 thoughtsTokenCount=90, totalTokenCount=1100)
+    monkeypatch.setattr(gemini_api.requests, 'post', lambda *a, **kw: SimpleNamespace(
+        status_code=200, json=lambda: {'modelVersion':gemini_api.MODEL, 'usageMetadata':dict(usage, private='secret'),
+                                     'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':'ok'}]}}]}))
+    audit = {}
+    assert gemini_api._request('x',timeout=10,schema=None,audit=audit)=='ok'
+    assert audit['usageMetadata']==usage
+    assert gemini_api.estimate_usd(usage)==pytest.approx(0.003075)
+    assert gemini_api.estimate_usd({}) is None
+    assert gemini_api.estimate_usd(dict(usage, cachedContentTokenCount=1001)) is None
+    assert gemini_api.estimate_usd(dict(usage, thoughtsTokenCount=None)) is None
+
+
+def test_network_error_and_child_start_failure(monkeypatch):
+    monkeypatch.setenv('GEMINI_API_KEY', 'test')
+    def network_error(*args,**kwargs):
+        raise gemini_api.requests.ConnectionError('secret')
+    monkeypatch.setattr(gemini_api.requests,'post',network_error)
+    with pytest.raises(gemini_api.GeminiError,match='network_error'):
+        gemini_api._request('test',timeout=20,schema=None)
+    def no_process(*args,**kwargs):
+        raise OSError('secret')
+    monkeypatch.setattr(gemini_api.subprocess,'run',no_process)
+    audit={}
+    with pytest.raises(gemini_api.GeminiError,match='model_start_failed'):
+        gemini_api.generate('test',timeout=20,audit=audit)
+    assert audit['requests']==0 and audit['estimated_usd'] is None and 'secret' not in str(audit)

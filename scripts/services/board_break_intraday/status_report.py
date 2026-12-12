@@ -11,7 +11,10 @@ from .windows import OPEN_STAGES
 LABELS = {'partial': '证据不完整', 'source_failed': '取数或前序批次核验失败',
           'skipped': '错过采集窗口', 'complete': '采集与评估已完成'}
 SOURCES = {'sina': '新浪', 'tdx': '通达信', 'tushare': 'Tushare', 'eastmoney': '东方财富'}
-MODEL_ERRORS = {'timeout': '超时', 'model_start_failed': '未能启动', 'model_process_failed': '进程失败',
+MODEL_ERRORS = {'network_error':'网络异常', 'auth_failed':'鉴权失败', 'rate_limited':'请求限流',
+                'quota_exhausted':'额度不足', 'invalid_request':'请求参数异常', 'model_unavailable':'模型不可用',
+                'content_validation_failed':'内容未通过核验', 'insufficient_time':'剩余时间不足',
+                'timeout': '超时', 'model_start_failed': '未能启动', 'model_process_failed': '进程失败',
                 'invalid_structured_response': '返回结果未通过结构校验', 'model_api_failed': 'Gemini API 调用失败',
                 'evidence_exceeds_model_input_limit': '证据超过反重力输入上限'}
 

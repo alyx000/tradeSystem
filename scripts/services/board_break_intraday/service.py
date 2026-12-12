@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from . import data, llm, opening_comparison, pk, pk_evidence, pk_report, pk_sector, push_report, store
+from . import brief_evidence, data, joint, opening_comparison, pk, pk_evidence, pk_report, pk_sector, push_report, store
 from .windows import OPEN_STAGES, WINDOWS
 
 RULES_V1 = dict(version='board-break-intraday-v1', previous_min_height=2,
@@ -87,7 +87,7 @@ def initial_result(stage, day, mode, input_by, clock):
     clock = clock.astimezone(data.TZ)
     cutoff_time = WINDOWS[stage].cutoff
     cutoff = datetime.fromisoformat(day+'T'+cutoff_time).replace(tzinfo=data.TZ)
-    return dict(schema='board-break-intraday-v1', stage=stage,date=day,mode=mode,
+    return dict(schema='board-break-intraday-v1', analysis_version=joint.VERSION, stage=stage,date=day,mode=mode,
                   input_by=input_by,started_at=clock.isoformat(),cutoff=cutoff.isoformat(),
                   rules=RULES,rules_sha256=RULES_HASH,status='source_failed',
                   candidates=[],excluded=[],unverified=[],candidate_count=None,candidate_coverage=False,
@@ -118,10 +118,12 @@ def _tail_minute_retries(pending, cutoff, result):
 
 
 def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
-        batch=None, no_llm=False, source_factory=data.MarketSource, evaluator=llm.evaluate,
+        batch=None, no_llm=False, source_factory=data.MarketSource, evaluator=None,
         ranker=pk.run, now=None):
+    started = time.monotonic()
     clock = now or datetime.now(data.TZ)
     result = initial_result(stage, day, mode, input_by, clock)
+    timings = result['timings_ms'] = {}
     clock = clock.astimezone(data.TZ)
     cutoff = datetime.fromisoformat(result['cutoff'])
     cutoff_time = cutoff.strftime('%H:%M')
@@ -147,6 +149,8 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
         result['gaps'].extend(result['context']['gaps'])
         raw, origin = data.archive(conn,cal['previous'])
         result['baseline_source']=origin
+        collected = time.monotonic()
+        timings['context'] = round((collected-started)*1000, 2)
         parent = None
         if stage=='tail':
             universe = data.baseline(raw,cal['previous'])
@@ -311,27 +315,40 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
             result['gaps'].append(f'{len(result["unverified"])}只原始对象证据未完成，候选总数未计算')
         payload = {k: result[k] for k in ('stage','date','mode','cutoff','rules','context','candidates')}
         result['model_input']=payload
+        ranked = time.monotonic()
+        timings['collection'] = round((ranked-collected)*1000, 2)
+        result['pk'] = rank_candidates(result, no_llm, ranker,
+                                       sector_root=Path(root).parent / 'intraday-events')
+        compared = time.monotonic()
+        timings['pk_including_sector'] = round((compared-ranked)*1000, 2)
+        if result['pk']['status'] == 'incomplete':
+            result['gaps'].append('本时点PK未完成：' + result['pk']['reason'])
+        if stage == 'open-review':
+            result['opening_comparison'] = opening_comparison.compare(root, result)
+        if result['candidate_coverage'] and result['candidates'] and not no_llm:
+            result['comparison_notes'] = opening_comparison.previous_notes(root, result, parent)
+            result['theme_evidence'] = brief_evidence.themes(raw, result)
+        evaluating = time.monotonic()
+        timings['comparison_and_themes'] = round((evaluating-compared)*1000, 2)
         if result['unverified']:
             result['evaluation']={'status':'not_run','reason':'候选覆盖不完整'}
         elif not result['candidates']:
             result['evaluation']={'status':'not_needed','reason':'完整证据下无数值候选'}
         elif no_llm:
             result['evaluation']={'status':'skipped','reason':'用户显式关闭LLM，未完成评估'}
-        else:
+        elif evaluator is not None:
             result['evaluation']=evaluator(payload)
+        else:
+            # 为归档和发送留余量。分钟源延后重试仍按原采样契约执行。
+            result['evaluation']=joint.evaluate(result, 105 - (evaluating-ranked))
+        timings['analysis_and_copy'] = round((time.monotonic()-evaluating)*1000, 2)
         if result['candidates'] and result['evaluation']['status'] != 'complete':
             result['gaps'].append('LLM未完成有效结构化评估')
-        result['pk'] = rank_candidates(result, no_llm, ranker,
-                                       sector_root=Path(root).parent / 'intraday-events')
-        if result['pk']['status'] == 'incomplete':
-            result['gaps'].append('本时点PK未完成：' + result['pk']['reason'])
         result['status']='partial' if result['gaps'] or result['unverified'] else 'complete'
         if result['status']=='complete' and result['evaluation']['status']=='complete':
             result['selected_codes']=[r['code'] for r in result['evaluation']['response']['candidates'] if r['assessment']=='观察']
             if parent:
                 result['selected_codes']=[c for c in result['selected_codes'] if c in parent['selected_codes']]
-        if stage == 'open-review':
-            result['opening_comparison'] = opening_comparison.compare(root, result)
         return result
     except (data.EvidenceError,KeyError,TypeError,ValueError,sqlite3.Error) as exc:
         result['status']='source_failed'
@@ -339,4 +356,5 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
         result['gaps'].append(str(exc) if isinstance(exc,data.EvidenceError) else '证据结构非法')
         return result
     finally:
+        timings['scan'] = round((time.monotonic()-started)*1000, 2)
         result['finished_at']=datetime.now(data.TZ).isoformat()
