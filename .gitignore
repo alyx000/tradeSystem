@@ -112,3 +112,6 @@ web/dist/
 
 !docs/backtest/
 !docs/backtest/**
+
+!scripts/backtest/data/
+!scripts/backtest/data/**
