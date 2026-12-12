@@ -56,6 +56,8 @@
 
 # 交易系统 - AI 协作入口
 
+开发后审查以 [现行审查规则](.agents/rules/post-dev-review.md) 为准，覆盖旧协作上下文中的双路并行要求。后端默认使用 `scripts/project-python`。只读核对公募候选、调度时钟、MCP 和解释器时，见[离线巡检](.agents/ai-workflow-audit.md)。
+
 盘中固定价位走 `intraday-monitor rule add|extend|disable --input-by USER`，预览加 `--dry-run`；逐规则结果走只读 `intraday-monitor status [--all] [--json]`。不手改登记簿，不更改既有发送语义。见[价位规则](docs/intraday-price-rules.md)。
 
 2026-11-28 用户已停用盘后和晚间任务的 Obsidian 自动导出。显式手工入口为 `python3 scripts/main.py obsidian`。板块节奏以所选日为截止，分别展示指数区间收益、上榜日涨幅合计、上榜天数及各自覆盖。

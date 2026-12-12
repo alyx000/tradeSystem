@@ -10,21 +10,15 @@
 
 ## Review
 
-代码级 review 默认走 **Codex 原生 adversarial-review**（内置 reviewer，自读 git、前台同步、结构化分级 findings）。Claude 直接 Bash 调（`/codex:review` / `/codex:adversarial-review` 两个 slash 命令 `disable-model-invocation`，模型不能自触发）：
+遵循[开发后审查规则](.agents/rules/post-dev-review.md)。高风险改动在测试后触发单路 Codex MCP 只读审查。不可用时交给一名会话内独立审查者，并披露原因。常规改动按风险执行测试，用户指定的审查要求另行遵守。
 
-```bash
-COMPANION="$(ls -t /Users/alyx/.claude/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs 2>/dev/null | head -1)"
-node "$COMPANION" adversarial-review --wait "重点:绕过人工确认写 confirmed TradePlan / judgement 伪装 fact / CLI·API·Web 语义不一致 / 双写·回填数据不一致 / 缺必要测试 / bug / 边界 / 安全"
-# 改动已提交在分支上 → 追加 --base main；用户手打等价 /codex:adversarial-review --wait "<聚焦>"
+```text
+只读审查本次指定文件的改动。重点检查人工确认边界、事实与判断、CLI/API/Web 语义、双写和回填，按严重程度列出文件、行号、影响及验证缺口。不要包含无关工作区改动。
 ```
 
-详见 [`.agents/rules/post-dev-review.md`](/Users/alyx/tradeSystem/.agents/rules/post-dev-review.md)。
+## 离线巡检
 
-> **仅当没有 git diff**（审一段贴进来的代码片段 / 设计 prose）才退回 freeform `codex:codex-rescue` + 下面这段文字模板；有 diff 的常规代码 review 一律走上面原生 reviewer。
->
-> ```text
-> review 当前改动，重点找这些问题：绕过人工确认直接写 confirmed TradePlan、把 judgement 伪装成 fact、CLI/API/Web 语义不一致、双写或回填链路的数据不一致风险、缺少必要测试。按严重程度列 findings，给出文件和行号。先说问题，再说总结。
-> ```
+从仓库根目录运行 `scripts/project-python -B scripts/check_ai_workflows.py`。先看各项状态，退出码 2 表示有待处理项，不能据此重跑业务任务。范围和处置见[离线巡检](.agents/ai-workflow-audit.md)。
 
 ## CLI / API 对齐
 
@@ -35,7 +29,7 @@ node "$COMPANION" adversarial-review --wait "重点:绕过人工确认写 confir
 ## 巡检
 
 ```text
-按 AGENTS.md 对仓库做一次巡检，主题是 <plan / knowledge / ingest / commands / skills-sync>。先列真实入口和关键文件，再列出确定问题与可疑风险。如果机械问题范围可控，直接修掉并验证。
+按 AGENTS.md 对仓库做一次巡检，主题是 <plan / knowledge / ingest / commands / skills-sync>。先列真实入口和关键文件，再列出确定问题与可疑风险。仅在明确授权的范围内修复并验证，默认只读。
 ```
 
 ## 文档同步
@@ -47,5 +41,5 @@ node "$COMPANION" adversarial-review --wait "重点:绕过人工确认写 confir
 ## 每日固定巡检
 
 ```text
-按 AGENTS.md 对仓库做一次每日固定巡检，重点覆盖：CLI/API/Web 是否仍共用同一 service，`plan`、`knowledge`、`ingest` 是否有语义漂移，标准写入命令是否显式带 `--input-by`，新增命令或入口后文档索引是否同步，缺失测试、缺失状态校验、缺失 missing_data 降级的点。输出 1. 确定问题 2. 可疑风险 3. 可顺手修的机械问题。如果机械问题范围可控，直接修掉并验证。
+按 AGENTS.md 对仓库做一次每日固定巡检，重点覆盖：CLI/API/Web 是否仍共用同一 service，`plan`、`knowledge`、`ingest` 是否有语义漂移，标准写入命令是否显式带 `--input-by`，新增命令或入口后文档索引是否同步，缺失测试、缺失状态校验、缺失 missing_data 降级的点。输出 1. 确定问题 2. 可疑风险 3. 可顺手修的机械问题。仅在明确授权的范围内修复并验证，默认只读。
 ```

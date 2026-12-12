@@ -44,10 +44,16 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') <task name> start ====="
 #    用 ${VAR:+set} 只判存在不打值，规避把 token / secret echo 进 /tmp/*.log
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
-exec /usr/bin/python3 scripts/main.py <command> "$@"
+exec ./scripts/project-python scripts/main.py <command> "$@"
 ```
 
-`/usr/bin/python3` 用绝对路径（不是 `python3`），保证版本可预测。
+项目后端固定经 `scripts/project-python` 启动。先进入执行代码所属的仓库根目录。已审核的独立运行工作树可以引用主仓的解释器入口，保留原工作目录、请求者和业务参数。
+
+## 只读核对与部署分开
+
+1. 先核对已安装的 `ProgramArguments` 和对应运行目录的模板，再把安装时钟与 `launchctl print` 的已加载时钟对照。缺模板或无法读取时标记未核验。
+2. `intraday-monitor` 的生产模板位于 `.worktrees/intraday-monitor-runtime/deploy/launchd/`。核对 180 秒节拍和 09:59 补扫，主工作区模板与独立运行模板必须分别核验。
+3. 核对独立工作树的提交、未提交和未跟踪文件，并分别核实共享解释器、数据链接与 10:30 对照模块。切换前检查三个状态账本的待发送规则，切换后复核账本摘要。未经部署授权，不执行下方安装、重载、触发和推送步骤。
 
 **第 5 段细则**：
 

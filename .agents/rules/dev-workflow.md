@@ -12,9 +12,9 @@ alwaysApply: true
 除纯配置/文案类改动外，**每次开发任务须配套完善的单元测试**：
 
 - **范围**：本次改动涉及的纯函数、采集/生成逻辑、工具函数（如 `utils/`）、Registry 降级行为等，用 **mock 隔离外网与密钥**，避免依赖真实 Tushare/AkShare/推送。
-- **位置**：优先放在 [`scripts/tests/`](scripts/tests/)（与现有 `test_sector_rhythm.py` 一致）；与仓库根集成的可放在 [`tests/`](tests/)。[`scripts/tests/conftest.py`](scripts/tests/conftest.py) 已排除 `test_pushers.py`（手动联调脚本，请直接 `python scripts/tests/test_pushers.py`）。
+- **位置**：优先放在 [`scripts/tests/`](scripts/tests/)（与现有 `test_sector_rhythm.py` 一致）；与仓库根集成的可放在 [`tests/`](tests/)。[`scripts/tests/conftest.py`](scripts/tests/conftest.py) 已排除 `test_pushers.py`（手动联调脚本，请直接 `scripts/project-python scripts/tests/test_pushers.py`）。
 - **交付**：新增或修改的测试须与业务代码在同一 PR/提交周期内完成；**不得**只用手跑 `main.py` 代替单测。
-- **执行**：开发完成后运行 `python3 -m pytest scripts/tests/ -v`（**可从仓库根目录执行**；`scripts/tests/conftest.py` 已注入 `scripts/` 到 `sys.path`），并视改动运行根目录 [`tests/`](tests/) 下用例；**全部通过**才算完成。
+- **执行**：开发完成后运行 `scripts/project-python -m pytest scripts/tests/ -v`（**可从仓库根目录执行**；`scripts/tests/conftest.py` 已注入 `scripts/` 到 `sys.path`），并视改动运行根目录 [`tests/`](tests/) 下用例；**全部通过**才算完成。
 
 ## 必须执行的三阶段
 
