@@ -30,6 +30,7 @@ describe('App', () => {
     expect(screen.getByText('采集')).toBeInTheDocument()
     expect(screen.getByText('查询')).toBeInTheDocument()
     expect(screen.getByText('命令')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '回测' })).toHaveAttribute('href', '/backtest')
     expect(screen.getByText('老师观点')).toBeInTheDocument()
     expect(screen.getByText('持仓')).toBeInTheDocument()
     expect(screen.getByText('关注池')).toBeInTheDocument()
