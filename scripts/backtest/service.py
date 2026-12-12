@@ -39,7 +39,7 @@ class Job(Request):
 
 
 def actor_name(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[\w.@-]{1,64}", value):
+    if not isinstance(value, str) or not re.fullmatch(r"[\w@][\w.@-]{0,63}", value):
         raise ValueError("请显式指定真实请求者 input_by")
     return value
 

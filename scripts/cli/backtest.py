@@ -139,13 +139,20 @@ def _unique(pairs):
 def _config(path):
     if path is None:
         return {}
-    if not path.is_file() or path.stat().st_size > 1024 * 1024:
+    pipe = path == Path("-")
+    if not pipe and (not path.is_file() or path.stat().st_size > 1024 * 1024):
         raise ValueError("需要 1 MiB 内的本地实验文件")
     try:
-        content = path.read_text(encoding="utf-8")
+        if pipe:
+            data = sys.stdin.buffer.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                raise ValueError("标准输入配置不能超过 1 MiB")
+            content = data.decode("utf-8")
+        else:
+            content = path.read_text(encoding="utf-8")
         raw = (
             json.loads(content, object_pairs_hook=_unique)
-            if path.suffix.lower() == ".json"
+            if pipe or path.suffix.lower() == ".json"
             else yaml.load(content, Loader=_Config)
         )
     except (yaml.YAMLError, RecursionError, UnicodeError) as exc:
@@ -209,9 +216,13 @@ def dispatch(args):
     if args.bt_command == "inspect":
         info = {
             "strategy": strategy(args.strategy).describe(),
-            "params": Params(cohort="pk" if args.strategy=="board-break" else "all").model_dump(mode="json"),
+            "params": Params(
+                cohort="pk" if args.strategy == "board-break" else "all"
+            ).model_dump(mode="json"),
             "local_only": True,
-            "description": "只读本地档案。完整批次默认纳入，TopK 按全榜并列保留。" if args.strategy=="board-break" else "盘后名单仅选原候选，默认完整批次，次日窗口成交。",
+            "description": "只读本地档案。完整批次默认纳入，TopK 按全榜并列保留。"
+            if args.strategy == "board-break"
+            else "盘后名单仅选原候选，默认完整批次，次日窗口成交。",
         }
         if args.start is not None or args.end is not None:
             job = Job.model_validate(
