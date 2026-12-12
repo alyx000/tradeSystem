@@ -297,8 +297,10 @@ def test_cli_uses_selected_calendar_and_explicit_archived_minutes(tmp_path):
     source.write_text(json.dumps(_index_intraday_manifest(report_date=F)))
     before = source.read_bytes()
     output = tmp_path / 'review.html'
+    # 与空日档一起隔离，避免读入开发机上同一事实日的真实事件数。
     assert assembler.main([str(chunks), R, '--trade-db', str(db),
                            '--index-intraday-manifest', str(source),
+                           '--shock-feedback-report', str(tmp_path / 'absent-shock.md'),
                            '--daily-dir', str(tmp_path/'empty-daily'),
                            '--output', str(output)]) == 0
     html = output.read_text()
