@@ -23,7 +23,7 @@ from ..data.calendar import local, stamp
 from ..data.sources import INVALID
 from ..registry import Playback, Signal
 
-VERSION = "board-replay-1"
+VERSION = "board-replay-2"
 NAME = "board-break"
 
 
@@ -50,8 +50,18 @@ def _parent(m, root, d, cutoff):
     if d["stage"] not in OPEN_STAGES:
         return None
     day = d["previous_trade_day"]
-    path = store.latest(root, day, "live")
-    original, sha, made = _load(m, path)
+    # 生产 latest 面向当前目录。历史回放仅在当日已产生的完整身份中按相同顺序找最后一份非跳过记录。
+    candidates = root / "live" / day / "tail"
+    for entry in sorted(candidates.glob("*"), reverse=True):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        path = entry / "manifest.json"
+        original, sha, made = _load(m, path)
+        if made.date().isoformat() > day or original["status"] == "skipped":
+            continue
+        break
+    else:
+        raise ValueError("严格前一开放日没有当时可核的尾盘批次")
     p, v = d["parent"], d["parent_validation"]
     if (
         made >= cutoff
@@ -310,6 +320,39 @@ def _delivery(m, root, d, h):
         return {"status": "unverified"}
 
 
+def _comparison(m, root, d, made, meta):
+    """五分钟对照是独立证据。事后新增的文件不能反向筛除原十分钟信号。"""
+    try:
+        comparison = opening_comparison.compare(root, d)
+        if comparison.get("manifest"):
+            _, h, when = _load(m, Path(comparison["manifest"]))
+            if when > made or h != comparison.get("sha256"):
+                raise ValueError("五分钟对照时点或身份未核实")
+        if d.get("opening_comparison") and d["opening_comparison"].get(
+            "sha256"
+        ) != comparison.get("sha256"):
+            raise ValueError("同日五分钟对照清单变化")
+        marker = root / "delivery" / (d["date"] + "-open-review-5m.json")
+        if marker.is_file():
+            m.read(marker)
+        meta.update(
+            opening_comparison=comparison.get("status"),
+            opening_compared=comparison.get("compared"),
+            opening_changes=len(comparison.get("changes", []))
+            if comparison.get("compared")
+            else None,
+            opening_reference_sha=comparison.get("sha256"),
+            opening_gaps=comparison.get("gaps", []),
+        )
+    except INVALID:
+        meta.update(
+            opening_comparison="unavailable",
+            opening_compared=None,
+            opening_changes=None,
+            opening_gaps=["原五分钟清单、时点或对照回执未核实"],
+        )
+
+
 def _extract(m, book, root, path, duplicate):
     key = path.parent.name
     meta = {
@@ -325,6 +368,15 @@ def _extract(m, book, root, path, duplicate):
     try:
         d, sha, made = _load(m, path)
         day, stage = d["date"], d["stage"]
+        if made.date().isoformat() > day:
+            meta.update(
+                status="skipped",
+                outside_session=True,
+                sha256=sha,
+                finished_at=made.isoformat(),
+                reason="跨日批次不参与原时槽判定",
+            )
+            return
         ref = m.relative(path.with_name("report.json"))
         ranking = d.get("pk") or {}
         ev = d.get("evaluation") or {}
@@ -367,23 +419,7 @@ def _extract(m, book, root, path, duplicate):
             return
         cutoff, start, ai, ranks, sector, pure, policy = _validate(m, root, d, made)
         if stage == "open-review" and (root / "live" / day / "open-review-5m").exists():
-            comparison = opening_comparison.compare(root, d)
-            meta["opening_comparison"] = comparison.get("status")
-            meta["opening_compared"] = comparison.get("compared")
-            meta["opening_changes"] = (
-                len(comparison.get("changes", []))
-                if comparison.get("compared")
-                else None
-            )
-            meta["opening_reference_sha"] = comparison.get("sha256")
-            meta["opening_gaps"] = comparison.get("gaps", [])
-            marker = root / "delivery" / (day + "-open-review-5m.json")
-            if marker.is_file():
-                m.read(marker)
-            if d.get("opening_comparison") and d["opening_comparison"].get(
-                "sha256"
-            ) != comparison.get("sha256"):
-                raise ValueError("同日五分钟对照清单变化")
+            _comparison(m, root, d, made, meta)
         view = m.asof(cutoff)
         verified = []
         for row in d["candidates"]:
@@ -465,12 +501,12 @@ def replay(market):
         conflict = False
         if len(paths) > 1:
             try:
-                active = [
-                    path
-                    for path in paths
-                    if _load(market, path)[0]["status"] != "skipped"
-                ]
-                conflict = len(active) > 1
+                active = 0
+                for path in paths:
+                    doc, _, made = _load(market, path)
+                    if made.date().isoformat() <= day and doc["status"] != "skipped":
+                        active += 1
+                conflict = active > 1
             except INVALID:
                 conflict = True
         for path in paths:

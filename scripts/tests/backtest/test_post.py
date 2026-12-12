@@ -54,6 +54,7 @@ def proposal(root, *, mutate=None, ident="a" * 32):
             "teacher_context_only": True,
             "backups_observation_only": True,
         },
+        "teacher_comparison": {"note": "private raw"},
         "llm_status": {"ok": True},
         "top_leaders": [item],
         "backup_candidates": [],
@@ -77,6 +78,40 @@ def proposal(root, *, mutate=None, ident="a" * 32):
             "status": {"ok": True},
         },
     }
+    from services.daily_leaders import llm, service
+
+    item.pop("llm_role")
+    item.pop("llm_rank")
+    item.update(amount_yi=100, pct_chg=7, board_type="10cm")
+    pool = service.prepare_llm_review_pool(service.attach_role_evidence([item], day))
+    prompt = llm._build_prompt({"top_leaders": pool, "date": day})
+    proposal["llm_audit"].update(
+        prompt=prompt, prompt_sha256=sha256(prompt.encode()).hexdigest()
+    )
+    proposal["candidate_policy"]["evidence_version"] = 1
+    reviewed = [dict(pool[0])]
+    assert llm._apply_llm_judgement(reviewed[0], response["甲公司|银行"])
+    selected, _ = service.select_confirmation_candidates(reviewed, llm_ok=True)
+    proposal["candidate_audit"] = {
+        "admitted_candidates": [item],
+        "review_pool": pool,
+        "reviewed_candidates": reviewed,
+    }
+    proposal["candidate_limit"] = {
+        "max_candidates": 15,
+        "original_count": 1,
+        "final_count": 1,
+        "backup_count": 0,
+        "excluded_count": 0,
+        "deduped_count": 1,
+        "duplicate_trimmed_count": 0,
+        "trimmed_count": 0,
+        "review_pool_count": 1,
+        "review_pool_trimmed_count": 0,
+        "sector_role_trimmed_count": 0,
+        "stock_duplicate_trimmed_count": 0,
+    }
+    proposal["top_leaders"] = service._without_internal_fields(selected)
     if mutate:
         mutate(proposal)
     files = {
@@ -124,10 +159,52 @@ def test_post_time_and_default_all_without_ai_reexecution(source, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "bad", ["hash", "date", "response", "clock", "duplicate", "failed"]
+    "bad",
+    [
+        "hash",
+        "date",
+        "response",
+        "clock",
+        "duplicate",
+        "failed",
+        "demoted",
+        "insufficient",
+        "too_early",
+        "audit",
+        "coverage",
+        "excluded",
+        "capacity",
+        "incomplete",
+    ],
 )
 def test_daily_leaders_proposal_integrity(source, bad):
     def corrupt(d):
+        if bad == "demoted":
+            d["top_leaders"][0]["review_status"] = "备选"
+        if bad == "insufficient":
+            d["readiness"]["quote_count"] = 4000
+        if bad == "too_early":
+            d["readiness"]["post_generated_at"] = DAYS[2] + "T15:59:59"
+        if bad == "audit":
+            d["candidate_audit"]["admitted_candidates"][0]["stock_code"] = "600001"
+        if bad == "coverage":
+            d["candidate_limit"]["final_count"] = 2
+        if bad in ("excluded", "capacity"):
+            role = "剔除" if bad == "excluded" else "容量领先"
+            a = d["llm_audit"]
+            result = json.loads(a["response_text"])
+            result["甲公司|银行"]["role"] = role
+            a["response_text"] = json.dumps(result)
+            for r in (
+                d["top_leaders"][0],
+                d["candidate_audit"]["reviewed_candidates"][0],
+            ):
+                r["llm_role"] = role
+            d["top_leaders"][0].update(leader_role=role, attribute_type=role)
+        if bad == "incomplete":
+            d["llm_audit"]["response_text"] = (
+                '{"甲公司|银行":{"rank":1,"role":"前排活跃"},"其它|多余":{}}'
+            )
         if bad == "date":
             d["readiness"]["trade_date"] = DAYS[-1]
         if bad == "response":
@@ -176,8 +253,12 @@ def test_emotion_checks_contemporaneous_limit_chain_and_last_write(source):
         )
         raw["raw_data"]["limit_up"] = {
             "_source": "tushare:limit_list_d",
-            "count": 1,
-            "stocks": [{"code": A, "name": "示例", "limit_times": 2}],
+            "count": 3,
+            "stocks": [
+                {"code": A, "name": "示例", "limit_times": 2},
+                {"code": "600003.SH", "name": "前排甲", "limit_times": 3},
+                {"code": "600004.SH", "name": "前排乙", "limit_times": 4},
+            ],
         }
         db.execute(
             "UPDATE daily_market SET raw_data=? WHERE date=?", (json.dumps(raw), day)
@@ -192,6 +273,33 @@ def test_emotion_checks_contemporaneous_limit_chain_and_last_write(source):
         assert len(b.signals) == 1, (b.batches, m.gaps)
         assert b.signals[0].status == "partial" and b.signals[0].available_at == at
     dated(path, doc, local(DAYS[2], "08:45"))
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert not strategy("emotion-leader").replay(m).signals
+    # 生产会给既有自动候选附加人工状态，但不会据此把该候选晋级。
+    r.update(manual_confirmed=True, manual_last_seen_date=day)
+    dated(path, doc, at)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert len(strategy("emotion-leader").replay(m).signals) == 1
+    r["manual_last_seen_date"] = DAYS[2]
+    dated(path, doc, at)
+    with Market(source, DAYS[0], DAYS[-1]) as m:
+        assert not strategy("emotion-leader").replay(m).signals
+    del r["manual_last_seen_date"]
+    del r["manual_confirmed"]
+    for key, val in (("promoted_date", day), ("manual_confirmed", True)):
+        r[key] = val
+        dated(path, doc, at)
+        with Market(source, DAYS[0], DAYS[-1]) as m:
+            assert not strategy("emotion-leader").replay(m).signals
+        del r[key]
+    with sqlite3.connect(source / "data/trade.db") as db:
+        block = raw["raw_data"]["limit_up"]
+        block["count"] = 1
+        block["stocks"] = block["stocks"][:1]
+        db.execute(
+            "UPDATE daily_market SET raw_data=? WHERE date=?", (json.dumps(raw), day)
+        )
+    dated(path, doc, at)
     with Market(source, DAYS[0], DAYS[-1]) as m:
         assert not strategy("emotion-leader").replay(m).signals
     r["max_height"] = 4
@@ -252,3 +360,46 @@ def test_trend_only_dated_launch_not_pool_or_tracking(source):
     dated(folder / (day + ".md"), "replaced", at)
     with Market(source, DAYS[0], DAYS[-1]) as m:
         assert not strategy("trend-leader").replay(m).signals
+
+
+def test_later_replay_never_shadows_daily_proposal(source):
+    from backtest.reports.coverage import describe
+
+    proposal(source)
+    day = DAYS[2]
+    job = Job(start=day, end=day, strategies=("daily-leaders",))
+    other = proposal(source, mutate=lambda r: r.pop("readiness"), ident="b" * 32)
+    rec = other / "receipt.json"
+    at = local(DAYS[3], "21:20")
+    dated(rec, {**json.loads(rec.read_bytes()), "created_at": at.isoformat()}, at)
+    with Market(source, day, day) as m:
+        b = strategy("daily-leaders").replay(m)
+        assert len(b.signals) == 1 and b.signals[0].code == A
+        assert len(b.batches) == 2 and b.batches[1]["outside_session"]
+        assert describe(m, b, job)["by_slot"][0]["state"] == "complete"
+
+
+def test_blocked_proposal_is_a_verified_failure_not_missing(source):
+    from backtest.service import inspect
+
+    day = DAYS[2]
+    path = source / "data/reports/daily-leaders/readiness" / (day + ".json")
+    at = local(day, "23:00")
+    rec = {
+        "date": day,
+        "state": "blocked",
+        "stopped_at": at.isoformat(),
+        "input_by": "launchd",
+        "source": "sector_concept",
+        "reason": "日期或目录覆盖未通过",
+        "attempts": 24,
+    }
+    dated(path, rec, at)
+    job = Job(start=day, end=day, strategies=("daily-leaders",))
+    got = inspect(source, job)
+    assert got["status"] == "source_failed" and got["unarchived"] == 0
+    assert got["batches_detail"][0]["attempts"] == 24
+    assert "sector_concept" in got["batches_detail"][0]["reason"]
+    at = local(DAYS[3], "09:55")
+    dated(path, {**rec, "stopped_at": at.isoformat()}, at)
+    assert inspect(source, job)["status"] == "missing_data"

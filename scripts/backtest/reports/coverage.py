@@ -12,7 +12,8 @@ def describe(market, book, job):
     by_slot = []
     index = defaultdict(list)
     for b in book.batches:
-        index[b["strategy"], b["day"], b["stage"]].append(b)
+        if not b.get("outside_session"):
+            index[b["strategy"], b["day"], b["stage"]].append(b)
     for day in market.days:
         for name in job.strategies:
             for stage in strategy(name).stages:

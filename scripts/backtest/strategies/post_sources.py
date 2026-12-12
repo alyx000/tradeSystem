@@ -9,7 +9,11 @@ from datetime import datetime
 from hashlib import sha256
 
 from services.board_break_intraday.data import TZ, digest, limit_rows
-from services.emotion_leader.history import _clean_limit_rows, normalize_code
+from services.emotion_leader.history import (
+    _clean_limit_rows,
+    _front_codes,
+    normalize_code,
+)
 
 from ..data.calendar import local, stamp
 
@@ -115,7 +119,10 @@ def _heights(m, day):
         frame[0],
         len(rows),
     )
-    return frame[0], {r["code"]: r for r in rows if not r["is_st"]}
+    top = _front_codes(rows)
+    return frame[0], {
+        r["code"]: r for r in rows if not r["is_st"] and r["code"] not in top
+    }
 
 
 def emotion(m, path, day):
@@ -143,6 +150,17 @@ def emotion(m, path, day):
             fact
             and fact["name"] == r["name"]
             and fact["height"] == r["max_height"] == 2
+            and not r.get("promoted_date")
+            # 生产会对已满足自动发现条件的标的附加人工元信息，不改变晋级日。
+            # 拒绝纯人工对象、状态矛盾或事后标注，附加信息不进入信号或排序。
+            and (
+                r.get("manual_confirmed", False) is False
+                or (
+                    r.get("manual_confirmed") is True
+                    and r.get("manual_last_seen_date") in m.axis
+                    and r["manual_last_seen_date"] <= day
+                )
+            )
             and r["launch_method"] == "limit_chain"
             and r["candidate_date"] == r["last_limit_up_date"] == day
             and r["launch_date"] in m.axis
@@ -169,7 +187,9 @@ def emotion(m, path, day):
 
 
 def proposal(m, path, day):
-    from services.daily_leaders import llm
+    from services.daily_leaders.readiness import MIN_QUOTES
+
+    from .leader_audit import verify_selection
 
     folder = path.parent
     ident = folder.name
@@ -187,12 +207,17 @@ def proposal(m, path, day):
         and receipt["input_by"]
     ):
         raise ValueError("候选稿身份不符")
+    at = stamp(receipt["created_at"])
+    if at.date().isoformat() > day:
+        return Archive("archived_proposal", "postdated", "skipped", at, [])
     a = doc["llm_audit"]
     ready = doc.get("readiness") or {}
     if not (
         ready.get("status") == "ready"
         and ready["trade_date"] == day
-        and 4000 <= ready["quote_count"] <= ready["universe_count"]
+        and type(ready["quote_count"]) is type(ready["universe_count"]) is int
+        and MIN_QUOTES <= ready["quote_count"] <= ready["universe_count"]
+        and ready["quote_count"] / ready["universe_count"] >= 0.98
         and all(
             doc["candidate_policy"][k] is True
             for k in (
@@ -208,34 +233,19 @@ def proposal(m, path, day):
         and sha256(a["prompt"].encode()).hexdigest() == a["prompt_sha256"]
     ):
         raise ValueError("候选稿盘后覆盖、提示版本或模型状态不足")
-    at = stamp(receipt["created_at"])
     start, finish = stamp(a["started_at"]), stamp(a["completed_at"])
     if (
-        not local(day, "15:00")
+        not local(day, "16:00")
         <= stamp(ready["post_generated_at"], naive=TZ)
         <= start
         <= finish
         <= at
     ):
         raise ValueError("候选稿时序非法")
-    result = llm._parse_json_object(a["response_text"])
-    if not isinstance(result, dict):
-        raise TypeError("缺少历史模型原始结果")
+    verify_selection(doc, day)
     items = []
     for group in ("top_leaders", "backup_candidates"):
-        if not isinstance(doc[group], list):
-            raise TypeError("候选名单格式非法")
         for i, r in enumerate(doc[group]):
-            key = llm._candidate_key(r)
-            check = {}
-            if (
-                not key
-                or not llm._apply_llm_judgement(check, result.get(key))
-                or r["code"] != r["stock_code"]
-                or check["llm_role"] != r["llm_role"]
-                or check["llm_rank"] != r["llm_rank"]
-            ):
-                raise ValueError("候选稿股票、角色或排名与历史模型结果不一致")
             primary = group == "top_leaders"
             items.append(
                 Item(
@@ -244,8 +254,8 @@ def proposal(m, path, day):
                     "候选稿主名单" if primary else "备选仅观察",
                     f"{group}/{i}",
                     primary,
-                    check["llm_rank"],
-                    role=check["llm_role"],
+                    r["llm_rank"],
+                    role=r["llm_role"],
                 )
             )
     return Archive(

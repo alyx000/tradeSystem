@@ -243,3 +243,39 @@ def test_morning_revalidates_parent_even_before_experiment_start(source, bad):
         if not bad:
             assert book.signals[0].observed
             assert book.signals[0].parent == store.load(folder / "manifest.json")[1]
+
+
+def test_later_copy_cannot_remove_original_tail_or_open_review(source):
+    import json
+    import shutil
+
+    _, folder = make_tail(source)
+    make_tail(source, 3, stage="open-review-5m", parent_path=folder / "manifest.json")
+    other = folder.with_name(DAYS[4].replace("-", "") + folder.name[8:])
+    shutil.copytree(folder, other)
+    p = other / "manifest.json"
+    p.write_bytes(store.encode({**json.loads(p.read_bytes()), "run_id": other.name}))
+    with Market(source, DAYS[2], DAYS[3]) as m:
+        b = strategy("board-break").replay(m)
+        assert len(b.signals) == 4 and len(b.population) == 4
+        assert sum(bool(x.get("outside_session")) for x in b.batches) == 1
+
+
+def test_unavailable_opening_contrast_cannot_cancel_0940_signal(source):
+    _, folder = make_tail(source)
+    make_tail(source, 3, stage="open-review-5m", parent_path=folder / "manifest.json")
+    make_tail(
+        source,
+        3,
+        stage="open-review",
+        parent_path=folder / "manifest.json",
+        mutate=lambda x: x.update(opening_comparison={"sha256": "f" * 64}),
+    )
+    with Market(source, DAYS[2], DAYS[3]) as m:
+        book = strategy("board-break").replay(m)
+        assert len(book.signals) == 6
+        comparison = next(x for x in book.batches if x["stage"] == "open-review")
+        assert (
+            comparison["opening_comparison"] == "unavailable"
+            and comparison["opening_changes"] is None
+        )

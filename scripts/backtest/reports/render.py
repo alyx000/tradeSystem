@@ -115,7 +115,9 @@ def _story(doc, data):
         ]
     elif s["strategies"] != ["board-break"]:
         cards += [
-            card("入选人次", num(s["selected"]), f"共 {c['signal_days']} 个信号日"),
+            card(
+                "入选人次", num(s["selected"]), f"全体候选分布在 {c['signal_days']} 日"
+            ),
             card(
                 "已核验批次",
                 num(c["verified_batches"]),

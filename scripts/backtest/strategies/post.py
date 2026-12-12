@@ -8,9 +8,10 @@ from ..data.calendar import local
 from ..data.sources import INVALID
 from ..execution.rules import lot
 from ..registry import Playback, Signal, Strategy
+from .leader_audit import readiness_stop
 from .post_sources import emotion, proposal, trend
 
-VERSION = "post-replay-v1"
+VERSION = "post-replay-v2"
 
 
 def _apply(m, book, meta, archive):
@@ -101,6 +102,8 @@ def _replay(m, *, name, stage, folder, reader):
         else:
             path = base / (day + (".review.json" if reader is trend else ".json"))
             paths = [path] if path.is_file() else []
+        pending = []
+        count = len(paths)
         for path in paths:
             batch = f"{name}-{day}" + (
                 "-" + path.parent.name if reader is proposal else ""
@@ -118,13 +121,44 @@ def _replay(m, *, name, stage, folder, reader):
             book.batches.append(meta)
             try:
                 d = reader(m, path, day)
-                if len(paths) != 1:
-                    raise ValueError("当天存在多份回执，无法确认当时采用版本")
-                _apply(m, book, meta, d)
+                if d.status == "skipped":
+                    count -= 1
+                    meta.update(
+                        outside_session=True,
+                        status="skipped",
+                        finished_at=d.at.isoformat(),
+                        reason="跨日补稿不参与原日判定",
+                    )
+                else:
+                    pending.append((meta, d))
             except INVALID as exc:
                 # 归档可能含私有上下文。错误只留校验结论，不转存异常数据。
                 m.missing(ref, exc if type(exc) is ValueError else type(exc).__name__)
                 meta["reason"] = m.gaps[ref]
+        verified = False
+        for meta, d in pending:
+            try:
+                if count != 1:
+                    raise ValueError("当天存在多份回执，无法确认当时采用版本")
+                _apply(m, book, meta, d)
+                verified = True
+            except INVALID as exc:
+                m.missing(meta["evidence"], exc)
+                meta["reason"] = m.gaps[meta["evidence"]]
+        if reader is proposal and not verified:
+            stop = readiness_stop(m, base.parent / "readiness" / (day + ".json"), day)
+            if stop:
+                book.batches.append(
+                    {
+                        "strategy": name,
+                        "stage": stage,
+                        "day": day,
+                        "batch": f"{name}-{day}-blocked",
+                        "status": "source_failed",
+                        "verified": False,
+                        **stop,
+                    }
+                )
     return book
 
 
