@@ -147,6 +147,8 @@ function cards() {
         : "仅完整批次";
   const now = primary.map((r) => r.daily.at(-1)).filter(allowed);
   const total = now.length ? now.reduce((a, d) => a + d.n, 0) : null;
+  const countByScope = (k) =>
+    size(primary.reduce((a, r) => a + r.scopes[k].horizons["1"].n, 0));
   const kpi = (title, value, subtitle) =>
     `<div class="kpi"><span>${title}</span><strong>${value}</strong><small>${subtitle}</small></div>`;
   $("cards").innerHTML =
@@ -157,9 +159,11 @@ function cards() {
       `${datestr(days.at(-2))} 信号的 T+1 人次`,
     ) +
     kpi(
-      "窗口内可观察策略",
+      "T+1 可计分策略",
       `${new Set(counted.map((r) => r.strategy)).size} / ${doc.strategies.length}`,
-      "有可计分的 T+1 样本",
+      state.scope === "observed" && counted.length
+        ? `完整 ${countByScope("strict")} 次 · 部分 ${countByScope("partial")} 次`
+        : "有可计分的 T+1 样本",
     ) +
     kpi(
       "T+1 已计分人次",
@@ -309,6 +313,68 @@ function matrix() {
     ? table(["策略与时槽", ...groups.map((g) => g || "环境未知")], grid)
     : empty("暂无可对照的已计分日。");
 }
+function checkComparison(target, reference, enough) {
+  if (!target.length || !reference.length) return "";
+  const gains = (rows) => rows.map((d) => d.horizons["1"].avg);
+  const mean = (values) =>
+    values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+  const month = (d) => d.day.slice(0, 7);
+  const periods = [...new Set([...target, ...reference].map(month))].sort();
+  const rows = periods.map((p) => {
+    const pick = (list) => list.filter((d) => month(d) === p);
+    const a = pick(target),
+      b = pick(reference);
+    const cell = (list) =>
+      list.length
+        ? paint(mean(gains(list))) +
+          "<small>" +
+          list.length +
+          " 日 · " +
+          size(list.reduce((n, d) => n + d.n, 0)) +
+          " 次</small>"
+        : "—";
+    return tr([
+      escape(p),
+      cell(a),
+      cell(b),
+      a.length && b.length
+        ? pct(mean(gains(a)) - mean(gains(b))).slice(0, -1) +
+          '<span class="points"> 个百分点</span>'
+        : "—",
+    ]);
+  });
+  const paired = (list) => {
+    const active = list
+      .map((d) => d.horizons["1"])
+      .filter((x) => x.index != null);
+    return active.length
+      ? active.length + " 日 " + paint(mean(active.map((x) => x.avg - x.index)))
+      : "缺指数";
+  };
+  let sensitivity = "";
+  if (enough && target.length > 1 && reference.length > 1) {
+    const a = gains(target),
+      b = gains(reference);
+    // 每次只去掉一个完整的信号日，组内证券数量不改变该日的权重。
+    const omit = (values) => {
+      const sum = values.reduce((x, y) => x + y, 0);
+      return values.map((v) => (sum - v) / (values.length - 1));
+    };
+    const fullA = mean(a),
+      fullB = mean(b);
+    const changes = [
+      ...omit(a).map((v) => v - fullB),
+      ...omit(b).map((v) => fullA - v),
+    ];
+    const low = Math.min(...changes),
+      high = Math.max(...changes);
+    sensitivity = `<p>逐次剔除一个信号日，日均差范围为 <b>${pct(low).slice(0, -1)} 至 ${delta(high)}</b>。${low <= 0 && high >= 0 ? "去掉一天，差值就可能归零或变号。" : ""}</p>`;
+  }
+  return `<div class="checks"><b>分月与单日影响</b>${sensitivity}
+    <p>相对同期上证指数的日均超额，本组 ${paired(target)}，其他已知环境 ${paired(reference)}。</p>
+    ${table(["信号月", "本组日均", "其他日均", "日均差"], rows, "months")}
+    <small>按信号日所在月分组，首尾月份可能不完整。缺一组不算差值。超额仅用指数可配对日。分月与剔除结果用于检查样本影响。</small></div>`;
+}
 function showComparison(row, index) {
   const r = all[row],
     c = scope(r).groups[state.axis][index];
@@ -336,6 +402,7 @@ function showComparison(row, index) {
   $("comparison").innerHTML =
     `<b>${escape(r.title)}　·　${c.bucket || "环境未知"}</b>
       <p>共 ${c.days} 日、${size(c.n)} 人次，其中 ${c.partial_days} 日部分覆盖。胜率 ${rate(c.rate)}，日均 ${paint(c.mean_daily)}，最弱日 ${paint(c.worst_day)}。</p><p>${compare}${range}</p>
+      ${checkComparison(target, reference, c.enough)}
       ${dayButtons(target)}
       ${reference.length ? `<details><summary>其他已知环境的日期 · ${reference.length} 日</summary>${dayButtons(reference)}</details>` : ""}`;
   $("comparison").scrollIntoView({ block: "nearest" });

@@ -419,6 +419,48 @@ footer {
 .explain p {
   margin: 4px 0;
 }
+#comparison .checks {
+  margin: 12px 0;
+  padding: 13px;
+  border: 1px solid var(--grid);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+}
+#comparison .checks > small {
+  display: block;
+  color: #546b76;
+  line-height: 1.65;
+  margin-top: 8px;
+}
+#comparison .months {
+  max-height: 240px;
+  margin-top: 8px;
+}
+#comparison .months td,
+#comparison .months th {
+  width: auto;
+  min-width: 0;
+  padding: 7px 9px;
+}
+@media (max-width: 600px) {
+  #comparison:not(:empty) {
+    padding: 12px 10px;
+  }
+  #comparison .checks {
+    padding: 10px 8px;
+  }
+  #comparison .months .points {
+    display: block;
+    color: #526b77;
+    font-size: 11px;
+  }
+  #comparison .months td,
+  #comparison .months th {
+    padding: 7px 5px;
+    font-size: 12px;
+  }
+}
 #comparison button {
   margin-top: 5px;
 }
