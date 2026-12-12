@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from services.emotion_leader import constants as C
+from services.emotion_leader.recovery import read_recovered_limits
 from utils import is_st_stock
 from utils.price_limit import limit_pct_for
 
@@ -118,6 +119,7 @@ def load_history(
     target_date: str,
     *,
     lookback_days: int = C.DEFAULT_LOOKBACK_DAYS,
+    recovery_dir=None,
 ) -> dict:
     """从 ``daily_market.raw_data`` 只读加载逐日涨跌停事实与覆盖收据。"""
     start = (date.fromisoformat(target_date) - timedelta(days=lookback_days)).isoformat()
@@ -128,6 +130,7 @@ def load_history(
 
     snapshots: list[dict] = []
     errors: list[str] = []
+    recovered_sources: list[dict] = []
     for row in db_rows:
         trade_date = str(row["date"])
         raw = _extract_raw(row["raw_data"])
@@ -136,6 +139,31 @@ def load_history(
             continue
         limit_rows, limit_errors = _clean_limit_rows(raw.get("limit_up"), trade_date)
         down_codes, down_errors = _clean_down_codes(raw.get("limit_down"), trade_date)
+        if recovery_dir is not None:
+            for kind, original_errors in (("U", limit_errors), ("D", down_errors)):
+                if not original_errors:
+                    continue
+                try:
+                    proof = read_recovered_limits(recovery_dir, trade_date, kind)
+                    section = {"stocks": proof["rows"]}
+                    if kind == "U":
+                        recovered, recovery_errors = _clean_limit_rows(section, trade_date)
+                    else:
+                        recovered, recovery_errors = _clean_down_codes(section, trade_date)
+                    if recovery_errors:
+                        continue
+                    recovered_sources.append({
+                        "date": trade_date, "limit_type": kind,
+                        "retrieved_at": proof["retrieved_at"], "source": proof["source"],
+                        "source_sha256": proof["source_sha256"],
+                        "original_errors": list(original_errors),
+                    })
+                    if kind == "U":
+                        limit_rows, limit_errors = recovered, []
+                    else:
+                        down_codes, down_errors = recovered, []
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    pass  # 原失败事实及缺口保留，不将坏补采降级为成功。
         errors.extend(limit_errors)
         errors.extend(down_errors)
         snapshots.append({
@@ -168,6 +196,7 @@ def load_history(
         "missing_dates": missing_dates,
         "errors": errors,
         "target_ok": target_ok,
+        "recovered_sources": recovered_sources,
         "coverage": {
             "expected_open_days": len(expected),
             "loaded_limit_days": len(loaded_dates),

@@ -29,10 +29,11 @@ from services.trend_leader import mainline_llm
 from services.trend_leader import pool, research_evidence, observations, limit_pullback, volume_cluster
 from services.volume_concentration import repo as vc_repo
 from services.volume_concentration.aggregator import UNCLASSIFIED
+from utils.ma_position import ma_position
 from utils.price_limit import is_dual_board
 
 
-CLUSTER_LOOKBACK_DAYS = 400
+CLUSTER_LOOKBACK_DAYS = C.MA_POSITION_LOOKBACK_DAYS
 
 
 def _lookback_start(date: str) -> str:
@@ -395,14 +396,17 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *,
         code = row["code"]
         raw_bars = observation_cache.get(code, [])
         adjusted = []
+        ma_bars = []
         observation = None
         # 保持原有在池证据请求时序；同一份复权同时给长窗观察。
         if raw_bars:
             history = cluster_history.get(code, {})
-            full_window = (history.get("quote_source") == "tushare:daily" and
-                           len(history.get("bars", [])) >= volume_cluster.PARAMETERS["history_bars"])
-            factor_start = history["start"] if full_window else start
+            # 均线所需的历史长度与堆量检测门槛独立。
+            factor_start = history.get("start", start)
             factors = registry.call("get_stock_adj_factor_range", code, factor_start, date)
+            # 复用已取得的长窗及同次复权因子，不改变原短窗检测和入退池。
+            if "bars" in history and getattr(factors, "success", False):
+                ma_bars = observations.prepare(history["bars"], factors.data, date)
             if "bars" in history:
                 cluster_quotes[code] = volume_cluster.capture(
                     history["bars"], factors.data if getattr(factors, "success", False) else None,
@@ -432,6 +436,7 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *,
         # 旧日或缺行情时不推进池日期；仅在本日已维护的信号中附加证据。
         if row["last_seen_date"] == date:
             signal = dict(row.get("last_signal") or {})
+            signal["ma_position"] = ma_position([bar["close"] for bar in ma_bars])
             signal["launch_pullback"] = observation
             signal["research_evidence"] = cards.get(row["code"], dict(
                 status="not_collected", trade_date=date, reason="超出当日12只证据卡覆盖"))

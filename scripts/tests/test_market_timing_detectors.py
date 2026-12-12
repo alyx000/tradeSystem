@@ -171,6 +171,16 @@ def test_breakout_confirm_fails_on_shrink_volume():
     assert det["volume_up"] is False
 
 
+def test_breakout_confirm_fails_closed_when_volume_window_has_gap():
+    """前 5 日任一成交量缺失都不可用 0 补齐，否则会压低均量并制造假放量。"""
+    vols = list(_BASE_VOLS)
+    vols[-3] = None
+    bars = _series(_BASE_CLOSES, _BASE_OPENS, vols)
+    ok, det = D.is_breakout_confirm(bars)
+    assert ok is False
+    assert det["volume_up"] is False
+
+
 def test_breakout_confirm_fails_on_yin_line():
     closes = _BASE_CLOSES[:-1] + [99]      # 今日收阴
     opens = _BASE_OPENS[:-1] + [101]
@@ -214,16 +224,41 @@ def test_fractal_confirmed_real_lifecycle_true():
     assert det["broke_prior_high"] and det["structure_held"]
 
 
-def test_fractal_confirmed_same_bars_misuse_is_unreachable():
-    """误用：同一 bars 既成型又确认 → 时序门判否（right_high=今日最高，close≤high 永不可达）。"""
-    closes = [100, 100, 100, 100, 100, 100, 100, 99, 98, 97, 95, 99]
-    opens = [100, 100, 100, 100, 100, 100, 100, 100, 99, 98, 97, 96]
-    bars = _series(closes, opens)                       # 底分型成型于 idx10（最后三根中间，低点严格最小）
+def test_fractal_confirmed_after_right_edge_uses_higher_of_both_side_highs():
+    """后续日确认必须越过左右两侧较高点，不能只沿用左侧高点。"""
+    bars = _series(_LIFECYCLE_CLOSES, _LIFECYCLE_OPENS, _LIFECYCLE_VOLS)
+    fractal = {
+        "low_price": 95.0,
+        "left_high": 101.0,
+        "right_high": 103.0,
+        "right_date": bars[-2]["trade_date"],
+    }
+    ok, det = D.is_fractal_confirmed(bars, fractal)
+    assert ok is False
+    assert det["prior_high"] == 103.0
+    assert det["broke_prior_high"] is False
+
+
+def test_fractal_confirmed_on_right_edge():
+    """右侧 K 线突破左侧高点时，应在三 K 结构完成当日直接确认。"""
+    closes = [100, 100, 100, 100, 100, 100, 100, 99, 98, 96, 102]
+    opens = [100, 100, 100, 100, 100, 100, 100, 100, 99, 97, 98]
+    vols = [1000] * 10 + [2000]
+    bars = _series(closes, opens, vols)                 # 底分型低点=idx9，右侧确认 K=idx10
     formed, fractal = D.is_bottom_fractal(bars)
     assert formed is True
-    ok, det = D.is_fractal_confirmed(bars, fractal)     # 今日=idx11=右沿，时序门拦截
-    assert ok is False
-    assert det["reason"] == "confirm_not_after_fractal"
+    ok, det = D.is_fractal_confirmed(bars, fractal)
+    assert ok is True
+    assert det["prior_high"] == fractal["left_high"]
+
+
+def test_evaluate_fractal_status_confirms_on_right_edge():
+    closes = [100, 100, 100, 100, 100, 100, 100, 99, 98, 96, 102]
+    opens = [100, 100, 100, 100, 100, 100, 100, 100, 99, 97, 98]
+    bars = _series(closes, opens, [1000] * 10 + [2000])
+    result = D.evaluate_fractal_status(bars)
+    assert result["status"] == "confirmed"
+    assert result["confirm_date"] == bars[-1]["trade_date"]
 
 
 def test_fractal_confirmed_fails_when_prior_high_not_broken():

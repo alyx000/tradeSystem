@@ -17,8 +17,8 @@ TMP 必须包含 7 个正式 chunk：
 from __future__ import annotations
 
 import argparse
-import hashlib
 import base64
+import hashlib
 import json
 import math
 import os
@@ -27,7 +27,6 @@ import sqlite3
 import sys
 import tempfile
 import unicodedata
-import yaml
 from dataclasses import dataclass, field
 from datetime import date as date_type, datetime, timedelta
 from html import escape
@@ -37,11 +36,14 @@ from statistics import median
 from typing import Mapping, Sequence
 from urllib.parse import urlparse
 
+import yaml
+
 
 REPORT_SCHEMA = "compact-v2"
-STYLE_MARKET_EFFECT_SCHEMA = "style-market-effect-v1"
 CAPACITY_MANIFEST_SCHEMA = "capacity-health-v1"
 NEW_HIGH_MANIFEST_SCHEMA = "rolling-new-high-structure-v1"
+INDEX_INTRADAY_MANIFEST_SCHEMA = "index-intraday-structure-v1"
+STYLE_MARKET_EFFECT_SCHEMA = "style-market-effect-v1"
 CAPACITY_MIN_UNIVERSE = 4_000
 CAPACITY_MAX_REPORT_LAG_DAYS = 10
 CAPACITY_MAX_TRADE_GAP_DAYS = 10
@@ -326,36 +328,7 @@ CAPACITY_NONE_TEXT = "[事实]本日无可确认容量中军"
 CAPACITY_MISSING_TEXT = "[事实]容量排名数据不完整，本日无法判定"
 CAPACITY_SOURCE_STATUSES = frozenset({"complete", "partial", "failed"})
 CAPACITY_CODE_RE = re.compile(r"^\d{6}\.(?:SH|SZ|BJ)$")
-INDEX_INTRADAY_MANIFEST_SCHEMA = "index-intraday-structure-v1"
-
-INDEX_INTRADAY_EXPECTED_ROWS = 18
-
-INDEX_INTRADAY_PERIODS = ("15m", "30m", "60m")
-
-INDEX_INTRADAY_INDEXES = {
-    "shanghai": ("上证", 1, "000001", ""),
-    "shenzhen": ("深成", 0, "399001", ""),
-    "chinext": ("创业板", 0, "399006", ""),
-    "star50": ("科创50", 1, "000688", ""),
-    "cni2000-proxy": ("国证2000代理", 0, "399303", "中证2000近似代理"),
-    "average-price": ("平均股价", 1, "880003", "通达信平均股价"),
-}
-
-INDEX_INTRADAY_PERIOD_META = {
-    "15m": (1, 400),
-    "30m": (2, 300),
-    "60m": (3, 240),
-}
-
-INDEX_INTRADAY_MISSING_TEXT = (
-    "[事实]指数15/30/60分钟结构数据不完整，本日无法判定"
-)
-
-INDEX_INTRADAY_OPS_MARKER = "指数15/30/60分钟结构数据不完整"
-
 STRUCTURED_CONTRACT_ATTRIBUTES = (
-    "data-index-intraday-structure",
-    "data-index-intraday-verdict",
     "data-teacher-core-anchors",
     "data-teacher-index-levels",
     "data-incremental-capital",
@@ -363,11 +336,13 @@ STRUCTURED_CONTRACT_ATTRIBUTES = (
     "data-cross-asset-context",
     "data-rmb-fx-observation",
     "data-rmb-fx-chart",
+    "data-index-intraday-verdict",
+    "data-index-intraday-structure",
     "data-emotion-leader",
     "data-emotion-change",
     "data-emotion-height-chart",
+    "data-shock-feedback",
     "data-board-break-feedback",
-    "data-board-break-ranking",
     "data-board-feedback-trend",
     "data-core-feedback-trend",
     "data-sector-adjustment-risk",
@@ -379,6 +354,7 @@ STRUCTURED_CONTRACT_ATTRIBUTES = (
     "data-index-repair",
     "data-theme-launch",
     "data-theme-feedback",
+    "data-board-break-ranking",
     "data-wave-evidence",
     "data-market-strength",
     "data-zhong-prefix-effect",
@@ -419,10 +395,41 @@ RMB_FX_ROW_STATUSES = frozenset(
     {*RMB_FX_AVAILABLE_ROW_STATUSES, "missing"}
 )
 RMB_FX_CHART_MISSING_TEXT = (
-    "[事实]USD/CNY即期与1YC-Swap可用同日历史不足8个工作日，暂不绘制趋势图"
+    "[事实]USD/CNY即期与1YC-Swap可用汇率观测不足8个日期，暂不绘制趋势图"
 )
 RMB_FX_CHART_MIN_POINTS = 8
 RMB_FX_CHART_MAX_POINTS = 15
+# CFETS / SHCH, 中汇交发（2025）469号, CNY only (not USD settlement holidays).
+# Unknown years remain conservative weekday gaps. Valid observations always win.
+RMB_FX_CNY_HOLIDAY_SOURCE = (
+    "https://www.shclearing.cn/qsywzq/whzq/202512/t20251218_1695073.html"
+)
+RMB_FX_CNY_HOLIDAYS = frozenset(
+    "2026-" + day for day in (
+        "01-01", "01-02", "02-16", "02-17", "02-18", "02-19", "02-20",
+        "02-23", "04-06", "05-01", "05-04", "05-05", "06-19", "09-25",
+        "10-01", "10-02", "10-05", "10-06", "10-07",
+    )
+)
+INDEX_INTRADAY_EXPECTED_ROWS = 18
+INDEX_INTRADAY_PERIODS = ("15m", "30m", "60m")
+INDEX_INTRADAY_INDEXES = {
+    "shanghai": ("上证", 1, "000001", ""),
+    "shenzhen": ("深成", 0, "399001", ""),
+    "chinext": ("创业板", 0, "399006", ""),
+    "star50": ("科创50", 1, "000688", ""),
+    "cni2000-proxy": ("国证2000代理", 0, "399303", "中证2000近似代理"),
+    "average-price": ("平均股价", 1, "880003", "通达信平均股价"),
+}
+INDEX_INTRADAY_PERIOD_META = {
+    "15m": (1, 400),
+    "30m": (2, 300),
+    "60m": (3, 240),
+}
+INDEX_INTRADAY_MISSING_TEXT = (
+    "[事实]指数15/30/60分钟结构数据不完整，本日无法判定"
+)
+INDEX_INTRADAY_OPS_MARKER = "指数15/30/60分钟结构数据不完整"
 EMOTION_LEADER_MISSING_TEXT = (
     "[事实]情绪核心生命周期报告缺失或不可解析，本日无法完成该模块"
 )
@@ -447,6 +454,8 @@ EMOTION_NODE_MISSING_TEXT = (
 )
 EMOTION_NODE_LOOKBACK_OPEN_DAYS = 20
 EMOTION_NODE_LAUNCH_METHODS = frozenset({"limit_chain", "calendar_inferred"})
+SHOCK_FEEDBACK_NONE_TEXT = "[事实]异动监管反馈回看窗口内无事件"
+SHOCK_FEEDBACK_MISSING_TEXT = "[事实]异动监管反馈数据不完整，本日无法判定"
 BOARD_BREAK_FEEDBACK_NONE_TEXT = "[事实]本日无断板股次日反馈样本"
 BOARD_BREAK_FEEDBACK_MISSING_TEXT = "[事实]断板股次日反馈数据不完整，本日无法判定"
 STYLE_BOARD_BREAK_FEEDBACK_NONE_TEXT = "[事实]本日无断板股次日赚钱效应样本"
@@ -687,14 +696,17 @@ class _StructuredContract:
     text: list[str] = field(default_factory=list)
     rendered_text: list[str] = field(default_factory=list)
     rows: list[_StructuredRow] = field(default_factory=list)
+    evidence_metadata: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class _FxChartPoint:
     source_date: str
-    spot_mid: float
-    forward_rate: float
-    swap_point_pips: float
+    spot_mid: float | None
+    forward_rate: float | None
+    swap_point_pips: float | None
+    quote_source: str = "报价数据"
+    recovered_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -702,6 +714,8 @@ class _EmotionHeightPoint:
     source_date: str
     height: int | None
     source_status: str
+    source: str = ""
+    recovered_at: str = ""
 
 
 @dataclass
@@ -1662,9 +1676,12 @@ class _ReportParser(HTMLParser):
 
         evidence: _Evidence | None = None
         if tag == "details" and "evidence" in classes:
+            owner = self._current_structured_contract()
+            if owner is not None:
+                owner.evidence_metadata.append(dict(attrs))
             if current_evidence:
                 self._error("nested_evidence", "evidence 不允许嵌套", self._current_section())
-            # 兼容已核验的旧版展开表；现行使用分组摘要和折叠完整来源。
+            # 兼容已核验的旧版默认展开老师表；现行渲染使用摘要和折叠完整表。
             teacher_default_open = (
                 self._current_section() == "teachers"
                 and attrs.get("data-evidence-kind") in {"teacher-anchor", "teacher-level"}
@@ -2854,7 +2871,6 @@ class _ReportParser(HTMLParser):
                     section="s5",
                 )
             seen_codes.add(code)
-
             tier = row_attrs["data-tier"].strip()
             market_text = row_attrs["data-market-rank"].strip()
             direction_text = row_attrs["data-direction-rank"].strip()
@@ -2911,109 +2927,6 @@ class _ReportParser(HTMLParser):
                     "invalid_capacity_health",
                     "容量表可见代码、方向、层级或排名必须与结构化元数据一致",
                     section="s5",
-                )
-
-    def _validate_emotion_change_contract(self, report_date: date_type) -> None:
-        contracts = self.structured_contracts["data-emotion-change"]
-        if len(contracts) != 1:
-            raise ReportValidationError(
-                "invalid_emotion_change",
-                "s3 必须且只能包含一份情绪变化五段卡",
-                section="s3",
-            )
-        contract = contracts[0]
-        attrs = contract.attrs
-        visible = re.sub(r"\s+", "", "".join(contract.rendered_text))
-        stage_labels = {
-            "退潮加剧",
-            "冰点",
-            "冰点后首次修复",
-            "修复延续",
-            "高低切分化",
-            "情绪加速",
-            "数据不足",
-        }
-        signal_labels = {"增强", "中性", "减弱", "未计算"}
-        required_titles = ("阶段结论", "止跌信号", "新周期确认", "代表个股", "数据状态")
-        if (
-            contract.section != "s3"
-            or contract.tag != "div"
-            or contract.default_hidden
-            or attrs.get("data-as-of") != report_date.isoformat()
-            or any(title not in visible for title in required_titles)
-            or attrs.get("data-stage-label") not in stage_labels
-            or attrs.get("data-stop-signal") not in signal_labels
-            or attrs.get("data-new-cycle-signal") not in signal_labels
-            or f"[判断]{attrs.get('data-stage-label', '')}" not in visible
-            or "[事实]" not in visible
-        ):
-            raise ReportValidationError(
-                "invalid_emotion_change",
-                "情绪变化卡必须在 s3 默认展示五段，并严格区分事实与判断",
-                section="s3",
-            )
-        source_status = attrs.get("data-source-status")
-        if contract.value == "missing-data":
-            if (
-                source_status != "source_failed"
-                or attrs.get("data-stage-label") != "数据不足"
-                or attrs.get("data-stop-signal") != "未计算"
-                or attrs.get("data-new-cycle-signal") != "未计算"
-                or "缺失不补0" not in visible
-            ):
-                raise ReportValidationError(
-                    "invalid_emotion_change",
-                    "情绪变化缺失态必须显示数据不足/未计算且不得补零",
-                    section="s3",
-                )
-            return
-        previous_date = attrs.get("data-prev-date", "")
-        counts = {
-            key: _bounded_int_attr(attrs, key, minimum=0, maximum=100_000)
-            for key in (
-                "data-repair-count",
-                "data-continued-negative-count",
-                "data-positive-to-negative-count",
-            )
-        }
-        board_sample = attrs.get("data-board-sample-count")
-        source_errors = attrs.get("data-source-error-count")
-        if (
-            contract.value != "v1"
-            or source_status not in {"complete", "partial"}
-            or not _valid_date(previous_date)
-            or previous_date >= report_date.isoformat()
-            or any(value is None for value in counts.values())
-            or (board_sample != "unavailable" and _nonnegative_int(board_sample) is None)
-            or (source_errors != "unavailable" and _nonnegative_int(source_errors) is None)
-            or (source_status == "partial" and "情绪变化五段卡" not in "".join(self.section_text["ops"]))
-        ):
-            raise ReportValidationError(
-                "invalid_emotion_change",
-                "情绪变化完整态必须保留严格 T-1、三类信号计数、断板样本与 partial 缺口",
-                section="s3",
-            )
-        allowed_transitions = {"repaired", "continued_negative", "positive_to_negative"}
-        allowed_board = {"weak-to-strong", "still-weak"}
-        for row in contract.rows:
-            code = row.attrs.get("data-code", "").upper()
-            if not code:
-                # 表头也会被 HTML 解析器记录为 tr；仅校验带股票身份的数据行。
-                continue
-            transition = row.attrs.get("data-transition-kind")
-            board_kind = row.attrs.get("data-board-transition")
-            row_visible = re.sub(r"\s+", "", "".join(row.rendered_text))
-            if (
-                not re.fullmatch(r"\d{6}(?:\.(?:SH|SZ|BJ))?", code)
-                or code not in row_visible
-                or (transition is not None and transition not in allowed_transitions)
-                or (board_kind is not None and board_kind not in allowed_board)
-                or (transition is None and board_kind is None)
-            ):
-                raise ReportValidationError(
-                    "invalid_emotion_change",
-                    "情绪变化代表股必须保留代码与受控的 T-1→T/断板反馈类型",
-                    section="s3",
                 )
 
     def _valid_contract_as_of(
@@ -3655,7 +3568,7 @@ class _ReportParser(HTMLParser):
             ):
                 raise ReportValidationError(
                     "invalid_rmb_fx_chart",
-                    "趋势图历史不足态必须显式说明少于 8 个同日工作日数据",
+                    "趋势图历史不足态必须显式说明少于8个有汇率观测日期",
                     section="s1",
                 )
             return
@@ -3687,10 +3600,12 @@ class _ReportParser(HTMLParser):
         ):
             raise ReportValidationError(
                 "invalid_rmb_fx_chart",
-                "完整趋势图必须可见、含 8-15 个同日点、三条序列、来源与价格语义",
+                "趋势图必须可见、含 8-15 个日期、三条独立序列、来源与价格语义",
                 section="s1",
             )
         seen_dates: list[str] = []
+        valid_dates = 0
+        has_gap = False
         for row in contract.rows[1:]:
             attrs = row.attrs
             source_date = attrs.get("data-source-date", "")
@@ -3701,12 +3616,15 @@ class _ReportParser(HTMLParser):
             if (
                 not _valid_date(source_date)
                 or source_date in seen_dates
-                or spot is None
-                or forward is None
-                or swap is None
-                or not 5 < spot < 9
-                or not 5 < forward < 9
-                or abs(swap) > 10_000
+                or (spot is not None and not 5 < spot < 9)
+                or (forward is not None and not 5 < forward < 9)
+                or (swap is not None and abs(swap) > 10_000)
+                or any(attrs.get(key, "") != "" and _finite_float(attrs[key]) is None for key in ("data-spot-mid", "data-forward-rate", "data-swap-point-pips"))
+                or ((forward is None) != (swap is None))
+                or attrs.get("data-quote-source") not in ({"missing"} if forward is None else {"报价数据", "交易数据"})
+                or (any(v is None for v in (spot, forward, swap)) and "未计算" not in visible)
+                or (forward is not None and attrs.get("data-quote-source", "").removesuffix("数据") not in visible)
+                or any((str(int(v)) if digits == 2 and float(v).is_integer() else f"{v:.{digits}f}") not in visible for v, digits in ((spot,5),(forward,4),(swap,2)) if v is not None)
                 or source_date not in visible
             ):
                 raise ReportValidationError(
@@ -3715,6 +3633,12 @@ class _ReportParser(HTMLParser):
                     section="s1",
                 )
             seen_dates.append(source_date)
+            valid_dates += int(spot is not None or forward is not None)
+            has_gap = has_gap or any(v is None for v in (spot, forward, swap))
+        if (valid_dates < RMB_FX_CHART_MIN_POINTS
+                or (contract.attrs.get("data-source-status") == "complete"
+                    and (has_gap or end_date != report_date.isoformat()))):
+            raise ReportValidationError("invalid_rmb_fx_chart", "有效观测不足或含缺口不得伪装完整趋势图", section="s1")
         if seen_dates != sorted(seen_dates) or seen_dates[0] != start_date or seen_dates[-1] != end_date:
             raise ReportValidationError(
                 "invalid_rmb_fx_chart",
@@ -3844,6 +3768,109 @@ class _ReportParser(HTMLParser):
                 )
             seen_codes.add(code)
 
+    def _validate_emotion_change_contract(self, report_date: date_type) -> None:
+        contracts = self.structured_contracts["data-emotion-change"]
+        if len(contracts) != 1:
+            raise ReportValidationError(
+                "invalid_emotion_change",
+                "s3 必须且只能包含一份情绪变化五段卡",
+                section="s3",
+            )
+        contract = contracts[0]
+        attrs = contract.attrs
+        visible = re.sub(r"\s+", "", "".join(contract.rendered_text))
+        stage_labels = {
+            "退潮加剧",
+            "冰点",
+            "冰点后首次修复",
+            "修复延续",
+            "高低切分化",
+            "情绪加速",
+            "数据不足",
+        }
+        signal_labels = {"增强", "中性", "减弱", "未计算"}
+        required_titles = ("阶段结论", "止跌信号", "新周期确认", "代表个股", "数据状态")
+        if (
+            contract.section != "s3"
+            or contract.tag != "div"
+            or contract.default_hidden
+            or attrs.get("data-as-of") != report_date.isoformat()
+            or any(title not in visible for title in required_titles)
+            or attrs.get("data-stage-label") not in stage_labels
+            or attrs.get("data-stop-signal") not in signal_labels
+            or attrs.get("data-new-cycle-signal") not in signal_labels
+            or f"[判断]{attrs.get('data-stage-label', '')}" not in visible
+            or "[事实]" not in visible
+        ):
+            raise ReportValidationError(
+                "invalid_emotion_change",
+                "情绪变化卡必须在 s3 默认展示五段，并严格区分事实与判断",
+                section="s3",
+            )
+        source_status = attrs.get("data-source-status")
+        if contract.value == "missing-data":
+            if (
+                source_status != "source_failed"
+                or attrs.get("data-stage-label") != "数据不足"
+                or attrs.get("data-stop-signal") != "未计算"
+                or attrs.get("data-new-cycle-signal") != "未计算"
+                or "缺失不补0" not in visible
+            ):
+                raise ReportValidationError(
+                    "invalid_emotion_change",
+                    "情绪变化缺失态必须显示数据不足/未计算且不得补零",
+                    section="s3",
+                )
+            return
+        previous_date = attrs.get("data-prev-date", "")
+        counts = {
+            key: _bounded_int_attr(attrs, key, minimum=0, maximum=100_000)
+            for key in (
+                "data-repair-count",
+                "data-continued-negative-count",
+                "data-positive-to-negative-count",
+            )
+        }
+        board_sample = attrs.get("data-board-sample-count")
+        source_errors = attrs.get("data-source-error-count")
+        if (
+            contract.value != "v1"
+            or source_status not in {"complete", "partial"}
+            or not _valid_date(previous_date)
+            or previous_date >= report_date.isoformat()
+            or any(value is None for value in counts.values())
+            or (board_sample != "unavailable" and _nonnegative_int(board_sample) is None)
+            or (source_errors != "unavailable" and _nonnegative_int(source_errors) is None)
+            or (source_status == "partial" and "情绪变化五段卡" not in "".join(self.section_text["ops"]))
+        ):
+            raise ReportValidationError(
+                "invalid_emotion_change",
+                "情绪变化完整态必须保留严格 T-1、三类信号计数、断板样本与 partial 缺口",
+                section="s3",
+            )
+        allowed_transitions = {"repaired", "continued_negative", "positive_to_negative"}
+        allowed_board = {"weak-to-strong", "still-weak"}
+        for row in contract.rows:
+            code = row.attrs.get("data-code", "").upper()
+            if not code:
+                # 表头也会被 HTML 解析器记录为 tr；仅校验带股票身份的数据行。
+                continue
+            transition = row.attrs.get("data-transition-kind")
+            board_kind = row.attrs.get("data-board-transition")
+            row_visible = re.sub(r"\s+", "", "".join(row.rendered_text))
+            if (
+                not re.fullmatch(r"\d{6}(?:\.(?:SH|SZ|BJ))?", code)
+                or code not in row_visible
+                or (transition is not None and transition not in allowed_transitions)
+                or (board_kind is not None and board_kind not in allowed_board)
+                or (transition is None and board_kind is None)
+            ):
+                raise ReportValidationError(
+                    "invalid_emotion_change",
+                    "情绪变化代表股必须保留代码与受控的 T-1→T/断板反馈类型",
+                    section="s3",
+                )
+
     def _validate_emotion_height_chart_contract(
         self, report_date: date_type
     ) -> None:
@@ -3906,7 +3933,7 @@ class _ReportParser(HTMLParser):
             or contract.tag != "figure"
             or source_status not in {"complete", "partial"}
             or contract.attrs.get("data-source")
-            != "emotion-leader:daily-json-archive"
+            not in {"emotion-leader:daily-json-archive", "emotion-leader:validated-limit-history"}
             or contract.attrs.get("data-reviewed-through")
             != report_date.isoformat()
             or point_count is None
@@ -3975,17 +4002,118 @@ class _ReportParser(HTMLParser):
             or len(valid_dates) != point_count
             or valid_dates[-1] != as_of
             or (source_status == "complete" and missing_count)
-            or (
-                source_status == "partial"
-                and not missing_count
-                and end_date == report_date.isoformat()
-            )
+            or (source_status == "partial" and not missing_count and end_date == report_date.isoformat())
         ):
             raise ReportValidationError(
                 "invalid_emotion_height_chart",
                 "连板高度日期、点数、截至日与 complete/partial 状态必须一致",
                 section="s3",
             )
+
+    def _validate_shock_feedback_contract(self, report_date: date_type) -> None:
+        contracts = self.structured_contracts["data-shock-feedback"]
+        if len(contracts) != 1:
+            raise ReportValidationError(
+                "invalid_shock_feedback",
+                "s3 必须且只能包含一份异动监管反馈模块",
+                section="s3",
+            )
+        contract = contracts[0]
+        compact_text = re.sub(r"\s+", "", "".join(contract.rendered_text)).rstrip(
+            "。.;；"
+        )
+        if (
+            contract.section != "s3"
+            or contract.attrs.get("data-as-of") != report_date.isoformat()
+            or not contract.default_hidden
+        ):
+            raise ReportValidationError(
+                "invalid_shock_feedback",
+                "异动监管反馈必须位于 s3 折叠证据层且与报告日同日",
+                section="s3",
+            )
+        source_status = contract.attrs.get("data-source-status", "")
+        ops_text = "".join(self.section_text["ops"])
+        if contract.value == "missing-data":
+            if (
+                contract.tag != "p"
+                or source_status not in {"partial", "source_failed"}
+                or compact_text != SHOCK_FEEDBACK_MISSING_TEXT
+                or "异动监管反馈数据不完整" not in ops_text
+            ):
+                raise ReportValidationError(
+                    "invalid_shock_feedback",
+                    "异动监管反馈缺失态必须保留 partial/source_failed 与可见 ops 缺口",
+                    section="s3",
+                )
+            return
+        if contract.value == "none":
+            if (
+                contract.tag != "p"
+                or source_status != "empty"
+                or compact_text != SHOCK_FEEDBACK_NONE_TEXT
+            ):
+                raise ReportValidationError(
+                    "invalid_shock_feedback",
+                    "异动监管反馈空窗仅允许由 empty 状态给出",
+                    section="s3",
+                )
+            return
+
+        event_count = _bounded_int_attr(
+            contract.attrs, "data-event-count", minimum=1, maximum=10_000
+        )
+        displayed_count = _bounded_int_attr(
+            contract.attrs, "data-displayed-count", minimum=1, maximum=10_000
+        )
+        lookback_start = contract.attrs.get("data-lookback-start", "")
+        lookback_end = contract.attrs.get("data-lookback-end", "")
+        required_headers = ("触发日", "代码", "T+1", "T+3", "T+5", "T+10")
+        if (
+            contract.value != "v1"
+            or contract.tag != "table"
+            or source_status not in {"ok", "partial"}
+            or event_count is None
+            or displayed_count is None
+            or displayed_count > event_count
+            or (source_status == "ok" and displayed_count != event_count)
+            or not _valid_date(lookback_start)
+            or not _valid_date(lookback_end)
+            or not lookback_start <= lookback_end == report_date.isoformat()
+            or len(contract.rows) != displayed_count + 1
+            or any(header not in compact_text for header in required_headers)
+            or f"事件{event_count}例" not in compact_text
+            or f"可判{displayed_count}例" not in compact_text
+            or (
+                source_status == "partial"
+                and "异动监管反馈数据不完整" not in ops_text
+            )
+        ):
+            raise ReportValidationError(
+                "invalid_shock_feedback",
+                "异动监管反馈完整态必须保留窗口、总事件/可判数、T+1/T+3/T+5/T+10 与 partial 缺口",
+                section="s3",
+            )
+        seen_events: set[tuple[str, str]] = set()
+        for row in contract.rows[1:]:
+            code = row.attrs.get("data-code", "").upper()
+            trigger_date = row.attrs.get("data-trigger-date", "")
+            visible = re.sub(r"\s+", "", "".join(row.rendered_text))
+            identity = (code, trigger_date)
+            if (
+                not FEEDBACK_CODE_RE.fullmatch(code)
+                or not _valid_date(trigger_date)
+                or not lookback_start <= trigger_date <= lookback_end
+                or identity in seen_events
+                or code not in visible
+                or trigger_date not in visible
+            ):
+                raise ReportValidationError(
+                    "invalid_shock_feedback",
+                    "异动监管反馈明细必须使用唯一的代码+触发日并保留可见身份",
+                    section="s3",
+                )
+            seen_events.add(identity)
 
     def _validate_board_break_feedback_contract(self, report_date: date_type) -> None:
         contracts = self.structured_contracts["data-board-break-feedback"]
@@ -4237,10 +4365,16 @@ class _ReportParser(HTMLParser):
             return
 
         sample_count = _bounded_int_attr(
-            contract.attrs, "data-sample-count", minimum=0, maximum=10_000
+            contract.attrs,
+            "data-sample-count",
+            minimum=0,
+            maximum=10_000,
         )
         source_sample_count = _bounded_int_attr(
-            source.attrs, "data-sample-count", minimum=0, maximum=10_000
+            source.attrs,
+            "data-sample-count",
+            minimum=0,
+            maximum=10_000,
         )
         if contract.value == "none":
             if (
@@ -4270,7 +4404,9 @@ class _ReportParser(HTMLParser):
                 section="s4",
             )
 
-        coverage = _finite_float(contract.attrs.get("data-feedback-coverage-pct"))
+        coverage = _finite_float(
+            contract.attrs.get("data-feedback-coverage-pct")
+        )
         source_coverage = _finite_float(
             source.attrs.get("data-feedback-coverage-pct")
         )
@@ -4301,7 +4437,9 @@ class _ReportParser(HTMLParser):
                 sum(value > 0 for value in close_numbers) / sample_count, 3
             ),
         }
-        actual = {key: _finite_float(contract.attrs.get(key)) for key in expected}
+        actual = {
+            key: _finite_float(contract.attrs.get(key)) for key in expected
+        }
         outcomes = [row.attrs.get("data-outcome", "").strip() for row in rows]
         relimit_uncertain = any("涨停状态未核验" in value for value in outcomes)
         limit_down_uncertain = any("跌停状态未核验" in value for value in outcomes)
@@ -4309,14 +4447,20 @@ class _ReportParser(HTMLParser):
             None
             if relimit_uncertain
             else _bounded_int_attr(
-                contract.attrs, "data-relimit-count", minimum=0, maximum=sample_count
+                contract.attrs,
+                "data-relimit-count",
+                minimum=0,
+                maximum=sample_count,
             )
         )
         limit_down_count = (
             None
             if limit_down_uncertain
             else _bounded_int_attr(
-                contract.attrs, "data-limit-down-count", minimum=0, maximum=sample_count
+                contract.attrs,
+                "data-limit-down-count",
+                minimum=0,
+                maximum=sample_count,
             )
         )
         expected_relimit_count = sum(value.startswith("再涨停") for value in outcomes)
@@ -4452,10 +4596,7 @@ class _ReportParser(HTMLParser):
                 or not _valid_date(as_of)
                 or as_of > report_date.isoformat()
                 or (source_status == "complete" and as_of != report_date.isoformat())
-                or (
-                    source_status == "latest_available"
-                    and as_of >= report_date.isoformat()
-                )
+                or (source_status == "latest_available" and as_of >= report_date.isoformat())
                 or any(value is None for value in totals.values())
                 or any(
                     value is None
@@ -4536,14 +4677,9 @@ class _ReportParser(HTMLParser):
                 or displayed_count is None
                 or displayed_count != len(codes)
                 or displayed_count != len(names)
-                or displayed_count
-                != min(int(bse["count"]), STYLE_MARKET_EFFECT_MAX_BSE_DISPLAY)
+                or displayed_count != min(int(bse["count"]), STYLE_MARKET_EFFECT_MAX_BSE_DISPLAY)
                 or len(codes) != len(set(codes))
-                or any(
-                    not code.endswith(".BJ")
-                    or not EMOTION_LEADER_CODE_RE.fullmatch(code)
-                    for code in codes
-                )
+                or any(not code.endswith(".BJ") or not EMOTION_LEADER_CODE_RE.fullmatch(code) for code in codes)
                 or any(not name or name not in compact_text for name in names)
             ):
                 raise ReportValidationError(
@@ -4565,21 +4701,12 @@ class _ReportParser(HTMLParser):
                 "data-consecutive-board-series", ""
             ).split(",")
             board_series = {
-                width: contract.attrs.get(f"data-board-{width}-series", "").split(",")
+                width: contract.attrs.get(
+                    f"data-board-{width}-series", ""
+                ).split(",")
                 for width in STYLE_BOARD_WIDTHS
             }
             bse_series = contract.attrs.get("data-bse-series", "").split(",")
-            numeric_values = (
-                *total_series,
-                *first_series,
-                *continuation_series,
-                *(
-                    value
-                    for width in STYLE_BOARD_WIDTHS
-                    for value in board_series[width]
-                ),
-                *bse_series,
-            )
             if (
                 history_samples is None
                 or len(history_dates) != history_samples
@@ -4596,7 +4723,13 @@ class _ReportParser(HTMLParser):
                 or any(not _valid_date(value) for value in history_dates)
                 or any(
                     not re.fullmatch(r"(?:0|[1-9]\d{0,5})", value)
-                    for value in numeric_values
+                    for value in (
+                        *total_series,
+                        *first_series,
+                        *continuation_series,
+                        *(value for width in STYLE_BOARD_WIDTHS for value in board_series[width]),
+                        *bse_series,
+                    )
                 )
                 or any(
                     int(first_value) + int(continuation_value) != int(total_value)
@@ -4605,10 +4738,7 @@ class _ReportParser(HTMLParser):
                     )
                 )
                 or any(
-                    sum(
-                        int(board_series[width][index])
-                        for width in STYLE_BOARD_WIDTHS
-                    )
+                    sum(int(board_series[width][index]) for width in STYLE_BOARD_WIDTHS)
                     != int(total_series[index])
                     or int(board_series[30][index]) != int(bse_series[index])
                     for index in range(history_samples)
@@ -4637,23 +4767,13 @@ class _ReportParser(HTMLParser):
                 "总涨停/首板/连板/10cm/20cm/30cm",
             ]
             visible_terms.extend(
-                f"{width}cm{boards[width]['count']}只（首板{boards[width]['first']}/"
-                f"连板{boards[width]['continuation']}，最高{boards[width]['max_height']}板）"
+                f"{width}cm{boards[width]['count']}只（首板{boards[width]['first']}/连板{boards[width]['continuation']}，最高{boards[width]['max_height']}板）"
                 for width in STYLE_BOARD_WIDTHS
             )
             if any(term not in compact_text for term in visible_terms):
                 raise ReportValidationError(
                     "invalid_style_market_effect",
                     "板型模块必须把总宽度、首板/连板与 10/20/30cm 分项默认可见",
-                    section="s4",
-                )
-            if (
-                source_status == "partial"
-                and "涨停宽度、连板延续与北交所数据不完整" not in ops_text
-            ):
-                raise ReportValidationError(
-                    "invalid_style_market_effect",
-                    "板型部分态必须登记可见 ops 缺口",
                     section="s4",
                 )
 
@@ -4669,11 +4789,14 @@ class _ReportParser(HTMLParser):
             "。.;；"
         )
         shock_status = shock.attrs.get("data-source-status", "")
+        source_contracts = self.structured_contracts["data-shock-feedback"]
+        source = source_contracts[0]
         if (
             shock.section != "s4"
             or shock.tag != "p"
             or shock.default_hidden
-            or shock.attrs.get("data-as-of") != report_date.isoformat()
+            or shock.attrs.get("data-as-of") != _market_fact_date(
+                report_date.isoformat(), getattr(self, "visual_context", None))
             or "[判断]" not in shock_text
         ):
             raise ReportValidationError(
@@ -4701,10 +4824,12 @@ class _ReportParser(HTMLParser):
                 shock_status != "empty"
                 or event_count != 0
                 or shock_text != STYLE_SHOCK_FEEDBACK_NONE_TEXT
+                or source.value != "none"
+                or source.attrs.get("data-source-status") != "empty"
             ):
                 raise ReportValidationError(
                     "invalid_style_shock_feedback",
-                    "严重异动空窗必须保留真实 empty 状态",
+                    "严重异动空窗必须与 s3 的真实 empty 状态一致",
                     section="s4",
                 )
             return
@@ -4712,15 +4837,21 @@ class _ReportParser(HTMLParser):
         event_count = _bounded_int_attr(
             shock.attrs, "data-event-count", minimum=1, maximum=10_000
         )
+        source_event_count = _bounded_int_attr(
+            source.attrs, "data-event-count", minimum=1, maximum=10_000
+        )
         if (
             shock.value != "v1"
             or shock_status not in {"ok", "partial"}
             or event_count is None
+            or event_count != source_event_count
+            or source.value != "v1"
+            or shock_status != source.attrs.get("data-source-status")
             or f"严重异动已实现反馈（事件{event_count}例）" not in shock_text
         ):
             raise ReportValidationError(
                 "invalid_style_shock_feedback",
-                "严重异动摘要必须保留事件数与来源状态",
+                "严重异动摘要必须与 s3 的状态和事件数同源对账",
                 section="s4",
             )
         for horizon in STYLE_SHOCK_HORIZONS:
@@ -4755,23 +4886,13 @@ class _ReportParser(HTMLParser):
                     abs_tol=0.0005,
                 )
                 or f"T+{horizon}中位{median_pct:+.1f}%" not in shock_text
-                or (
-                    f"正收益{positive_count}/{sample_count}"
-                    f"（{round(positive_count / sample_count * 100)}%）"
-                )
-                not in shock_text
+                or f"正收益{positive_count}/{sample_count}（{round(positive_count / sample_count * 100)}%）" not in shock_text
             ):
                 raise ReportValidationError(
                     "invalid_style_shock_feedback",
                     "严重异动摘要的 T+1/T+3/T+5/T+10 样本、中位数与正收益率必须可见且可对账",
                     section="s4",
                 )
-        if shock_status == "partial" and "严重异动反馈数据不完整" not in ops_text:
-            raise ReportValidationError(
-                "invalid_style_shock_feedback",
-                "严重异动部分态必须登记可见 ops 缺口",
-                section="s4",
-            )
 
     def _validate_style_low_price_effect_contract(
         self,
@@ -4796,7 +4917,10 @@ class _ReportParser(HTMLParser):
             contract.section != "s4"
             or contract.tag != "div"
             or contract.default_hidden
-            or contract.attrs.get("data-as-of") != report_date.isoformat()
+            or not _valid_date(contract.attrs.get("data-as-of", ""))
+            or contract.attrs.get("data-as-of", "") > report_date.isoformat()
+            or (contract.attrs.get("data-as-of") != report_date.isoformat()
+                and contract.attrs.get("data-review-calendar") != "closed")
             or contract.attrs.get("data-reviewed-through")
             != report_date.isoformat()
         ):
@@ -5095,7 +5219,6 @@ class _ReportParser(HTMLParser):
                 "低价股 partial 状态必须在 ops 保留可见缺口",
                 section="s4",
             )
-
 
     def _validate_emotion_node_contract(self, report_date: date_type) -> None:
         contracts = self.structured_contracts["data-emotion-node"]
@@ -5959,21 +6082,20 @@ class _ReportParser(HTMLParser):
         self._validate_big_picture_contract(report_date)
         self._validate_incremental_capital(report_date)
         self._validate_rmb_fx_chart_contract(report_date)
-        self._validate_emotion_leader_contract(report_date)
-        self._validate_emotion_change_contract(report_date)
         self._validate_index_intraday_contract(report_date)
+        market_day = date_type.fromisoformat(_market_fact_date(
+            report_date.isoformat(), getattr(self, "visual_context", None)))
+        self._validate_emotion_leader_contract(market_day)
+        self._validate_emotion_change_contract(market_day)
         self._validate_emotion_height_chart_contract(report_date)
-        fact_day = (getattr(self, 'visual_context', None) or {}).get('fact_date')
-        feedback = self.structured_contracts['data-board-break-feedback']
-        feedback_day = report_date
-        if fact_day and len(feedback) == 1 and feedback[0].attrs.get('data-as-of') == fact_day:
-            feedback_day = date_type.fromisoformat(fact_day)
+        self._validate_shock_feedback_contract(market_day)
+        feedback_day = market_day
         self._validate_board_break_feedback_contract(feedback_day)
-        self._validate_board_break_ranking_contract(date_type.fromisoformat(fact_day) if fact_day else report_date)
+        self._validate_board_break_ranking_contract(market_day)
         self._validate_style_board_break_feedback_contract(feedback_day)
         self._validate_style_market_effect_contract(report_date)
         self._validate_style_low_price_effect_contract(report_date)
-        self._validate_emotion_node_contract(report_date)
+        self._validate_emotion_node_contract(market_day)
         self._validate_capacity_health_contract(report_date)
         self._validate_sector_contracts(report_date)
         self._validate_new_high_structure_contract(report_date)
@@ -7468,12 +7590,16 @@ def _largest_section(metrics: ReportMetrics, field_name: str) -> str:
 def validate_report(
     html: str,
     *,
+    followup_db_path: str | os.PathLike[str] | None = None,
     capacity_manifest: dict | None = None,
     new_high_manifest: dict | None = None,
+    index_intraday_manifest: dict | None = None,
     exposure_context: ExposureValidationContext | None = None,
+    board_break_report: str | None = None,
     sector_adjustment_risk: dict | None = None,
     sector_increment: dict | None = None,
     trend_review_evidence: dict | None = None,
+    style_market_effect: dict | None = None,
     visual_identity_sources: dict | None = None,
     strong_stock_feedback: dict | None = None,
     strong_stock_history: dict | None = None,
@@ -7481,21 +7607,19 @@ def validate_report(
     index_repair: dict | None = None,
     theme_launch: dict | None = None,
     theme_feedback: dict | None = None,
-    wave_evidence_report: dict | None = None,
-    market_strength_report: dict | None = None,
-    zhong_prefix_effect: dict | None = None,
     market_snapshot: dict | None = None,
     visual_context: dict | None = None,
     teacher_anchors: dict | None = None,
-    index_intraday_manifest: dict | None = None,
-    style_market_effect: dict | None = None,
-    board_break_report: str | None = None,
+    wave_evidence_report: dict | None = None,
+    market_strength_report: dict | None = None,
+    zhong_prefix_effect: dict | None = None,
 ) -> ReportMetrics:
     """校验结构、Claim、折叠证据、边界声明及双层预算。"""
 
     parser = _parse_report(html)
     report_date = next(item[3] for item in parser.schema_hosts)
     expected_context = _checked_visual_context(visual_context, report_date)
+    fact_date = _market_fact_date(report_date, visual_context)
     if parser.visual_context is not None and parser.visual_context != expected_context:
         raise ReportValidationError('invalid_visual_context', '图形日期须与独立核验的交易日历一致')
     if parser.visual_context is None and visual_context is not None:
@@ -7510,6 +7634,13 @@ def validate_report(
     scripts_path = str(_repo_root() / "scripts")
     if scripts_path not in sys.path:
         sys.path.insert(0, scripts_path)
+    if followup_db_path is not None or "data-market-followup=" in html:
+        from services.market_followup.report import review_fragment
+        expected_followup, _ = review_fragment(fact_date, followup_db_path)
+        found = re.findall(r'<details\b[^>]*\bdata-market-followup\s*=', html, re.I)
+        home = re.search(r"""<section\b[^>]*\bid=["']s2["'][^>]*>(.*?)</section>""", html, re.S | re.I)
+        if len(found) != int(bool(expected_followup)) or (expected_followup and (not home or expected_followup not in home.group(1))):
+            raise ReportValidationError("market_followup_mismatch", "盘面跟踪须与事实日来源重算一致且只在②出现一次", section="s2")
     from services.review_identity_flows import build_identity_flows
     identity_blocks = re.findall(r'<script\b[^>]*\bid=["\x27]review-identity-data["\x27][^>]*>(.*?)</script>', html, re.S | re.I)
     if identity_blocks:
@@ -7558,6 +7689,7 @@ def validate_report(
         source_low_price = expected_low_price.structured_contracts["data-style-low-price-effect"][0]
         normalize_low = lambda b: re.sub(r"\s+", "", "".join(b.rendered_text))
         if (low_price_block.attrs != source_low_price.attrs
+                or low_price_block.evidence_metadata != source_low_price.evidence_metadata
                 or normalize_low(low_price_block) != normalize_low(source_low_price)):
             raise ReportValidationError("style_low_price_source_mismatch", "低价股显示与事实日来源不一致", section="s4")
     repair_metrics = None
@@ -7637,10 +7769,10 @@ def validate_report(
     if wave_blocks or wave_evidence_report is not None:
         from services.emotion_leader.wave_evidence import render_html as render_wave, MARKER as WAVE_MARKER
         from analyzers.strong_stock_feedback import html_signature
-        expected_wave = render_wave(wave_evidence_report, report_date)[0]
+        expected_wave = render_wave(wave_evidence_report, fact_date)[0]
         if (len(wave_blocks) != 1 or wave_blocks[0].section != 's3'
                 or wave_blocks[0].tag != 'div' or wave_blocks[0].default_hidden
-                or wave_blocks[0].value != report_date
+                or wave_blocks[0].value != fact_date
                 or html_signature(html, WAVE_MARKER) != html_signature(expected_wave, WAVE_MARKER)):
             raise ReportValidationError('wave_evidence_source_mismatch', '波段证据卡须在③唯一出现且与同日来源一致', section='s3')
         wave_parser = _ReportParser()
@@ -7666,10 +7798,10 @@ def validate_report(
     if strength_blocks or market_strength_report is not None:
         from analyzers.market_strength_report import render_html as render_strength, MARKER as STRENGTH_MARKER
         from analyzers.strong_stock_feedback import html_signature
-        expected_strength = render_strength(market_strength_report, report_date)[0] if market_strength_report is not None else ''
+        expected_strength = render_strength(market_strength_report, fact_date)[0] if market_strength_report is not None else ''
         if (market_strength_report is None or len(strength_blocks) != 1 or strength_blocks[0].section != 's2'
                 or strength_blocks[0].tag != 'div' or strength_blocks[0].default_hidden
-                or strength_blocks[0].value != report_date
+                or strength_blocks[0].value != fact_date
                 or html_signature(html, STRENGTH_MARKER) != html_signature(expected_strength, STRENGTH_MARKER)):
             raise ReportValidationError('market_strength_source_mismatch', '涨跌广度须在②唯一出现且与同日来源一致', section='s2')
         strength_parser = _ReportParser()
@@ -7682,12 +7814,12 @@ def validate_report(
     if history_blocks or strong_stock_history is not None:
         if (strong_stock_history is None or len(history_blocks) != 1
                 or history_blocks[0].section != 's3' or history_blocks[0].tag != 'div'
-                or history_blocks[0].default_hidden or history_blocks[0].value != report_date):
+                or history_blocks[0].default_hidden or history_blocks[0].value != fact_date):
             raise ReportValidationError('invalid_strong_feedback_history', '历史分组须在③唯一出现且有同日来源', section='s3')
         # 下方整个外层模块的来源签名包含历史子模块，结合全局唯一检查确保其不能移到外层之外。
     if strong_blocks or strong_stock_feedback is not None or strong_stock_history is not None:
         from analyzers.strong_stock_feedback import render_html as render_strong_feedback, html_signature as strong_signature
-        expected_strong = render_strong_feedback(strong_stock_feedback, report_date, history=strong_stock_history)[0]
+        expected_strong = render_strong_feedback(strong_stock_feedback, fact_date, history=strong_stock_history)[0]
         if (len(strong_blocks) != 1 or strong_blocks[0].section != 's3'
                 or strong_blocks[0].default_hidden or strong_blocks[0].tag != 'div'
                 or strong_signature(html) != strong_signature(expected_strong)):
@@ -7722,7 +7854,7 @@ def validate_report(
             trend_evidence_chars = len(normalize(source))
             trend_evidence_tables = 1 if source.rows else 0
     increment_blocks = parser.structured_contracts["data-sector-increment"]
-    increment_rows = 0
+    increment_rows = increment_chars = 0
     if increment_blocks or sector_increment is not None:
         if len(increment_blocks) != 1:
             raise ReportValidationError("invalid_sector_increment", "板块增量归因必须恰好一处", section="s2")
@@ -7739,6 +7871,10 @@ def validate_report(
                 raise ReportValidationError("sector_increment_source_mismatch", "板块增量显示与同日证据不一致", section="s2")
             # 仅给已对账的官方全行业表预留证据行预算，chunk自建表不可借用。
             increment_rows = len(source_increment.rows) if len(source_increment.rows) > 11 else 0
+            if increment_rows:
+                # Only the verified, folded all-industry table has this allowance;
+                # prose and arbitrary chunk tables retain their original budgets.
+                increment_chars = sum(len(normalize(row)) for row in source_increment.rows)
     risk_blocks = parser.structured_contracts["data-sector-adjustment-risk"]
     risk_rows = 0
     if risk_blocks:
@@ -7746,7 +7882,10 @@ def validate_report(
             raise ReportValidationError("invalid_sector_adjustment_risk", "板块调整风险模块重复", section="s2")
         risk = risk_blocks[0]
         if (risk.section != "s2" or risk.default_hidden or risk.tag != "div" or risk.value != "v1"
-                or risk.attrs.get("data-as-of") != report_date
+                or not _valid_date(risk.attrs.get("data-as-of", ""))
+                or risk.attrs.get("data-as-of", "") > report_date
+                or risk.attrs.get("data-reviewed-through") != report_date
+                or (risk.attrs.get("data-as-of") != report_date and sector_adjustment_risk is None)
                 or risk.attrs.get("data-source-status") not in {"complete", "partial", "source_failed", "skipped"}
                 or len(risk.rows) > 29):
             raise ReportValidationError("invalid_sector_adjustment_risk", "板块风险位置、日期、覆盖状态或行数非法", section="s2")
@@ -7756,7 +7895,8 @@ def validate_report(
             expected_risk = _ReportParser()
             expected_risk.feed(render_sector_risk(sector_adjustment_risk, report_date)[0])
             source = expected_risk.structured_contracts["data-sector-adjustment-risk"][0]
-            if re.sub(r"\s+", "", "".join(risk.rendered_text)) != re.sub(r"\s+", "", "".join(source.rendered_text)):
+            if (risk.attrs != source.attrs or
+                    re.sub(r"\s+", "", "".join(risk.rendered_text)) != re.sub(r"\s+", "", "".join(source.rendered_text))):
                 raise ReportValidationError("sector_adjustment_risk_source_mismatch", "板块风险显示与同日证据不一致", section="s2")
     # 两张自动趋势图各最多20行来源数据+1行表头，单独预留，原有证据预算仍为400行。
     trend_rows = 0
@@ -7778,7 +7918,6 @@ def validate_report(
                     or block.attrs.get("data-source-status") not in {"complete", "partial"}):
                 raise ReportValidationError("invalid_feedback_trend", "反馈趋势日期或数据行非法", section="s3")
             trend_rows += len(block.rows)
-    fact_date = expected_context.get("fact_date") or report_date
     if board_break_report is not None:
         # 对账同一读取快照，不重新取数，也不允许把正文和元数据一起改成另一份排名。
         expected = _ReportParser()
@@ -7799,8 +7938,12 @@ def validate_report(
         _validate_new_high_manifest_payload(new_high_manifest, report_date)
         _validate_new_high_manifest_match(parser, new_high_manifest)
     if index_intraday_manifest is not None:
-        _validate_index_intraday_manifest_payload(index_intraday_manifest, report_date)
-        _validate_index_intraday_manifest_match(parser, index_intraday_manifest)
+        _validate_index_intraday_manifest_payload(
+            index_intraday_manifest, report_date
+        )
+        _validate_index_intraday_manifest_match(
+            parser, index_intraday_manifest
+        )
     checks = (
         (
             metrics.tldr_chars > TLDR_CHAR_LIMIT,
@@ -7827,19 +7970,19 @@ def validate_report(
             f"正文 {metrics.visible_rows} 行，硬上限 {VISIBLE_ROW_LIMIT}",
         ),
         (
-            metrics.evidence_chars > EVIDENCE_CHAR_LIMIT + repair_chars + trend_evidence_chars + template_metrics.evidence_chars + strong_chars + linkage_chars + theme_chars + theme_feedback_chars + wave_chars + strength_chars + zhong_chars + teacher_metrics.evidence_chars,
+            metrics.evidence_chars > EVIDENCE_CHAR_LIMIT + repair_chars + trend_evidence_chars + template_metrics.evidence_chars + increment_chars + strong_chars + linkage_chars + theme_chars + theme_feedback_chars + teacher_metrics.evidence_chars + wave_chars + strength_chars + zhong_chars,
             "evidence_chars_exceeded",
             _largest_section(metrics, "evidence_chars"),
             f"证据层 {metrics.evidence_chars} 字，硬上限 {EVIDENCE_CHAR_LIMIT}",
         ),
         (
-            metrics.evidence_tables > EVIDENCE_TABLE_LIMIT + trend_evidence_tables + strong_tables + linkage_tables + theme_tables + theme_feedback_tables + strength_tables + zhong_tables + teacher_metrics.evidence_tables,
+            metrics.evidence_tables > EVIDENCE_TABLE_LIMIT + trend_evidence_tables + strong_tables + linkage_tables + theme_tables + theme_feedback_tables + teacher_metrics.evidence_tables + strength_tables + zhong_tables,
             "evidence_tables_exceeded",
             _largest_section(metrics, "evidence_tables"),
             f"证据层 {metrics.evidence_tables} 张表，硬上限 {EVIDENCE_TABLE_LIMIT}",
         ),
         (
-            metrics.evidence_rows > EVIDENCE_ROW_LIMIT + trend_rows + risk_rows + increment_rows + trend_evidence_rows + strong_rows + linkage_rows + theme_rows + theme_feedback_rows + strength_rows + zhong_rows + teacher_metrics.evidence_rows,
+            metrics.evidence_rows > EVIDENCE_ROW_LIMIT + trend_rows + risk_rows + increment_rows + trend_evidence_rows + strong_rows + linkage_rows + theme_rows + theme_feedback_rows + teacher_metrics.evidence_rows + strength_rows + zhong_rows,
             "evidence_rows_exceeded",
             _largest_section(metrics, "evidence_rows"),
             f"证据层 {metrics.evidence_rows} 行，硬上限 {EVIDENCE_ROW_LIMIT}+趋势来源{trend_rows}行+板块风险{risk_rows}行+行业增额{increment_rows}行",
@@ -8050,7 +8193,12 @@ def _extract_fx_legs(html: str, report_date: str) -> tuple[dict[str, dict[str, f
     if not _valid_date(table_as_of) or table_as_of > report_date:
         return {}, "partial", ""
     source_status = str(attrs.get("data-source-status", "partial"))
-    legs: dict[str, dict[str, float]] = {}
+    return _fx_legs_from_rows(rows, table_as_of), source_status, table_as_of
+
+
+def _fx_legs_from_rows(rows: Sequence[Mapping], report_date: str) -> dict[str, dict]:
+    """历史 HTML 与原始归档共享逐来源日、身份和时间戳校验。"""
+    legs: dict[str, dict] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -8102,7 +8250,7 @@ def _extract_fx_legs(html: str, report_date: str) -> tuple[dict[str, dict[str, f
                 and row.get("data-source") == "chinamoney:fx-c-swap-fixing"
                 and row.get("data-tenor") == "1Y"
                 and row.get("data-price-kind") == "c_swap_fixing"
-                and row.get("data-quote-source") == "报价数据"
+                and str(row.get("data-quote-source")) in {"报价数据", "交易数据"}
                 and source_url.scheme == "https"
                 and source_url.hostname == "www.chinamoney.org.cn"
                 and source_url.path.endswith("fx-c-sw-curv-USD.CNY.json")
@@ -8115,13 +8263,15 @@ def _extract_fx_legs(html: str, report_date: str) -> tuple[dict[str, dict[str, f
                 target = legs.setdefault(source_date, {})
                 target["forward_rate"] = forward
                 target["swap_point_pips"] = swap
-    return legs, source_status, table_as_of
+                target["quote_source"] = row["data-quote-source"]
+    return legs
 
 
 def _load_fx_chart_points(
     current_s1_html: str,
     report_date: str,
     archive_dir: str | os.PathLike[str] | None,
+    daily_dir: str | os.PathLike[str] | None = None,
 ) -> tuple[list[_FxChartPoint], str]:
     merged: dict[str, dict[str, float]] = {}
     if archive_dir is not None:
@@ -8146,24 +8296,79 @@ def _load_fx_chart_points(
     for source_date, values in current_legs.items():
         merged.setdefault(source_date, {}).update(values)
 
+    if daily_dir is not None:
+        import yaml
+        # Raw dated snapshots are authoritative where present; never fill an invalid
+        # current leg with a formerly valid HTML value from the same archive date.
+        paths = sorted(
+            path for path in Path(daily_dir).glob("*/post-market.yaml")
+            if _valid_date(path.parent.name) and path.parent.name <= report_date
+            and date_type.fromisoformat(path.parent.name).weekday() < 5
+        )[-(RMB_FX_CHART_MAX_POINTS * 2):]
+        for path in paths:
+            day = path.parent.name
+            merged.pop(day, None)
+            merged[day] = {}
+            try:
+                payload = yaml.load(path.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+                raw = payload.get("raw_data", {}) if isinstance(payload, dict) else {}
+                rows = []
+                for group, key, instrument in (("forex", "usd_cny", "spot"), ("fx_swaps", "usd_cny_1y", "c-swap-1y")):
+                    container = raw.get(group, {}) if isinstance(raw, dict) else {}
+                    leg = container.get(key, {}) if isinstance(container, dict) else {}
+                    if not isinstance(leg, dict) or leg.get("source_date") != day or leg.get("pair") != "USD/CNY":
+                        continue
+                    mapping = {"status": "status", "source_date": "source-date", "_source": "source", "_source_url": "source-url", "_fetched_at": "fetched-at", "price_kind": "price-kind", "bid": "bid", "ask": "ask", "mid": "mid", "tenor": "tenor", "quote_source": "quote-source", "forward_rate": "forward-rate", "swap_point_pips": "swap-point-pips"}
+                    row = {"data-" + attr: leg.get(field) for field, attr in mapping.items()}
+                    row["data-fx-instrument"] = instrument
+                    observed = leg.get("snapshot_time" if instrument == "spot" else "fixing_at")
+                    # China Money emits .0 seconds; Python 3.9 ISO parsing only
+                    # accepts three/six fractional digits. Padding preserves time.
+                    if isinstance(observed, str):
+                        observed = re.sub(r"\.(\d{1,5})$", lambda m: "." + m.group(1).ljust(6, "0"), observed)
+                    row["data-observed-at"] = observed
+                    rows.append(row)
+                merged[day] = _fx_legs_from_rows(rows, report_date).get(day, {})
+            except (OSError, UnicodeError, yaml.YAMLError):
+                pass  # Preserve this dated gap rather than a stale HTML substitute.
+
+    # A separately audited historical endpoint can recover missing C-Swap legs.
+    # It does not relax same-day snapshot checks, overwrite valid daily facts,
+    # or manufacture spot bid/ask mids from a closing price or swap arithmetic.
+    if archive_dir is not None:
+        scripts_path = str(_repo_root() / "scripts")
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        from tools.fx_history import load_recoveries
+        for day, values in load_recoveries(Path(archive_dir) / "fx-history", report_date).items():
+            target = merged.setdefault(day, {})
+            if target.get("forward_rate") is None and target.get("swap_point_pips") is None:
+                target.update(values)
+
+    # Only confirmed CNY holidays with no valid observation leave the axis.
+    # A valid leg on a listed holiday wins over the static calendar; partial
+    # observations must never disappear. Unverified weekdays still break lines.
+    merged = {day: values for day, values in merged.items()
+              if values or day not in RMB_FX_CNY_HOLIDAYS}
+    if merged:
+        stop_day = date_type.fromisoformat(report_date)
+        day = max(date_type.fromisoformat(min(merged)), stop_day - timedelta(days=30))
+        while day <= stop_day:
+            if day.weekday() < 5 and day.isoformat() not in RMB_FX_CNY_HOLIDAYS:
+                merged.setdefault(day.isoformat(), {})
+            day += timedelta(days=1)
     points = [
-        _FxChartPoint(
-            source_date=source_date,
-            spot_mid=values["spot_mid"],
-            forward_rate=values["forward_rate"],
-            swap_point_pips=values["swap_point_pips"],
-        )
-        for source_date, values in sorted(merged.items())
-        if {"spot_mid", "forward_rate", "swap_point_pips"} <= values.keys()
+        _FxChartPoint(source_date=day, spot_mid=values.get("spot_mid"),
+                      forward_rate=values.get("forward_rate"),
+                      swap_point_pips=values.get("swap_point_pips"),
+                      quote_source=values.get("quote_source", "missing"),
+                      recovered_at=values.get("recovered_at", ""))
+        for day, values in sorted(merged.items())
     ][-RMB_FX_CHART_MAX_POINTS:]
-    status = "complete"
-    if (
-        current_status != "complete"
-        or not points
-        or not current_as_of
-        or points[-1].source_date != current_as_of
-    ):
-        status = "partial"
+    status = "complete" if points and points[-1].source_date == report_date and all(
+        p.spot_mid is not None and p.forward_rate is not None and p.swap_point_pips is not None
+        for p in points
+    ) else "partial"
     return points, status
 
 
@@ -8186,116 +8391,177 @@ def _svg_points(
 def _render_fx_chart(
     points: Sequence[_FxChartPoint], report_date: str, source_status: str
 ) -> str:
-    if len(points) < RMB_FX_CHART_MIN_POINTS:
-        return (
-            f'<p data-rmb-fx-chart="missing-data" data-as-of="{escape(report_date)}" '
-            'data-source-status="insufficient-history">'
-            f"{RMB_FX_CHART_MISSING_TEXT}</p>"
-        )
+    if sum(any(v is not None for v in (p.spot_mid, p.forward_rate)) for p in points) < RMB_FX_CHART_MIN_POINTS:
+        return (f'<p data-rmb-fx-chart="missing-data" data-as-of="{escape(report_date)}" '
+                'data-source-status="insufficient-history">'
+                f'{RMB_FX_CHART_MISSING_TEXT}</p>')
+    left, width, height = 78.0, 810.0, 190.0
+    rates = [v for p in points for v in (p.spot_mid, p.forward_rate) if v is not None]
+    swaps = [p.swap_point_pips for p in points if p.swap_point_pips is not None]
+    _, _, rate_ticks = _svg_points(rates, left=left, top=72, width=width, height=height)
+    # An absent entire series has no fabricated axis or plotted zero.
+    swap_ticks = _svg_points(swaps, left=left, top=356, width=width, height=height)[2] if swaps else []
 
-    left, width, panel_height = 78.0, 810.0, 190.0
-    top_one, top_two = 72.0, 356.0
-    # 即期与全价必须共享同一汇率坐标轴，重新映射到两组值的共同范围。
-    all_rates = [point.spot_mid for point in points] + [
-        point.forward_rate for point in points
-    ]
-    _, _, rate_ticks = _svg_points(
-        all_rates, left=left, top=top_one, width=width, height=panel_height
-    )
-    rate_low, rate_high = rate_ticks[0], rate_ticks[-1]
-    rate_span = rate_high - rate_low
-    spot_coords = [
-        (
-            left + width * index / max(len(points) - 1, 1),
-            top_one + panel_height - (point.spot_mid - rate_low) / rate_span * panel_height,
-        )
-        for index, point in enumerate(points)
-    ]
-    forward_coords = [
-        (
-            left + width * index / max(len(points) - 1, 1),
-            top_one + panel_height - (point.forward_rate - rate_low) / rate_span * panel_height,
-        )
-        for index, point in enumerate(points)
-    ]
-    spot_path = " ".join(f"{x:.1f},{y:.1f}" for x, y in spot_coords)
-    forward_path = " ".join(f"{x:.1f},{y:.1f}" for x, y in forward_coords)
-    swap_path, swap_coords, swap_ticks = _svg_points(
-        [point.swap_point_pips for point in points],
-        left=left,
-        top=top_two,
-        width=width,
-        height=panel_height,
-    )
+    def grid(ticks: Sequence[float], top: float, digits: int) -> str:
+        return ''.join(
+            f'<line class="fx-grid" x1="78" x2="888" y1="{top + height - i * height / 4:.1f}" y2="{top + height - i * height / 4:.1f}"/>'
+            f'<text class="fx-axis-label" x="66" y="{top + height - i * height / 4 + 4:.1f}" text-anchor="end">{tick:,.{digits}f}</text>'
+            for i, tick in enumerate(ticks))
 
-    rate_grid = "".join(
-        f'<line class="fx-grid" x1="{left:.1f}" x2="{left + width:.1f}" y1="{top_one + panel_height - i * panel_height / 4:.1f}" y2="{top_one + panel_height - i * panel_height / 4:.1f}"/>'
-        f'<text class="fx-axis-label" x="{left - 12:.1f}" y="{top_one + panel_height - i * panel_height / 4 + 4:.1f}" text-anchor="end">{tick:.3f}</text>'
-        for i, tick in enumerate(rate_ticks)
-    )
-    swap_grid = "".join(
-        f'<line class="fx-grid" x1="{left:.1f}" x2="{left + width:.1f}" y1="{top_two + panel_height - i * panel_height / 4:.1f}" y2="{top_two + panel_height - i * panel_height / 4:.1f}"/>'
-        f'<text class="fx-axis-label" x="{left - 12:.1f}" y="{top_two + panel_height - i * panel_height / 4 + 4:.1f}" text-anchor="end">{tick:,.0f}</text>'
-        for i, tick in enumerate(swap_ticks)
-    )
-    label_indexes = sorted({0, len(points) // 3, len(points) * 2 // 3, len(points) - 1})
-    x_labels = "".join(
-        f'<text class="fx-axis-label" x="{spot_coords[index][0]:.1f}" y="286" text-anchor="middle">{escape(points[index].source_date[5:])}</text>'
-        f'<text class="fx-axis-label" x="{spot_coords[index][0]:.1f}" y="580" text-anchor="middle">{escape(points[index].source_date[5:])}</text>'
-        for index in label_indexes
-    )
-    spot_dots = "".join(
-        f'<circle class="fx-dot fx-spot" cx="{x:.1f}" cy="{y:.1f}" r="3.5"/>'
-        for x, y in spot_coords
-    )
-    forward_dots = "".join(
-        f'<circle class="fx-dot fx-forward" cx="{x:.1f}" cy="{y:.1f}" r="3.5"/>'
-        for x, y in forward_coords
-    )
-    swap_dots = "".join(
-        f'<circle class="fx-dot fx-swap" cx="{x:.1f}" cy="{y:.1f}" r="3.5"/>'
-        for x, y in swap_coords
-    )
-    latest = points[-1]
-    rows = "".join(
-        '<tr '
-        f'data-source-date="{escape(point.source_date)}" '
-        f'data-spot-mid="{point.spot_mid:.5f}" '
-        f'data-forward-rate="{point.forward_rate:.4f}" '
-        f'data-swap-point-pips="{point.swap_point_pips:.2f}">'
-        f'<td>{escape(point.source_date)}</td><td>{point.spot_mid:.5f}</td>'
-        f'<td>{point.forward_rate:.4f}</td><td>{point.swap_point_pips:.2f}</td></tr>'
-        for point in points
-    )
-    safe_start = escape(points[0].source_date)
-    safe_end = escape(points[-1].source_date)
-    return f'''<figure class="fx-chart" data-rmb-fx-chart="v1" data-as-of="{safe_end}"
-        data-reviewed-through="{escape(report_date)}" data-source-status="{escape(source_status)}"
-        data-start-date="{safe_start}" data-end-date="{safe_end}" data-point-count="{len(points)}"
-        data-source="chinamoney:validated-review-archive">
-  <figcaption><strong>USD/CNY 即期与 1Y 外汇掉期</strong><span>{safe_start} 至 {safe_end} · {len(points)} 个工作日 · 中国货币网 · 数据状态：{escape(source_status)}</span></figcaption>
-  <p>[事实] 上图共用“人民币/美元”坐标比较即期买卖算术中值与 1Y C-Swap 全价；下图单列 1Y 掉期点，三者不混算涨跌。</p>
-  <svg viewBox="0 0 960 600" role="img" aria-labelledby="fx-chart-title fx-chart-desc">
-    <title id="fx-chart-title">USD/CNY 即期与 1Y 外汇掉期趋势</title>
-    <desc id="fx-chart-desc">{safe_start} 至 {safe_end}，在岸即期中值、1Y C-Swap 全价与掉期点的工作日折线图。</desc>
-    <text class="fx-panel-title" x="78" y="38">汇率</text>
-    <line class="fx-legend fx-spot" x1="78" x2="106" y1="54" y2="54"/><text class="fx-legend-text" x="114" y="59">在岸即期中值</text>
-    <line class="fx-legend fx-forward" x1="252" x2="280" y1="54" y2="54"/><text class="fx-legend-text" x="288" y="59">1Y C-Swap 全价</text>
-    {rate_grid}
-    <polyline class="fx-line fx-spot" points="{spot_path}"/>{spot_dots}
-    <polyline class="fx-line fx-forward" points="{forward_path}"/>{forward_dots}
-    <text class="fx-latest fx-spot-text" x="900" y="{spot_coords[-1][1] + 4:.1f}">{latest.spot_mid:.5f}</text>
-    <text class="fx-latest fx-forward-text" x="900" y="{forward_coords[-1][1] + 4:.1f}">{latest.forward_rate:.4f}</text>
-    <text class="fx-panel-title" x="78" y="324">掉期点（Pips）</text>
-    {swap_grid}
-    <polyline class="fx-line fx-swap" points="{swap_path}"/>{swap_dots}
-    <text class="fx-latest fx-swap-text" x="900" y="{swap_coords[-1][1] + 4:.1f}">{latest.swap_point_pips:.2f}</text>
-    {x_labels}
-  </svg>
-  <details class="evidence chart-data" data-as-of="{safe_end}" data-items="{len(points)}" data-evidence-kind="rmb-fx-chart-data"><summary>查看图表数据（{len(points)} 项）</summary>
-    <div class="evidence-body"><div class="table-scroll-shell"><table><thead><tr><th>来源日</th><th>即期中值</th><th>1Y 全价</th><th>掉期点 Pips</th></tr></thead><tbody>{rows}</tbody></table></div></div>
-  </details>
-</figure>'''
+    def series(field: str, css: str, ticks: Sequence[float], top: float, digits: int,
+               baseline: tuple[int, float] | None = None) -> str:
+        if not ticks:
+            return ''
+        parts = []
+        prior = None
+        latest = None
+        for i, point in enumerate(points):
+            if baseline is not None and i < baseline[0]:
+                continue
+            value = getattr(point, field)
+            if value is None:
+                prior = None
+                continue
+            if baseline is not None:
+                value = (value / baseline[1] - 1) * 100
+            origin = '即期' if field == 'spot_mid' else point.quote_source
+            x = left + width * i / max(len(points) - 1, 1)
+            y = top + height - (value - ticks[0]) / (ticks[-1] - ticks[0]) * height
+            dashed = ' stroke-dasharray="6 4"' if origin == '交易数据' else ''
+            # Only missing observations break the path. A source transition is
+            # an explicitly labelled dashed bridge, never a same-source segment.
+            if prior is not None:
+                if prior[2] != origin:
+                    transition_title = escape(f'{prior[2].removesuffix("数据")}→{origin.removesuffix("数据")}切换')
+                    parts.append(
+                        f'<polyline class="fx-line {css}" data-source-transition="true" '
+                        f'data-source-from="{escape(prior[2])}" data-source-to="{escape(origin)}" '
+                        f'data-source-start="{escape(prior[3])}" data-source-end="{escape(point.source_date)}" '
+                        f'stroke-dasharray="6 4" points="{prior[0]:.1f},{prior[1]:.1f} {x:.1f},{y:.1f}">'
+                        f'<title>{transition_title}</title></polyline>')
+                else:
+                    parts.append(f'<polyline class="fx-line {css}" data-quote-source="{origin}"{dashed} points="{prior[0]:.1f},{prior[1]:.1f} {x:.1f},{y:.1f}"/>')
+            unit = '%' if baseline is not None else ''
+            title = escape(f'{point.source_date} {value:.{digits}f}{unit} {origin}')
+            if origin == '交易数据':
+                parts.append(f'<rect class="fx-dot {css}" data-quote-source="{origin}" x="{x-3.5:.1f}" y="{y-3.5:.1f}" width="7" height="7"><title>{title}</title></rect>')
+            else:
+                parts.append(f'<circle class="fx-dot {css}" data-quote-source="{origin}" cx="{x:.1f}" cy="{y:.1f}" r="3.5"><title>{title}</title></circle>')
+            prior = (x, y, origin, point.source_date)
+            latest = (value, y)
+        if latest:
+            parts.append(f'<text class="fx-latest {css}-text" x="900" y="{latest[1]+4:.1f}">{latest[0]:.{digits}f}{"%" if baseline is not None else ""}</text>')
+        return ''.join(parts)
+
+    def latest_label(field: str, title: str, digits: int) -> str:
+        point = next((p for p in reversed(points) if getattr(p, field) is not None), None)
+        if point is None:
+            return f'{title} 未计算'
+        origin = '' if field == 'spot_mid' else f'（{point.quote_source}）'
+        return f'{title} {point.source_date} {getattr(point, field):.{digits}f}{origin}'
+
+    def value_text(value: float | None, digits: int) -> str:
+        if value is None:
+            return '未计算'
+        return str(int(value)) if digits == 2 and float(value).is_integer() else f'{value:.{digits}f}'
+
+    labels = sorted({0, len(points)//3, 2*len(points)//3, len(points)-1})
+    x_labels = ''.join(
+        f'<text class="fx-axis-label" x="{left+width*i/(len(points)-1):.1f}" y="{y}" text-anchor="middle">{escape(points[i].source_date[5:])}</text>'
+        for i in labels for y in (286, 580))
+    rows = ''.join(
+        f'<tr data-source-date="{p.source_date}" data-spot-mid="{p.spot_mid if p.spot_mid is not None else ""}" '
+        f'data-forward-rate="{p.forward_rate if p.forward_rate is not None else ""}" '
+        f'data-swap-point-pips="{p.swap_point_pips if p.swap_point_pips is not None else ""}" data-quote-source="{escape(p.quote_source)}" data-recovered-at="{escape(p.recovered_at)}">'
+        f'<td>{p.source_date}</td><td>{value_text(p.spot_mid,5)}</td><td>{value_text(p.forward_rate,4)}</td>'
+        f'<td>{value_text(p.swap_point_pips,2)}</td><td>{escape(p.quote_source.removesuffix("数据")) if p.quote_source != "missing" else "缺失"}'
+        f'{"；历史补采 " + escape(p.recovered_at[:10]) if p.recovered_at else ""}</td></tr>'
+        for p in points)
+    start, end = points[0].source_date, points[-1].source_date
+    missing_dates = [p.source_date for p in points
+                     if p.spot_mid is None and p.forward_rate is None]
+    observed_dates = {p.source_date for p in points}
+    holidays = sorted(day for day in RMB_FX_CNY_HOLIDAYS
+                      if start <= day <= end and day not in observed_dates)
+    holiday_note = (
+        '<p class="fx-holiday-note">[事实] 人民币节假日：' + '、'.join(holidays)
+        + '；无观测的假日不占横轴、不计数据缺口，同口径相邻观测连线。来源：'
+        + f'<a href="{RMB_FX_CNY_HOLIDAY_SOURCE}">外汇交易中心／上海清算所年度节假日表</a>。</p>'
+    ) if holidays else ''
+    gap_note = ('<p class="fx-gap-note">[事实] 无有效数据日期：'
+                + '、'.join(missing_dates) + '；横轴保留日期，未绘制数据点。</p>') if missing_dates else ''
+    partial_spot = [p.source_date for p in points if p.spot_mid is None and p.forward_rate is not None]
+    partial_swap = [p.source_date for p in points if p.spot_mid is not None and p.forward_rate is None]
+    if partial_spot:
+        gap_note += '<p class="fx-gap-note">[事实] 仅即期报价中值缺失：' + '、'.join(partial_spot) + '；不以收盘价或中间价代替。</p>'
+    if partial_swap:
+        gap_note += '<p class="fx-gap-note">[事实] 仅掉期缺失：' + '、'.join(partial_swap) + '。</p>'
+    recovered = [p.source_date for p in points if p.recovered_at]
+    recovery_note = '<p>[事实] 官方历史补采；原失败归档保留。</p>' if recovered else ''
+    gap_markers = ''.join(
+        f'<text class="fx-gap-label" x="{left+width*i/(len(points)-1):.1f}" y="{y}" text-anchor="middle">无数据</text>'
+        for i, p in enumerate(points) if p.source_date in missing_dates
+        for y in (305, 599))
+    gap_markers += ''.join(
+        f'<text class="fx-gap-label" x="{left+width*i/(len(points)-1):.1f}" y="305" text-anchor="middle">即期缺失</text>'
+        for i, p in enumerate(points) if p.source_date in partial_spot)
+    gap_markers += ''.join(
+        f'<text class="fx-gap-label" x="{left+width*i/(len(points)-1):.1f}" y="599" text-anchor="middle">掉期缺失</text>'
+        for i, p in enumerate(points) if p.source_date in partial_swap)
+    # A common observed baseline compares changes without conflating rate levels.
+    # Missing legs break paths; quote/trade transitions retain dashed bridges.
+    base_index = next((i for i, p in enumerate(points)
+                       if p.spot_mid is not None and p.forward_rate is not None), None)
+    change_chart = '<p>[事实] 缺少共同有效基准日，汇率变化幅度未计算。</p>'
+    change_note = ''
+    if base_index is not None:
+        base = points[base_index]
+        changes = [(getattr(p, field) / getattr(base, field) - 1) * 100
+                   for p in points[base_index:] for field in ('spot_mid', 'forward_rate')
+                   if getattr(p, field) is not None]
+        change_ticks = _svg_points(changes, left=left, top=72, width=width, height=height)[2]
+        change_note = (
+            '<p>[事实] 变化=（当日/基准−1）×100%；来源差异可能影响幅度，非预测。</p>')
+        change_chart = (
+            f'<p>[事实] 变化幅度基准日：{base.source_date}；非投资收益。</p>'
+            '<svg class="fx-change-chart" viewBox="0 0 960 320" role="img" aria-label="即期与1Y全价相对基准日变化百分比">'
+            '<text class="fx-panel-title" x="78" y="38">汇率变化幅度（%）</text>'
+            '<line class="fx-legend fx-change-spot" x1="78" x2="106" y1="54" y2="54"/><text class="fx-legend-text" x="114" y="59">在岸即期中值</text>'
+            '<line class="fx-legend fx-change-forward" x1="252" x2="280" y1="54" y2="54"/><text class="fx-legend-text" x="288" y="59">1Y C-Swap 全价</text>'
+            '<line class="fx-legend fx-change-forward" stroke-dasharray="6 4" x1="440" x2="468" y1="54" y2="54"/><text class="fx-legend-text" x="476" y="59">来源切换</text>'
+            + grid(change_ticks, 72, 2)
+            + series('spot_mid', 'fx-change-spot', change_ticks, 72, 2, (base_index, base.spot_mid))
+            + series('forward_rate', 'fx-change-forward', change_ticks, 72, 2, (base_index, base.forward_rate))
+            + ''.join(f'<text class="fx-axis-label" x="{left+width*i/(len(points)-1):.1f}" y="286" text-anchor="middle">{points[i].source_date[5:]}</text>' for i in labels)
+            + ''.join(f'<text class="fx-gap-label" x="{left+width*i/(len(points)-1):.1f}" y="305" text-anchor="middle">无数据</text>' for i,p in enumerate(points) if p.source_date in missing_dates)
+            + '</svg>')
+    latest = '；'.join((latest_label('spot_mid','即期',5), latest_label('forward_rate','1Y全价',4), latest_label('swap_point_pips','掉期点',2)))
+    swap_missing = '<text class="fx-axis-label" x="78" y="400">掉期点未计算：来源缺失</text>' if not swaps else ''
+    return f'''<figure class="fx-chart" data-rmb-fx-chart="v1" data-as-of="{end}"
+      data-reviewed-through="{escape(report_date)}" data-source-status="{escape(source_status)}"
+      data-start-date="{start}" data-end-date="{end}" data-point-count="{len(points)}"
+      data-source="chinamoney:validated-review-archive">
+      <figcaption><strong>USD/CNY 即期与 1Y 外汇掉期</strong><span>{start} 至 {end} · {len(points)} 个日期 · 中国货币网 · 数据状态：{escape(source_status)}</span></figcaption>
+      <p>[事实] 即期买卖算术中值与1Y C-Swap全价共轴（人民币/美元），掉期点另列Pips。报价圆点、成交方点；成交及来源切换用虚线，缺值断线。</p>
+      <p>[事实] 最新：{escape(latest)}。</p>
+      <p>[事实] 即期为报价时点的买卖中值，掉期为16:30定盘；时点不同，两线价差不能直接核对掉期点。</p>
+      {holiday_note}{gap_note}
+      <svg viewBox="0 0 960 620" role="img" aria-labelledby="fx-chart-title fx-chart-desc">
+        <title id="fx-chart-title">USD/CNY 即期与 1Y 外汇掉期趋势</title>
+        <desc id="fx-chart-desc">{start} 至 {end}；报价/成交切换虚线连接，真实缺值断线。</desc>
+        <text class="fx-panel-title" x="78" y="38">汇率</text>
+        <line class="fx-legend fx-spot" x1="78" x2="106" y1="54" y2="54"/><text class="fx-legend-text" x="114" y="59">在岸即期中值</text>
+        <line class="fx-legend fx-forward" x1="252" x2="280" y1="54" y2="54"/><text class="fx-legend-text" x="288" y="59">1Y C-Swap 全价</text>
+        <line class="fx-legend fx-forward" stroke-dasharray="6 4" x1="440" x2="468" y1="54" y2="54"/><text class="fx-legend-text" x="476" y="59">来源切换</text>
+        {grid(rate_ticks,72,3)}{series('spot_mid','fx-spot',rate_ticks,72,5)}{series('forward_rate','fx-forward',rate_ticks,72,4)}
+        <text class="fx-panel-title" x="78" y="324">掉期点（Pips）</text>
+        {grid(swap_ticks,356,0)}{series('swap_point_pips','fx-swap',swap_ticks,356,2)}{swap_missing}{x_labels}{gap_markers}
+      </svg>
+      {change_chart}
+      <details class="evidence chart-data" data-as-of="{end}" data-items="{len(points)}" data-evidence-kind="rmb-fx-chart-data"><summary>查看图表数据（{len(points)} 项）</summary>
+        <div class="evidence-body">{recovery_note}{change_note}<div class="table-scroll-shell"><table><thead><tr><th>来源日</th><th>即期中值</th><th>1Y 全价</th><th>掉期点</th><th>掉期来源</th></tr></thead><tbody>{rows}</tbody></table></div></div>
+      </details>
+    </figure>'''
 
 
 def _emotion_height_point(
@@ -8303,6 +8569,16 @@ def _emotion_height_point(
     source_date: str,
 ) -> _EmotionHeightPoint:
     if payload is None or payload.get("date") != source_date:
+        return _EmotionHeightPoint(source_date, None, "missing")
+    if "current_height" in payload:
+        observation = payload["current_height"]
+        if isinstance(observation, Mapping):
+            height = _nonnegative_int(observation.get("current_max_height"))
+            if (observation.get("as_of") == source_date
+                    and observation.get("source_status") == "complete"
+                    and height is not None and height <= 100):
+                return _EmotionHeightPoint(source_date, height, "complete",
+                    str(observation.get("source") or ""), str(observation.get("recovered_at") or ""))
         return _EmotionHeightPoint(source_date, None, "missing")
     event = payload.get("height_breakthrough")
     if not isinstance(event, Mapping):
@@ -8326,6 +8602,7 @@ def _load_emotion_height_points(
     report_date: str,
     archive_dir: str | os.PathLike[str] | None,
     open_dates: Sequence[str] | None = None,
+    daily_dir: str | os.PathLike[str] | None = None,
 ) -> tuple[list[_EmotionHeightPoint], str]:
     """按最近 20 个开放日汇总情绪日报；不可判日期保留为空点。"""
 
@@ -8367,10 +8644,19 @@ def _load_emotion_height_points(
         _emotion_height_point(payloads.get(source_date), source_date)
         for source_date in sample_dates
     ]
+    if daily_dir is not None:
+        from services.emotion_leader.height import load_current_height_history
+        recovery_root = Path(archive_dir).parent / "emotion-height-history" if archive_dir is not None else None
+        for index, point in enumerate(points):
+            if point.height is not None:
+                continue
+            observation = load_current_height_history(daily_dir, recovery_root, point.source_date)
+            points[index] = _emotion_height_point(
+                {"date": point.source_date, "current_height": observation}, point.source_date)
     source_status = "complete"
     if (
         not points
-        or points[-1].source_date != report_date
+        or (open_dates is None and points[-1].source_date != report_date)
         or any(point.source_status != "complete" for point in points)
     ):
         source_status = "partial"
@@ -8387,6 +8673,8 @@ def load_emotion_open_dates(
     if not source.is_file():
         return None
     try:
+        from services.review_calendar import load_review_context
+        fact_date, _context = load_review_context(source, report_date)
         connection = sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)
         try:
             rows = connection.execute(
@@ -8401,13 +8689,14 @@ def load_emotion_open_dates(
             ).fetchall()
         finally:
             connection.close()
-    except sqlite3.Error:
+    except (sqlite3.Error, ValueError, TypeError, OSError):
         return None
     dates = [row[0] for row in rows]
     if (
         len(dates) < EMOTION_HEIGHT_CHART_MIN_POINTS
         or any(not isinstance(value, str) or not _valid_date(value) for value in dates)
         or len(dates) != len(set(dates))
+        or dates[0] != fact_date
     ):
         return None
     return tuple(reversed(dates))
@@ -8487,9 +8776,12 @@ def _render_emotion_height_chart(
         '<tr '
         f'data-source-date="{escape(point.source_date)}" '
         f'data-point-status="{"ok" if point.height is not None else "missing"}" '
-        f'data-height="{"" if point.height is None else point.height}">'
+        f'data-height="{"" if point.height is None else point.height}" '
+        f'data-height-source="{escape(point.source)}" data-recovered-at="{escape(point.recovered_at)}" '
+        '>'
         f'<td>{escape(point.source_date)}</td><td>{"—（缺失）" if point.height is None else f"{point.height}板"}</td>'
-        f'<td>{"完整" if point.height is not None else "不可判"}</td></tr>'
+        f'<td>{"完整" if point.height is not None else "不可判"}'
+        f'{"；历史补采 " + escape(point.recovered_at[:10]) if point.recovered_at else ""}</td></tr>'
         for point in points
     )
     start_date = points[0].source_date
@@ -8502,7 +8794,7 @@ def _render_emotion_height_chart(
     data-source-status="{escape(source_status)}" data-start-date="{escape(start_date)}"
     data-end-date="{escape(end_date)}" data-point-count="{len(valid_points)}"
     data-sample-count="{len(points)}" data-lookback-open-days="{EMOTION_HEIGHT_CHART_MAX_SAMPLES}"
-    data-source="emotion-leader:daily-json-archive">
+    data-source="{"emotion-leader:validated-limit-history" if any(p.source for p in points) else "emotion-leader:daily-json-archive"}">
   <figcaption><strong>最近非 ST 最高连板高度</strong><span>{escape(start_date)} 至 {escape(end_date)} · {len(valid_points)}/{len(points)} 个有效交易日 · 数据状态：{escape(source_status)}</span></figcaption>
   <p>[事实] 每点取当日非 ST 二板及以上股票的最高连板数；确认无符合项时 0 才是 0，缺失数据不按 0 补齐。{escape(gap_text)}。</p>
   <svg viewBox="0 0 960 340" role="img" aria-labelledby="emotion-height-chart-title emotion-height-chart-desc">
@@ -9298,9 +9590,7 @@ def _load_style_shock_snapshot(
     if status not in {"ok", "partial"} or event_count is None or event_count <= 0:
         return {
             "date": report_date,
-            "status": status
-            if status in {"partial", "source_failed"}
-            else "source_failed",
+            "status": status if status in {"partial", "source_failed"} else "source_failed",
             "event_count": event_count,
             "horizons": {},
             "errors": [f"{source.name}: 事件数或完整状态无效"],
@@ -9314,15 +9604,7 @@ def _load_style_shock_snapshot(
     )
     horizons: dict[str, dict[str, object]] = {}
     for match in row_re.finditer(text):
-        (
-            horizon,
-            sample,
-            median_value,
-            mean_value,
-            positive,
-            denominator,
-            shown_rate,
-        ) = match.groups()
+        horizon, sample, median_value, mean_value, positive, denominator, shown_rate = match.groups()
         sample_count = int(sample)
         positive_count = int(positive)
         denominator_count = int(denominator)
@@ -9587,16 +9869,30 @@ def _load_style_low_price_snapshot(
     }
 
 
-
 def load_style_market_effect(
     daily_root: str | os.PathLike[str] | None,
     shock_report: str | os.PathLike[str] | None,
     report_date: str,
     *,
     report_is_open: bool | None = None,
+    trade_db_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, object]:
     """装载④风格固定模块：板型/低价股来自盘后 YAML，异动来自同日报告。"""
 
+    low_price = _load_style_low_price_snapshot(daily_root, report_date)
+    fact_date = report_date
+    if trade_db_path is not None:
+        from services.review_visual_context import load_visual_context
+        fact_date = _market_fact_date(report_date, load_visual_context(trade_db_path, report_date))
+        from services.review_calendar import load_review_context
+        try:
+            low_price_date, context = load_review_context(trade_db_path, report_date)
+            if context is not None:
+                low_price = {**_load_style_low_price_snapshot(daily_root, low_price_date),
+                             "review_context": context}
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            low_price = {"date": report_date, "status": "source_failed",
+                         "errors": ["低价股复盘日历未核验，不跨日猜测"]}
     return {
         "schema": STYLE_MARKET_EFFECT_SCHEMA,
         "report_date": report_date,
@@ -9605,8 +9901,8 @@ def load_style_market_effect(
             report_date,
             report_is_open,
         ),
-        "low_price": _load_style_low_price_snapshot(daily_root, report_date),
-        "shock": _load_style_shock_snapshot(shock_report, report_date),
+        "shock": _load_style_shock_snapshot(shock_report, fact_date),
+        "low_price": low_price,
     }
 
 
@@ -9668,6 +9964,11 @@ def _render_style_low_price_effect(
 </div>'''
 
     snapshot = payload.get("low_price") if isinstance(payload, Mapping) else None
+    from services.review_calendar import review_fact_date
+    try:
+        fact_date = review_fact_date(snapshot, report_date)
+    except (ValueError, TypeError, KeyError):
+        return missing_fragment("source_failed")
     status = (
         str(snapshot.get("status") or "source_failed")
         if isinstance(snapshot, Mapping)
@@ -9680,7 +9981,7 @@ def _render_style_low_price_effect(
     low_price = snapshot.get("low_price")
     bands = snapshot.get("bands")
     if (
-        str(snapshot.get("date") or "") != report_date
+        str(snapshot.get("date") or "") != fact_date
         or not isinstance(market, Mapping)
         or not isinstance(low_price, Mapping)
         or not isinstance(bands, Mapping)
@@ -9724,8 +10025,20 @@ def _render_style_low_price_effect(
         return missing_fragment(status)
 
     partial_note = "本模块为部分覆盖，缺口见数据缺口。" if status == "partial" else ""
+    history_open = history_close = ""
+    calendar_attr = ''
+    if fact_date != report_date:
+        calendar_attr = 'data-review-calendar="closed"'
+        history_open = (
+            f'<p>[事实] 截至{fact_date[5:]}：{int(low_price["sample_count"])}只，中位'
+            f'{_style_low_price_signed_pct(low_price["pct_chg_median"])}，上涨率'
+            f'{_style_low_price_rate_pct(low_price["advance_rate"])}；{report_date[5:]}休市，展示历史。</p>'
+            f'<details class="evidence" data-as-of="{fact_date}" data-items="4">'
+            '<summary>完整统计与口径（4组）</summary>'
+            f'<p>[事实] 报告日{report_date}休市，不新增当日统计；以下事实日期为{fact_date}，状态{status}。</p>')
+        history_close = '</details>'
     html = f'''<div class="style-low-price-effect" data-style-low-price-effect="v1"
-    data-as-of="{escape(report_date)}" data-reviewed-through="{escape(report_date)}"
+    data-as-of="{escape(fact_date)}" data-reviewed-through="{escape(report_date)}" {calendar_attr}
     data-source-status="{status}" data-definition-version="v1"
     data-low-price-max-yuan="10.0" data-very-low-price-max-yuan="5.0"
     data-market-sample-count="{int(market['sample_count'])}"
@@ -9734,13 +10047,13 @@ def _render_style_low_price_effect(
     data-amount-share-pct="{"unavailable" if amount_share is None else f'{float(amount_share):.2f}'}"
     {low_attrs} {band_attrs}>
   <h3>低价股赚钱效应 · 收盘价≤10元</h3>
+  {history_open}
   <p><strong>[事实] 低价股赚钱效应：</strong>样本{int(low_price['sample_count'])}只，中位{_style_low_price_signed_pct(low_price['pct_chg_median'])}、均值{_style_low_price_signed_pct(low_price['pct_chg_mean'])}、上涨率{_style_low_price_rate_pct(low_price['advance_rate'])}；全市场中位{_style_low_price_signed_pct(market['pct_chg_median'])}，中位超额{float(low_price['median_excess_vs_market_pp']):+.2f}个百分点；{amount_text}；≥5%占{_style_low_price_rate_pct(low_price['strong_gain_rate'])}、≤-5%占{_style_low_price_rate_pct(low_price['strong_loss_rate'])}、{'、'.join(limit_texts)}。</p>
   <p><strong>[事实] 价格分层：</strong>{band_visible}。口径为当日未复权收盘价、沪深北A股剔除ST/退市及沪深B股、个股等权。{partial_note}</p>
+  {history_close}
 </div>'''
-
     from services.review_style_charts import low_price as render_low_price_chart
     return render_low_price_chart(html, snapshot, report_date)
-
 
 
 def _render_style_shock_feedback(
@@ -9819,12 +10132,13 @@ def _render_style_shock_feedback(
 def _render_style_market_effect(
     payload: Mapping[str, object] | None,
     report_date: str,
+    *,
+    fact_date: str | None = None,
 ) -> str:
     market = payload.get("market") if isinstance(payload, Mapping) else None
     shock = payload.get("shock") if isinstance(payload, Mapping) else None
-    low_price = payload.get("low_price") if isinstance(payload, Mapping) else None
     shock_fragment = _render_style_shock_feedback(
-        shock if isinstance(shock, Mapping) else {}, report_date
+        shock if isinstance(shock, Mapping) else {}, fact_date or report_date
     )
     if not isinstance(market, Mapping):
         market = {}
@@ -9837,10 +10151,9 @@ def _render_style_market_effect(
         or not isinstance(history, list)
         or not history
     ):
-        normalized = "partial" if status == "partial" else "source_failed"
         return f'''<div class="style-market-effect" data-style-market-effect="missing-data"
     data-as-of="{escape(report_date)}" data-reviewed-through="{escape(report_date)}"
-    data-source-status="{normalized}">
+    data-source-status="source_failed">
   <h3>风格化赚钱效应 · 板型与反馈</h3>
   <p>{STYLE_MARKET_EFFECT_MISSING_TEXT}</p>
   {shock_fragment}
@@ -9849,26 +10162,26 @@ def _render_style_market_effect(
     as_of = str(market.get("as_of") or "")
     board = current.get("board")
     if not _valid_date(as_of) or not isinstance(board, Mapping):
-        return _render_style_market_effect(None, report_date)
+        return _render_style_market_effect(None, report_date, fact_date=fact_date)
     count = _style_exact_nonnegative_int(current.get("count"))
     first = _style_exact_nonnegative_int(current.get("first"))
     continuation = _style_exact_nonnegative_int(current.get("continuation"))
     max_height = _style_exact_nonnegative_int(current.get("max_height"))
     if None in {count, first, continuation, max_height}:
-        return _render_style_market_effect(None, report_date)
+        return _render_style_market_effect(None, report_date, fact_date=fact_date)
 
     board_attrs: list[str] = []
     board_visible: list[str] = []
     for width in STYLE_BOARD_WIDTHS:
         item = board.get(str(width))
         if not isinstance(item, Mapping):
-            return _render_style_market_effect(None, report_date)
+            return _render_style_market_effect(None, report_date, fact_date=fact_date)
         values = {
             key: _style_exact_nonnegative_int(item.get(key))
             for key in ("count", "first", "continuation", "max_height")
         }
         if any(value is None for value in values.values()):
-            return _render_style_market_effect(None, report_date)
+            return _render_style_market_effect(None, report_date, fact_date=fact_date)
         board_attrs.extend(
             f'data-board-{width}-{key.replace("_", "-")}="{value}"'
             for key, value in values.items()
@@ -9880,20 +10193,12 @@ def _render_style_market_effect(
 
     bse = current.get("bse")
     if not isinstance(bse, list):
-        return _render_style_market_effect(None, report_date)
+        return _render_style_market_effect(None, report_date, fact_date=fact_date)
     displayed = bse[:STYLE_MARKET_EFFECT_MAX_BSE_DISPLAY]
-    bse_codes = [
-        str(item.get("code") or "")
-        for item in displayed
-        if isinstance(item, Mapping)
-    ]
-    bse_names = [
-        str(item.get("name") or "")
-        for item in displayed
-        if isinstance(item, Mapping)
-    ]
+    bse_codes = [str(item.get("code") or "") for item in displayed if isinstance(item, Mapping)]
+    bse_names = [str(item.get("name") or "") for item in displayed if isinstance(item, Mapping)]
     if len(bse_codes) != len(displayed) or len(bse_names) != len(displayed):
-        return _render_style_market_effect(None, report_date)
+        return _render_style_market_effect(None, report_date, fact_date=fact_date)
 
     history_dates: list[str] = []
     history_totals: list[str] = []
@@ -9906,7 +10211,7 @@ def _render_style_market_effect(
     history_visible: list[str] = []
     for item in history:
         if not isinstance(item, Mapping):
-            return _render_style_market_effect(None, report_date)
+            return _render_style_market_effect(None, report_date, fact_date=fact_date)
         source_date = str(item.get("date") or "")
         total_value = _style_exact_nonnegative_int(item.get("limit_up_count"))
         first_value = _style_exact_nonnegative_int(item.get("first_board_count"))
@@ -9929,7 +10234,7 @@ def _render_style_market_effect(
             or sum(int(value) for value in board_values.values()) != total_value
             or board_values[30] != bse_value
         ):
-            return _render_style_market_effect(None, report_date)
+            return _render_style_market_effect(None, report_date, fact_date=fact_date)
         history_dates.append(source_date)
         history_totals.append(str(total_value))
         history_first.append(str(first_value))
@@ -9946,8 +10251,7 @@ def _render_style_market_effect(
     bse_text = (
         "本日无北交所涨停"
         if not bse_names
-        else "北交所涨停："
-        + "、".join(
+        else "北交所涨停：" + "、".join(
             f"{escape(name)}（{escape(code)}）"
             for name, code in zip(bse_names, bse_codes)
         )
@@ -9961,19 +10265,18 @@ def _render_style_market_effect(
     data-highest-board="{max_height}" {" ".join(board_attrs)}
     data-bse-count="{board30['count']}" data-bse-first="{board30['first']}"
     data-bse-continuation="{board30['continuation']}" data-bse-max-height="{board30['max_height']}"
-    data-bse-displayed-count="{len(displayed)}" data-bse-codes="{escape(','.join(bse_codes), quote=True)}"
-    data-bse-names="{escape('|'.join(bse_names), quote=True)}"
-    data-history-samples="{len(history_dates)}" data-history-dates="{','.join(history_dates)}"
-    data-limit-up-series="{','.join(history_totals)}" data-first-board-series="{','.join(history_first)}"
-    data-consecutive-board-series="{','.join(history_continuation)}"
-    data-board-10-series="{','.join(history_board[10])}" data-board-20-series="{','.join(history_board[20])}"
-    data-board-30-series="{','.join(history_board[30])}" data-bse-series="{','.join(history_bse)}">
+    data-bse-displayed-count="{len(displayed)}" data-bse-codes="{escape(",".join(bse_codes), quote=True)}"
+    data-bse-names="{escape("|".join(bse_names), quote=True)}"
+    data-history-samples="{len(history_dates)}" data-history-dates="{",".join(history_dates)}"
+    data-limit-up-series="{",".join(history_totals)}" data-first-board-series="{",".join(history_first)}"
+    data-consecutive-board-series="{",".join(history_continuation)}"
+    data-board-10-series="{",".join(history_board[10])}" data-board-20-series="{",".join(history_board[20])}"
+    data-board-30-series="{",".join(history_board[30])}" data-bse-series="{",".join(history_bse)}">
   <h3>风格化赚钱效应 · 板型与反馈</h3>
   <p><strong>[事实] 涨停宽度与连板延续{escape(as_of_note)}：</strong>非ST涨停{count}只，首板{first}只、连板{continuation}只，最高{max_height}板；{'；'.join(board_visible)}。</p>
   <p><strong>[事实] 北交所 / 30cm：</strong>{bse_text}；最近{len(history_dates)}份可用盘后归档按“总涨停/首板/连板/10cm/20cm/30cm”为 {'，'.join(history_visible)}。</p>
   {shock_fragment}
 </div>'''
-
     from services.review_style_charts import market_effect
     return market_effect(html, market, shock if isinstance(shock, Mapping) else {}, report_date)
 
@@ -9985,34 +10288,18 @@ def _style_market_effect_ops_fragments(
     shock = payload.get("shock") if isinstance(payload, Mapping) else None
     low_price = payload.get("low_price") if isinstance(payload, Mapping) else None
     fragments: list[str] = []
-    market_status = (
-        str(market.get("status") or "source_failed")
-        if isinstance(market, Mapping)
-        else "source_failed"
-    )
+    market_status = str(market.get("status") or "source_failed") if isinstance(market, Mapping) else "source_failed"
     if market_status in {"source_failed", "partial"}:
         errors = market.get("errors") if isinstance(market, Mapping) else []
-        reason = (
-            str(errors[0])
-            if isinstance(errors, list) and errors
-            else "盘后板型归档不可判"
-        )
+        reason = str(errors[0]) if isinstance(errors, list) and errors else "盘后板型归档不可判"
         fragments.append(
             '<p data-style-market-effect-ops="gap">[事实] '
             f"涨停宽度、连板延续与北交所数据不完整：{escape(reason[:240])}。</p>"
         )
-    shock_status = (
-        str(shock.get("status") or "source_failed")
-        if isinstance(shock, Mapping)
-        else "source_failed"
-    )
+    shock_status = str(shock.get("status") or "source_failed") if isinstance(shock, Mapping) else "source_failed"
     if shock_status in {"source_failed", "partial"}:
         errors = shock.get("errors") if isinstance(shock, Mapping) else []
-        reason = (
-            str(errors[0])
-            if isinstance(errors, list) and errors
-            else "严重异动反馈不可判"
-        )
+        reason = str(errors[0]) if isinstance(errors, list) and errors else "严重异动反馈不可判"
         fragments.append(
             '<p data-style-shock-feedback-ops="gap">[事实] '
             f"严重异动反馈数据不完整：{escape(reason[:240])}。</p>"
@@ -10353,6 +10640,12 @@ def _checked_visual_context(payload, report_date):
     return validate_visual_context(payload, report_date)
 
 
+def _market_fact_date(report_date, context=None):
+    """Only a verified complete closed-day window authorizes historical market facts."""
+    checked = _checked_visual_context(context, report_date)
+    return checked['fact_date'] if checked['status'] == 'complete' else report_date
+
+
 def attach_visual_context(html, report_date, context):
     context = _checked_visual_context(context, report_date)
     content = json.dumps(context, ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c')
@@ -10439,29 +10732,31 @@ def render_report(
     emotion_leader_report: Mapping[str, object] | None = None,
     emotion_history_dir: str | os.PathLike[str] | None = None,
     emotion_open_dates: Sequence[str] | None = None,
-    daily_dir: str | os.PathLike[str] | None = None,
-    fx_history_dir: str | os.PathLike[str] | None = None,
+    index_intraday_manifest: Mapping[str, object] | None = None,
     style_market_effect: Mapping[str, object] | None = None,
+    fx_history_dir: str | os.PathLike[str] | None = None,
+    fx_daily_dir: str | os.PathLike[str] | None = None,
     include_legacy_sections: bool = False,
+    board_break_report: str | None = None,
+    calendar_window: dict | None = None,
     feedback_trends: dict | None = None,
     consecutive_pool_trend: dict | None = None,
     sector_adjustment_risk: dict | None = None,
+    delivery_window: dict | None = None,
     sector_increment: dict | None = None,
     trend_review_evidence: dict | None = None,
+    followup_db_path: str | os.PathLike[str] | None = None,
     capacity_trend_db_path: str | os.PathLike[str] | None = None,
     strong_stock_feedback: dict | None = None,
     strong_stock_history: dict | None = None,
-    sector_core_linkage: dict | None = None,
     index_repair: dict | None = None,
     theme_launch: dict | None = None,
     theme_feedback: dict | None = None,
-    market_strength_report: dict | None = None,
-    zhong_prefix_effect: dict | None = None,
     market_snapshot: dict | None = None,
     visual_context: dict | None = None,
     teacher_anchors: dict | None = None,
-    index_intraday_manifest: dict | None = None,
-    board_break_report: str | None = None,
+    market_strength_report: dict | None = None,
+    zhong_prefix_effect: dict | None = None,
 ) -> str:
     """读取固定 chunk，包裹静态阅读器外壳并返回 HTML 字符串。
 
@@ -10470,6 +10765,7 @@ def render_report(
     """
 
     _validate_date(report_date)
+    fact_date = _market_fact_date(report_date, visual_context)
     tmp_path = Path(tmp_dir)
     chunk_order = CHUNK_ORDER if include_legacy_sections else CURRENT_CHUNK_ORDER
     chunks: dict[str, str] = {}
@@ -10536,10 +10832,21 @@ def render_report(
     from analyzers.strong_stock_feedback import render_html as render_strong_feedback
     if any(re.search(r"\bdata-(?:strong-stock-feedback|strong-feedback-history)\b", body, re.I) for body in chunks.values()):
         raise ReportValidationError("duplicate_strong_stock_feedback", "昨日涨停股反馈由组装器只读生成", section="s3")
-    strong_fragment, strong_gap = render_strong_feedback(strong_stock_feedback, report_date, history=strong_stock_history)
+    strong_fragment, strong_gap = render_strong_feedback(strong_stock_feedback, fact_date, history=strong_stock_history)
     chunks['s456'] = _inject_section_fragment(chunks['s456'], 's3', strong_fragment)
     if strong_gap:
         chunks['s8ops'] = _inject_section_fragment(chunks['s8ops'], 'ops', '<p>[事实] '+escape(strong_gap)+'</p>')
+
+    if any(re.search(r"\bdata-market-followup\b", body, re.I) for body in chunks.values()):
+        raise ReportValidationError("duplicate_market_followup", "盘面跟踪由组装器只读生成", section="s2")
+    if followup_db_path is not None:
+        from services.market_followup.report import review_fragment
+        follow_html, follow_gap = review_fragment(fact_date, followup_db_path)
+        if follow_html:
+            chunks["s2"] = _inject_section_fragment(chunks["s2"], "s2", follow_html)
+        if follow_gap:
+            chunks["s8ops"] = _inject_section_fragment(chunks["s8ops"], "ops",
+                "<p>[事实] 盘面跟踪 " + escape(follow_gap) + "，各项覆盖见②。</p>")
 
     from analyzers.theme_launch import render_html as render_theme_launch
     if any(re.search(r"\bdata-theme-launch\b", body, re.I) for body in chunks.values()):
@@ -10567,20 +10874,15 @@ def render_report(
         if feedback_gap:
             chunks['s8ops'] = _inject_section_fragment(chunks['s8ops'], 'ops', '<p>[事实] '+escape(feedback_gap)+'</p>')
 
-    from analyzers.sector_core_linkage import render_html as render_core_linkage
+    # 2026-11-05 用户停用展示；旧归档的来源核验仍由 validate_report 保留。
     if any(re.search(r"\bdata-sector-core-linkage\b", body, re.I) for body in chunks.values()):
-        raise ReportValidationError("duplicate_sector_core_linkage", "核心联动由正式组装器生成", section="s2")
-    if sector_core_linkage is not None:
-        linkage_fragment, linkage_gap = render_core_linkage(sector_core_linkage, report_date)
-        chunks['s2'] = _inject_section_fragment(chunks['s2'], 's2', linkage_fragment)
-        if linkage_gap:
-            chunks['s8ops'] = _inject_section_fragment(chunks['s8ops'], 'ops', '<p>[事实] 板块核心联动缺口：'+escape(linkage_gap)+'</p>')
+        raise ReportValidationError("retired_sector_core_linkage", "板块核心联动已停用，请移除旧分块", section="s2")
 
     from services.emotion_leader.wave_evidence import render_html as render_wave_evidence
     if any(re.search(r"\bdata-wave-evidence\b", body, re.I) for body in chunks.values()):
         raise ReportValidationError("duplicate_wave_evidence", "波段证据卡由正式组装器生成", section="s3")
     if emotion_leader_report is not None:
-        wave_fragment, wave_gap = render_wave_evidence(emotion_leader_report, report_date)
+        wave_fragment, wave_gap = render_wave_evidence(emotion_leader_report, fact_date)
         chunks['s456'] = _inject_section_fragment(chunks['s456'], 's3', wave_fragment)
         if wave_gap:
             chunks['s8ops'] = _inject_section_fragment(chunks['s8ops'], 'ops', '<p>[事实] '+escape(wave_gap)+'</p>')
@@ -10598,7 +10900,7 @@ def render_report(
     if any(re.search(r"\bdata-market-strength\b", body, re.I) for body in chunks.values()):
         raise ReportValidationError("duplicate_market_strength", "涨跌广度由正式组装器生成", section="s2")
     if market_strength_report is not None:
-        strength_fragment, strength_gap = render_market_strength(market_strength_report, report_date)
+        strength_fragment, strength_gap = render_market_strength(market_strength_report, fact_date)
         chunks['s2'] = _inject_section_fragment(chunks['s2'], 's2', strength_fragment)
         if strength_gap:
             chunks['s8ops'] = _inject_section_fragment(chunks['s8ops'], 'ops', '<p>[事实] '+escape(strength_gap)+'</p>')
@@ -10606,12 +10908,15 @@ def render_report(
     from services.volume_concentration.capacity_trend import read_snapshot, render_html as render_capacity_trend
     if any(re.search(r"\bdata-capacity-trend\s*=", body, re.I) for body in chunks.values()):
         raise ReportValidationError("duplicate_capacity_trend", "成交榜容量趋势由组装器只读生成", section="s2")
-    capacity_snapshot = (read_snapshot(report_date, capacity_trend_db_path)
-                         if capacity_trend_db_path is not None else read_snapshot(report_date))
+    capacity_snapshot = (read_snapshot(fact_date, capacity_trend_db_path)
+                         if capacity_trend_db_path is not None else read_snapshot(fact_date))
     capacity_fragment, capacity_gap = render_capacity_trend(capacity_snapshot)
     chunks["s2"] = _inject_section_fragment(chunks["s2"], "s2", capacity_fragment)
     if capacity_gap:
         chunks["s8ops"] = _inject_section_fragment(chunks["s8ops"], "ops", '<p>[事实] '+escape(capacity_gap)+'；缺失不补零。</p>')
+
+    if any(re.search(r"\bdata-index-futures-delivery(?:-brief)?\s*=", body, re.I) for body in chunks.values()):
+        raise ReportValidationError("duplicate_index_futures_delivery", "股指期货交割提醒由组装器统一生成，chunk不得自行注入", section="s6")
 
     from services.sector_adjustment_risk.renderer import render as render_sector_risk
     if any(re.search(r"\bdata-sector-adjustment-risk\s*=", body, re.I) for body in chunks.values()):
@@ -10640,12 +10945,11 @@ def render_report(
     chunks["s456"] = _inject_section_fragment(chunks["s456"], "s3", feedback_fragment)
     for gap in feedback_gaps:
         chunks["s8ops"] = _inject_section_fragment(chunks["s8ops"], "ops", f'<p>[事实] {escape(gap)}；缺失不补零。</p>')
-    fact_date = (visual_context or {}).get("fact_date") or report_date
     from services.review_post_asset_quotes import render as render_post_asset_quotes
 
     if any("data-post-asset-quotes" in body for body in chunks.values()):
         raise ReportValidationError("duplicate_post_asset_quotes", "盘后报价由组装器从归档生成", section="s1")
-    asset_fragment, asset_gaps = render_post_asset_quotes(daily_dir or (_repo_root() / "daily"), fact_date)
+    asset_fragment, asset_gaps = render_post_asset_quotes(fx_daily_dir or (_repo_root() / "daily"), fact_date)
     if asset_fragment:
         chunks["s1"], count = re.subn(
             r"""(<(table|p)\b[^>]*\bdata-cross-asset-context\s*=\s*["'](?:v1|missing-data)["'][^>]*>.*?</\2\s*>)""",
@@ -10679,12 +10983,16 @@ def render_report(
         _validate_index_intraday_manifest_payload(
             index_intraday_payload, report_date
         )
-    if "data-index-intraday-structure=" in chunks["s1"]:
-        raise ReportValidationError("duplicate_index_intraday_structure", "指数分钟结构由组装器生成", section="s1")
     if "data-rmb-fx-chart=" in chunks["s1"]:
         raise ReportValidationError(
             "duplicate_rmb_fx_chart",
             "s1 的人民币外汇图由组装器统一生成，chunk 不得自行注入",
+            section="s1",
+        )
+    if "data-index-intraday-structure=" in chunks["s1"]:
+        raise ReportValidationError(
+            "duplicate_index_intraday_structure",
+            "s1 的六指数15/30/60分钟结构由组装器统一生成，chunk不得自行注入",
             section="s1",
         )
     if "data-emotion-leader=" in chunks["s456"]:
@@ -10718,25 +11026,58 @@ def render_report(
     ):
         raise ReportValidationError(
             "duplicate_style_market_effect",
-            "s4 的板型、低价股与严重异动反馈模块由组装器统一生成，chunk 不得自行注入",
+            "s4 的板型、低价股与严重异动摘要由组装器统一生成，chunk 不得自行注入",
             section="s4",
         )
 
+    if calendar_window is not None:
+        from services.calendar_report import (
+            refresh_event_ops, render_event_window, replace_event_window,
+        )
+
+        event_fragment, event_ops = render_event_window(calendar_window)
+        chunks["s456"] = replace_event_window(chunks["s456"], event_fragment)
+        chunks["s8ops"] = refresh_event_ops(chunks["s8ops"], event_ops)
+
+    from services.index_futures_delivery import render_delivery_window
+
+    delivery_fragment, delivery_brief, delivery_gap = render_delivery_window(delivery_window, report_date)
+    chunks["s456"] = _inject_section_fragment(chunks["s456"], "s6", delivery_fragment)
+    if delivery_brief:
+        # 速览历史模板使用 div，正文使用 section；插在唯一标题后，不匹配嵌套 div 结尾。
+        chunks["head"], count = re.subn(
+            r'(<(?:div|section)\b[^>]*\bid=["\']tldr["\'][^>]*>\s*<h2\b[^>]*>.*?</h2>)',
+            lambda match: match.group(1) + delivery_brief,
+            chunks["head"], flags=re.I | re.S,
+        )
+        if count != 1:
+            raise ReportValidationError("invalid_injection_target", "交割提醒要求唯一速览标题", section="tldr")
+    if delivery_gap:
+        chunks["s8ops"] = _inject_section_fragment(chunks["s8ops"], "ops", delivery_gap)
+
     fx_points, fx_status = _load_fx_chart_points(
-        chunks["s1"], report_date, fx_history_dir
+        chunks["s1"], report_date, fx_history_dir, fx_daily_dir
     )
     chunks["s1"] = _inject_section_fragment(
         chunks["s1"],
         "s1",
         _render_fx_chart(fx_points, report_date, fx_status),
     )
-    chunks["s1"] = _inject_section_fragment(chunks["s1"], "s1", _render_index_intraday(index_intraday_payload, report_date))
+    chunks["s1"] = _inject_section_fragment(
+        chunks["s1"],
+        "s1",
+        _render_index_intraday(index_intraday_payload, report_date),
+    )
     if index_intraday_payload.get("status") != "complete":
-        chunks["s8ops"] = _inject_section_fragment(chunks["s8ops"], "ops", _index_intraday_ops_fragment(index_intraday_payload))
+        chunks["s8ops"] = _inject_section_fragment(
+            chunks["s8ops"],
+            "ops",
+            _index_intraday_ops_fragment(index_intraday_payload),
+        )
     chunks["s456"] = _inject_section_fragment(
         chunks["s456"],
         "s3",
-        _render_emotion_leader(emotion_leader_report, report_date),
+        _render_emotion_leader(emotion_leader_report, fact_date),
     )
     from services.emotion_leader.review_change import (
         build as build_emotion_change,
@@ -10744,13 +11085,13 @@ def render_report(
     )
     emotion_change = build_emotion_change(
         emotion_leader_report,
-        report_date,
+        fact_date,
         emotion_dir=emotion_history_dir,
-        daily_dir=daily_dir or (_repo_root() / "daily"),
+        daily_dir=fx_daily_dir,
     )
     emotion_change_fragment, emotion_change_gap = render_emotion_change(
         emotion_change,
-        report_date,
+        fact_date,
     )
     chunks["s456"] = _inject_section_fragment(
         chunks["s456"],
@@ -10765,9 +11106,10 @@ def render_report(
         )
     emotion_height_points, emotion_height_status = _load_emotion_height_points(
         emotion_leader_report,
-        report_date,
+        fact_date,
         emotion_history_dir,
         emotion_open_dates,
+        fx_daily_dir,
     )
     chunks["s456"] = _inject_section_fragment(
         chunks["s456"],
@@ -10781,12 +11123,12 @@ def render_report(
     chunks["s456"] = _inject_section_fragment(
         chunks["s456"],
         "s6",
-        _render_emotion_node(emotion_leader_report, report_date),
+        _render_emotion_node(emotion_leader_report, fact_date),
     )
     chunks["s456"] = _inject_section_fragment(
         chunks["s456"],
         "s4",
-        _render_style_market_effect(style_market_effect, report_date),
+        _render_style_market_effect(style_market_effect, report_date, fact_date=fact_date),
     )
     chunks["s456"] = _inject_section_fragment(
         chunks["s456"],
@@ -10905,22 +11247,21 @@ def write_report(
     *,
     capacity_manifest: dict | None = None,
     new_high_manifest: dict | None = None,
+    index_intraday_manifest: dict | None = None,
     exposure_context: ExposureValidationContext | None = None,
+    board_break_report: str | None = None,
     visual_identity_sources: dict | None = None,
-    wave_evidence_report: dict | None = None,
-    market_strength_report: dict | None = None,
-    zhong_prefix_effect: dict | None = None,
     market_snapshot: dict | None = None,
     visual_context: dict | None = None,
     teacher_anchors: dict | None = None,
-    index_intraday_manifest: dict | None = None,
-    style_market_effect: dict | None = None,
+    wave_evidence_report: dict | None = None,
     index_repair: dict | None = None,
     theme_launch: dict | None = None,
     theme_feedback: dict | None = None,
-    board_break_report: str | None = None,
+    market_strength_report: dict | None = None,
+    zhong_prefix_effect: dict | None = None,
 ) -> Path:
-    """带容量和滚动新高 sidecar 校验后原子落盘；失败时不写文件。"""
+    """带容量、滚动新高和指数分钟结构 sidecar 校验后原子落盘。"""
 
     if capacity_manifest is None:
         raise ReportValidationError(
@@ -10935,34 +11276,32 @@ def write_report(
             section="s5",
         )
     if index_intraday_manifest is None:
-        minute_blocks = _parse_report(html).structured_contracts["data-index-intraday-structure"]
-        if any(block.attrs.get("data-source-status") != "failed" for block in minute_blocks):
-            raise ReportValidationError("missing_index_intraday_manifest", "有效分钟结构须提供 sidecar 复核", section="s1")
+        raise ReportValidationError(
+            "missing_index_intraday_manifest",
+            "write_report 落盘必须显式提供指数分钟结构 sidecar",
+            section="s1",
+        )
     if board_break_report is None:
         parsed = _parse_report(html)
-        ranking = parsed.structured_contracts["data-board-break-ranking"]
-        if len(ranking) != 1:
-            raise ReportValidationError("invalid_board_break_ranking", "断板反包排名块缺失或重复", section="s3")
-        if ranking[0].value != "missing-data":
+        if parsed.structured_contracts["data-board-break-ranking"][0].value != "missing-data":
             raise ReportValidationError("missing_board_break_source", "有效断板反包榜落盘必须提供同日报告原文", section="s3")
     validate_report(
         html,
-        board_break_report=board_break_report,
         capacity_manifest=capacity_manifest,
         new_high_manifest=new_high_manifest,
         index_intraday_manifest=index_intraday_manifest,
         exposure_context=exposure_context,
+        board_break_report=board_break_report,
         visual_identity_sources=visual_identity_sources,
-        wave_evidence_report=wave_evidence_report,
-        market_strength_report=market_strength_report,
-        zhong_prefix_effect=zhong_prefix_effect,
         visual_context=visual_context,
         market_snapshot=market_snapshot,
         teacher_anchors=teacher_anchors,
-        style_market_effect=style_market_effect,
+        wave_evidence_report=wave_evidence_report,
         index_repair=index_repair,
         theme_launch=theme_launch,
         theme_feedback=theme_feedback,
+        market_strength_report=market_strength_report,
+        zhong_prefix_effect=zhong_prefix_effect,
     )
     return _atomic_write_report(html, output_path)
 
@@ -10979,7 +11318,6 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(description=__doc__)
-    parser.add_argument("--board-break-report", help="断板反包排名 Markdown；默认读取同事实日报告")
     parser.add_argument("tmp_dir", help="包含 7 个正式 HTML chunk 的临时目录")
     parser.add_argument("date", help="复盘交易日，YYYY-MM-DD")
     parser.add_argument(
@@ -10995,8 +11333,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="滚动新高 sidecar；省略时读取 TMP/new_high_<DATE>.json",
     )
     parser.add_argument(
+        "--index-intraday-manifest",
+        help="指数分钟结构 sidecar；省略时读取 TMP/index_intraday_<DATE>.json",
+    )
+    parser.add_argument(
         "--trade-db",
         help="只读市场/交易日历/组合事实库；省略时读取 data/trade.db",
+    )
+    parser.add_argument(
+        "--calendar-source",
+        help="只读宏观日程及抓取收据；省略时读取 tracking/calendar_auto.yaml",
     )
     parser.add_argument(
         "--emotion-leader-report",
@@ -11012,41 +11358,52 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--daily-dir",
-        help="盘后归档目录；省略时读取 daily，用于梳理最近板型与北交所反馈",
+        help="盘后 YAML 归档根目录；省略时读取 daily，用于④板型/北交所模块",
     )
     parser.add_argument(
         "--shock-feedback-report",
         help="严重异动反馈 Markdown；省略时读取 data/reports/shock-feedback/<DATE>.md",
     )
-    parser.add_argument("--index-intraday-manifest", help="指数分钟结构 sidecar；默认 TMP/index_intraday_<DATE>.json")
+    parser.add_argument(
+        "--board-break-report",
+        help="断板反包排名 Markdown；省略时读取 data/reports/board-break/<DATE>.md",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = _build_parser().parse_args(argv)
-        emotion_path = args.emotion_leader_report or (
-            _repo_root() / "data" / "reports" / "emotion-leader" / f"{args.date}.json"
-        )
-        emotion_report = load_emotion_leader_report(emotion_path, args.date)
-        emotion_history_dir = args.emotion_history_dir or Path(emotion_path).parent
         trade_db_path = args.trade_db or (_repo_root() / "data" / "trade.db")
         scripts_path = str(_repo_root() / "scripts")
         if scripts_path not in sys.path:
             sys.path.insert(0, scripts_path)
         from services.review_visual_context import load_visual_context
         visual_context = load_visual_context(trade_db_path, args.date)
+        fact_date = _market_fact_date(args.date, visual_context)
+        emotion_path = args.emotion_leader_report or (
+            _repo_root() / "data" / "reports" / "emotion-leader" / f"{fact_date}.json"
+        )
+        emotion_report = load_emotion_leader_report(emotion_path, fact_date)
+        emotion_history_dir = args.emotion_history_dir or Path(emotion_path).parent
+        from services.calendar_report import load_event_window
+        from services.index_futures_delivery import load_delivery_window
         from services.emotion_leader.suspensions import reconcile_report_file
-        from services.review_feedback_trends import load_feedback_trends
-        from services.sector_adjustment_risk.renderer import load as load_sector_risk
-        emotion_report = reconcile_report_file(emotion_report, trade_db_path, args.date)
+
+        emotion_report = reconcile_report_file(emotion_report, trade_db_path, fact_date)
         if emotion_report and "tracking_calendar" not in emotion_report:
             from services.emotion_leader.tracking import load_tracking_calendar
             try:
                 with sqlite3.connect(f"{Path(trade_db_path).resolve().as_uri()}?mode=ro", uri=True) as tracking_conn:
-                    emotion_report = {**emotion_report, "tracking_calendar": load_tracking_calendar(tracking_conn, args.date)}
+                    emotion_report = {**emotion_report, "tracking_calendar": load_tracking_calendar(tracking_conn, fact_date)}
             except sqlite3.Error:
                 pass
+
+        calendar_window = load_event_window(
+            args.calendar_source or (_repo_root() / "tracking" / "calendar_auto.yaml"),
+            trade_db_path,
+            args.date,
+        )
         emotion_open_dates = load_emotion_open_dates(trade_db_path, args.date)
         fx_history_dir = args.fx_history_dir or (
             _repo_root() / "data" / "reports"
@@ -11057,10 +11414,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         index_intraday_manifest = load_index_intraday_manifest(
             index_intraday_manifest_path, args.date, visual_context=visual_context
         )
-        fact_date = visual_context.get("fact_date") or args.date
-        board_break_report = load_board_break_report(args.board_break_report or (
-            _repo_root() / "data" / "reports" / "board-break" / f"{fact_date}.md"
-        ))
         daily_root = args.daily_dir or (_repo_root() / "daily")
         new_high_manifest_path = args.new_high_manifest or (
             Path(args.tmp_dir) / f"new_high_{args.date}.json"
@@ -11076,34 +11429,39 @@ def main(argv: Sequence[str] | None = None) -> int:
             / "data"
             / "reports"
             / "shock-feedback"
-            / f"{args.date}.md"
+            / f"{fact_date}.md"
         )
         style_market_effect = load_style_market_effect(
             daily_root,
             shock_feedback_report,
             args.date,
+            trade_db_path=trade_db_path,
             report_is_open=(
                 args.date in emotion_open_dates
                 if emotion_open_dates is not None
                 else None
             ),
         )
+        board_break_report = load_board_break_report(args.board_break_report or (
+            _repo_root() / "data" / "reports" / "board-break" / f"{fact_date}.md"
+        ))
+        from services.review_feedback_trends import load_feedback_trends
+        from services.sector_adjustment_risk.renderer import load_for_review as load_sector_risk
+
         feedback_trends = load_feedback_trends(daily_root, emotion_history_dir, trade_db_path, args.date)
         from services.review_consecutive_pool import load as load_consecutive_pool
         consecutive_pool_trend = load_consecutive_pool(daily_root, trade_db_path, args.date)
-        sector_risk = load_sector_risk(daily_root, _repo_root()/"data/reports/sector-adjustment-risk", args.date)
+        sector_risk = load_sector_risk(daily_root, _repo_root()/"data/reports/sector-adjustment-risk", args.date, trade_db_path)
         from analyzers.sector_increment import load_for_review as load_sector_increment
         sector_increment = load_sector_increment(daily_root, args.date, trade_db_path)
         from analyzers.strong_stock_feedback import load_snapshot as load_strong_feedback
-        strong_stock_feedback = load_strong_feedback(daily_root, args.date)
+        strong_stock_feedback = load_strong_feedback(daily_root, fact_date)
         from analyzers.strong_stock_feedback_history import build as build_strong_history
-        strong_stock_history = build_strong_history(daily_root, args.date, current=strong_stock_feedback, db_path=trade_db_path)
-        from analyzers.sector_core_linkage import build as build_core_linkage
-        sector_core_linkage = build_core_linkage(daily_root, args.date, db_path=trade_db_path)
+        strong_stock_history = build_strong_history(daily_root, fact_date, current=strong_stock_feedback, db_path=trade_db_path)
         from analyzers.zhong_prefix_effect import load_for_review as load_zhong_prefix
         zhong_prefix_effect = load_zhong_prefix(daily_root, args.date, trade_db_path)
         from analyzers.market_strength import load as load_market_strength
-        market_strength_report = load_market_strength(args.date, daily_dir=daily_root, db_path=trade_db_path)
+        market_strength_report = load_market_strength(fact_date, daily_dir=daily_root, db_path=trade_db_path)
         from analyzers.theme_launch import load_for_review as load_theme_launch
         theme_launch = load_theme_launch(daily_root, args.date, trade_db_path)
         from analyzers.theme_feedback import load_for_review as load_theme_feedback
@@ -11117,31 +11475,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         html = render_report(
             args.tmp_dir,
             args.date,
-            board_break_report=board_break_report,
             emotion_leader_report=emotion_report,
             emotion_history_dir=emotion_history_dir,
             emotion_open_dates=emotion_open_dates,
-            daily_dir=daily_root,
-            fx_history_dir=fx_history_dir,
+            index_intraday_manifest=index_intraday_manifest,
             style_market_effect=style_market_effect,
+            fx_history_dir=fx_history_dir,
+            fx_daily_dir=daily_root,
+            board_break_report=board_break_report,
+            calendar_window=calendar_window,
             feedback_trends=feedback_trends,
             consecutive_pool_trend=consecutive_pool_trend,
             sector_adjustment_risk=sector_risk,
+            delivery_window=load_delivery_window(trade_db_path, args.date),
             sector_increment=sector_increment,
             trend_review_evidence=trend_review_evidence,
+            followup_db_path=trade_db_path,
             capacity_trend_db_path=trade_db_path,
             strong_stock_feedback=strong_stock_feedback,
             strong_stock_history=strong_stock_history,
-            sector_core_linkage=sector_core_linkage,
             index_repair=index_repair,
             theme_launch=theme_launch,
             theme_feedback=theme_feedback,
-            market_strength_report=market_strength_report,
-            zhong_prefix_effect=zhong_prefix_effect,
             visual_context=visual_context,
             market_snapshot=market_snapshot,
             teacher_anchors=teacher_anchors,
-            index_intraday_manifest=index_intraday_manifest,
+            market_strength_report=market_strength_report,
+            zhong_prefix_effect=zhong_prefix_effect,
         )
         manifest_path = args.capacity_manifest or (
             Path(args.tmp_dir) / f"capacity_{args.date}.json"
@@ -11159,28 +11519,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         metrics = validate_report(
             html,
-            board_break_report=board_break_report,
+            followup_db_path=trade_db_path,
             capacity_manifest=capacity_manifest,
             new_high_manifest=new_high_manifest,
-            visual_identity_sources=visual_raw,
+            index_intraday_manifest=index_intraday_manifest,
             exposure_context=exposure_context,
+            board_break_report=board_break_report,
             sector_adjustment_risk=sector_risk,
             sector_increment=sector_increment,
             trend_review_evidence=trend_review_evidence,
+            style_market_effect=style_market_effect,
+            visual_identity_sources=visual_raw,
             strong_stock_feedback=strong_stock_feedback,
             strong_stock_history=strong_stock_history,
-            sector_core_linkage=sector_core_linkage,
             index_repair=index_repair,
             theme_launch=theme_launch,
             theme_feedback=theme_feedback,
-            market_strength_report=market_strength_report,
-            zhong_prefix_effect=zhong_prefix_effect,
-            wave_evidence_report=emotion_report,
             visual_context=visual_context,
             market_snapshot=market_snapshot,
             teacher_anchors=teacher_anchors,
-            index_intraday_manifest=index_intraday_manifest,
-            style_market_effect=style_market_effect,
+            market_strength_report=market_strength_report,
+            zhong_prefix_effect=zhong_prefix_effect,
+            wave_evidence_report=emotion_report,
         )
         output = args.output or (_repo_root() / "data" / "reports" / f"复盘_{args.date}.html")
         path = _atomic_write_report(html, output)

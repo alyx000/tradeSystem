@@ -356,7 +356,7 @@ class AntigravityStructuredRunner:
 
     def _read_cli_version(self, config: LlmCliConfig) -> str | None:
         if config.provider != "antigravity":
-            return "openai-responses-v1" if config.provider == "openai" else None
+            return {"openai": "openai-responses-v1", "lmstudio": "lmstudio-chat-v1"}.get(config.provider)
         try:
             completed = self._run_command(
                 [config.bin_path, "--version"],

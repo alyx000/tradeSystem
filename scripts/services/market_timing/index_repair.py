@@ -113,9 +113,11 @@ def validate(block, day, code):
 
 
 def load_for_review(db_path, report_date):
+    from services import review_due_market_conditions
     context = load_visual_context(db_path, report_date)
     day = context['fact_date']
-    result = dict(report_date=report_date, context=context, rows=[])
+    result = dict(report_date=report_date, context=context, rows=[],
+                  due_market_conditions=review_due_market_conditions.load(None, db_path, report_date))
     try:
         if day is None:
             raise ValueError(context['reason'])
@@ -181,5 +183,11 @@ def render_html(payload, report_date):
                 text += f"；剩余区间{_fmt(g['remaining_lower'])}—{_fmt(g['upper'])}"
             detail.append('<p>'+escape(text)+'。</p>')
         detail.append('<p>日线依据：'+escape('；'.join(f"{b['trade_date']} 开{b['open']} 高{b['high']} 低{b['low']} 收{b['close']}" for b in block['evidence']['bars']))+'</p>')
-    parts += [f'<details class="evidence" data-as-of="{escape(day)}" data-items="{max(1,len(detail))}"><summary>逐个缺口、MA20与日线来源（{max(1,len(detail))}项）</summary>', '<p>'+escape(NOTE)+'</p>', *detail, '</details></div>']
-    return ''.join(parts), ('指数缺口修复部分或全部未计算；'+ '；'.join(gaps)) if gaps else ''
+    parts += [f'<details class="evidence" data-as-of="{escape(day)}" data-items="{max(1,len(detail))}"><summary>逐个缺口、MA20与日线来源（{max(1,len(detail))}项）</summary>', '<p>'+escape(NOTE)+'</p>', *detail, '</details>']
+    gap_text = ('指数缺口修复部分或全部未计算；' + '；'.join(gaps)) if gaps else ''
+    if 'due_market_conditions' in payload:
+        from services import review_due_market_conditions
+        followup_html, followup_gaps = review_due_market_conditions.render(payload['due_market_conditions'], report_date)
+        parts.append(followup_html)
+        gap_text = '；'.join(filter(None, [gap_text, *followup_gaps]))
+    return ''.join(parts) + '</div>', gap_text

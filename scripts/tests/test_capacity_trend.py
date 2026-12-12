@@ -184,6 +184,13 @@ def test_daily_persist_dry_run_and_refresh_receipt(monkeypatch):
     assert first_record['source']['audit'] == first['audit']
     assert first['audit']['started_at'] <= first['audit']['collected_at']
     reg.fail = 'get_stock_adj_factor_range'
+    preserve_complete = ct.preserve_complete
+
+    def preserve_under_write_transaction(current, previous):
+        assert conn.in_transaction
+        return preserve_complete(current, previous)
+
+    monkeypatch.setattr(ct, 'preserve_complete', preserve_under_write_transaction)
     output = service.run_daily(conn, reg, reg.day, input_by='launchd')
     assert r'fallback\_preserved' in output and r'本次刷新source\_failed' in output
     refreshed = repo.get_concentration(conn, reg.day)
@@ -297,6 +304,7 @@ def test_formal_assembler_injects_into_sector_and_ops(tmp_path, monkeypatch):
     html = assembler.render_report(tmp_path, fixture.DATE)
     assert '000020.SZ' in html and 'partial' in html
     assert html.index('data-capacity-trend="v1"') < html.index('id="s3"')
+    assert 'data-evidence-kind="capacity-trend"' in html
     assembler.validate_report(html)
 
     # 显式库路径必须穿过render_report；不能因导入时默认库而混入另一份同日数据。

@@ -151,7 +151,7 @@ def test_official_assembler_owns_bank_card_in_section_two(tmp_path, observe):
     sector['bank_broker_intraday']=result
     _write_chunks(tmp_path,day)
     html=module.render_report(tmp_path,day,sector_increment=sector,
-                              capacity_trend_db_path=tmp_path/'empty.db', daily_dir=tmp_path/'daily',
+                              capacity_trend_db_path=tmp_path/'empty.db', fx_daily_dir=tmp_path/'daily',
                               emotion_history_dir=tmp_path/'emotion', fx_history_dir=tmp_path/'fx')
     assert html.count('data-bank-broker-intraday=')==1
     assert html.index('id="s2"') < html.index('data-bank-broker-intraday=') < html.index('id="s3"')

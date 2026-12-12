@@ -614,7 +614,7 @@ def _board_break_realization_content(
     ):
         return None
 
-    return {
+    content = {
         "source_connected_date": source_date,
         "break_date": break_date,
         "outcome_date": outcome_date,
@@ -624,6 +624,7 @@ def _board_break_realization_content(
         **result_counts,
         **rates,
     }
+    return content
 
 
 def _leader_objective_items(

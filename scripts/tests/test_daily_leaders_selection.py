@@ -15,6 +15,7 @@ def test_models_export_role_board_and_candidate_limits():
 
     assert getattr(models, "LEADER_ROLES", None) == {
         "趋势中军",
+        "容量领先",
         "连板核心",
         "前排活跃",
         "弹性前排",
@@ -74,7 +75,7 @@ def test_assign_fallback_roles_covers_four_roles_without_mutating_input():
 
     assert [item["fallback_role"] for item in assigned] == [
         "连板核心",
-        "趋势中军",
+        "容量领先",
         "弹性前排",
         "前排活跃",
     ]
@@ -199,7 +200,7 @@ def test_select_confirmation_candidates_preserves_fallback_role_from_full_review
     pool = selection.prepare_llm_review_pool(assigned, limit=1)
     selected, _ = selection.select_confirmation_candidates(pool)
 
-    assert [item["fallback_role"] for item in assigned] == ["趋势中军", "弹性前排"]
+    assert [item["fallback_role"] for item in assigned] == ["容量领先", "弹性前排"]
     assert [item["stock"] for item in pool] == ["20cm弹性票"]
     assert selected[0]["fallback_role"] == "弹性前排"
     assert selected[0]["leader_role"] == "弹性前排"

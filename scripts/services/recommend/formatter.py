@@ -9,7 +9,11 @@ from .market_views import Excerpt, excerpt_options, select_excerpts, short_text
 logger = logging.getLogger(__name__)
 
 # 红线关键词：LLM 输出中任一命中 → 整段 LLM 输出丢弃，降级到原始 core_view
-REDLINE_KEYWORDS = ("买入", "卖出", "目标价", "必涨", "满仓", "建仓", "止损位", "加仓", "空仓")
+#
+# 2026-07-25 用户裁定删除「不给仓位建议」红线，故移出纯仓位档位词：满仓 / 加仓 / 空仓。
+# 保留的三类仍受各自红线约束：买卖动作（买入/卖出/建仓）、价格目标（目标价/止损位）、
+# 确定性断言（必涨）。**改这里前先分清动的是哪条红线**——三条红线曾长期混在这一个元组里。
+REDLINE_KEYWORDS = ("买入", "卖出", "目标价", "必涨", "建仓", "止损位")
 
 
 def _industry_line(record: Catalyst) -> str:

@@ -153,7 +153,7 @@ function factorInputKey(formData: ReviewFormData, prefill: unknown): string {
   return JSON.stringify({
     steps: pickFactorScoringSteps(formData),
     prefill: prefill ?? null,
-  })
+  }, (key, value) => key === 'daily_leaders_readiness' ? undefined : value)
 }
 
 function reviewMutationErrorMessage(error: unknown, action: '保存' | '生成草稿'): string {
@@ -404,6 +404,7 @@ export default function ReviewWorkbench() {
     })
   }, [date, factorScoreMutation, formData, prefill])
 
+  const leadersReadiness = prefill?.market?.daily_leaders_readiness
   const currentFactorInputKey = factorInputKey(formData, prefill)
   const storedFactorScore = date ? factorScoreByDate[date] : undefined
   const factorScoreIsStale = Boolean(
@@ -460,6 +461,16 @@ export default function ReviewWorkbench() {
           </button>
         </div>
       </div>
+
+      {leadersReadiness && leadersReadiness.date === date && (leadersReadiness.state === 'archive_gap' || leadersReadiness.state === 'blocked') && (
+        <aside aria-label="每日最票来源状态" className="rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <strong className="mr-2">每日最票</strong>{leadersReadiness.state === 'blocked' ? '当晚等待已截止' : '盘后来源有缺口'}
+          {leadersReadiness.source && <span> · {leadersReadiness.source === 'sector_concept' ? '概念涨跌榜' : leadersReadiness.source}</span>}
+          {leadersReadiness.reason && <span> · {leadersReadiness.reason}</span>}
+          {leadersReadiness.attempts && <span> · 检查 {leadersReadiness.attempts} 次</span>}
+          <span>。最近通过就绪检查的定时稿为 {leadersReadiness.latest ?? '待核验'}。</span>
+        </aside>
+      )}
 
       {saveMutation.isSuccess && (
         <div className="bg-green-50 text-green-700 px-4 py-2 rounded text-sm">保存成功</div>

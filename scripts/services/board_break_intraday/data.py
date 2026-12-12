@@ -17,6 +17,8 @@ from utils import is_st_stock
 TZ = ZoneInfo('Asia/Shanghai')
 LIVE_COLLECTION_GRACE_SECONDS = 180
 MINUTE_RETRY_DELAY_SECONDS = 2
+MINUTE_FALLBACKS = (('sina', 'get_stock_minutes'), ('tdx', 'get_stock_minutes'),
+                    ('eastmoney', 'get_stock_trends'), ('eastmoney', 'get_stock_minutes'))
 
 
 class EvidenceError(ValueError):
@@ -448,12 +450,12 @@ class MarketSource:
                 if not self._retry_allowed(day, cutoff, mode, MINUTE_RETRY_DELAY_SECONDS):
                     break
                 time.sleep(MINUTE_RETRY_DELAY_SECONDS)
-            for name in ('sina','tdx','eastmoney'):
+            for name, method in MINUTE_FALLBACKS:
                 if (enforce_window or round_no == 2) and not self._retry_allowed(day, cutoff, mode):
                     attempts.append(dict(source=name, status='source_failed', reason='实时采集窗口已结束，未发起请求'))
                     break
-                provider = getattr(self,name,None)
-                if provider is None:
+                request = getattr(getattr(self,name,None),method,None)
+                if request is None:
                     continue
                 requested_at = self._minute_now().isoformat()
                 try:
@@ -467,11 +469,11 @@ class MarketSource:
                             except EvidenceError as exc:
                                 remember_partial(exc, 'tdx:get_security_bars:1min', rows, requested_at)
                                 raise
-                        fallback = provider.get_stock_minutes(
+                        fallback = request(
                             code, day, validate=validate_node,
                             can_request=lambda: not (enforce_window or round_no == 2) or self._retry_allowed(day, cutoff, mode))
                     else:
-                        fallback = provider.get_stock_minutes(code, day)
+                        fallback = request(code, day)
                 except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
                     attempts.append(dict(source=name, status='source_failed', reason=type(exc).__name__,
                                          attempt=round_no, requested_at=requested_at))

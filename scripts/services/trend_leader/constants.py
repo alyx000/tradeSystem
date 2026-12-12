@@ -1,5 +1,8 @@
 """趋势主升检测器阈值（O1 锁定默认；可经 CLI flag / config 覆盖，上线后用真实数据校准）。"""
 
+from utils.ma_position import MIN_LOOKBACK_NATURAL_DAYS
+
+
 # 首次涨停加速：近 N 交易日内除今日外无涨停
 FIRST_LIMIT_LOOKBACK_DAYS = 60
 
@@ -27,7 +30,10 @@ FAR_FROM_MA5_MIN_DEVIATION = 0.08
 MIN_BARS_FOR_SIGNAL = 10
 
 # 漏斗扫描参数（scanner）
-RANGE_LOOKBACK_DAYS = 90        # 拉区间日线的自然日跨度（保证 ≥60 交易日供首次涨停/缓涨判定）
+RANGE_LOOKBACK_DAYS = 90        # 检测器口径（首次涨停/缓涨/趋势破坏）——切片窗口，行为不变
+# 均线位置取数窗口：复用 utils 真源（由 FIB_MA_WINDOWS 推导，校准依据见该处注释）。
+# 一次拉长窗口再切片给检测器，不增加 provider 调用次数；检测器仍只吃末 RANGE_LOOKBACK_DAYS 的切片。
+MA_POSITION_LOOKBACK_DAYS = MIN_LOOKBACK_NATURAL_DAYS
 DEFAULT_TOP_K_SECTORS = 5       # 主线池默认取成交额集中度 Top-K 申万二级
 MAIN_SECTOR_LOOKBACK_RECORDS = 3  # 自动申万主线最多观察最近 3 个有效集中度快照
 MAIN_SECTOR_MIN_HITS = 2          # 有 2+ 个有效快照时，目标板块至少命中 2 次

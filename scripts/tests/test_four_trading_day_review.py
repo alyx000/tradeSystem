@@ -1204,6 +1204,7 @@ def test_report_renders_weak_sell_section_and_summary(tmp_path, monkeypatch):
     )
 
     result = review.generate(
+        window_days=4,
         run_date=date(2026, 5, 29),
         account="default",
         limit=10000,
@@ -1299,6 +1300,7 @@ def test_report_uses_same_canonical_split_summary_rows_for_all_metrics(
     )
 
     result = review.generate(
+        window_days=4,
         run_date=date(2026, 5, 29),
         account="default",
         limit=10000,
@@ -1361,7 +1363,7 @@ def test_open_thesis_appears_in_failure_self_check(tmp_path, monkeypatch):
     monkeypatch.setattr(review, "_try_get_last_n_trade_days", lambda n, as_of: _NINE_DAYS)
     monkeypatch.setattr(review, "_run_json", fake_run_json)
 
-    result = review.generate(run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
+    result = review.generate(window_days=4, run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
     report_md = Path(result["report_path"]).read_text(encoding="utf-8")
 
     assert "## 持仓失效自查清单（需人工核对）" in report_md
@@ -1435,7 +1437,7 @@ def test_discipline_review_buckets(tmp_path, monkeypatch):
     monkeypatch.setattr(review, "_try_get_last_n_trade_days", lambda n, as_of: _NINE_DAYS)
     monkeypatch.setattr(review, "_run_json", fake_run_json)
 
-    result = review.generate(run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
+    result = review.generate(window_days=4, run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
     report_md = Path(result["report_path"]).read_text(encoding="utf-8")
 
     assert "## 纪律执行回顾" in report_md
@@ -1481,7 +1483,7 @@ def test_no_open_no_closed_renders_empty_fallbacks(tmp_path, monkeypatch):
     monkeypatch.setattr(review, "_try_get_last_n_trade_days", lambda n, as_of: _NINE_DAYS)
     monkeypatch.setattr(review, "_run_json", fake_run_json)
 
-    result = review.generate(run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
+    result = review.generate(window_days=4, run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
     report_md = Path(result["report_path"]).read_text(encoding="utf-8")
 
     assert "## 持仓失效自查清单（需人工核对）" in report_md
@@ -1546,7 +1548,7 @@ def test_push_summary_includes_failure_discipline_segment(tmp_path, monkeypatch)
     fake_dingtalk_module.DingTalkPusher = FakePusher
     monkeypatch.setitem(sys.modules, "scripts.pushers.dingtalk_pusher", fake_dingtalk_module)
 
-    result = review.generate(run_date=date(2026, 5, 29), account="default", limit=10000, push=True)
+    result = review.generate(window_days=4, run_date=date(2026, 5, 29), account="default", limit=10000, push=True)
 
     assert result["push_ok"] is True
     markdown = sent["markdown"]
@@ -1585,7 +1587,7 @@ def _generate_report(tmp_path, monkeypatch, *, theses, reviews=None, rows=None) 
     monkeypatch.setattr(review, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(review, "_try_get_last_n_trade_days", lambda n, as_of: _NINE_DAYS)
     monkeypatch.setattr(review, "_run_json", fake_run_json)
-    result = review.generate(run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
+    result = review.generate(window_days=4, run_date=date(2026, 5, 29), account="default", limit=10000, push=False)
     return Path(result["report_path"]).read_text(encoding="utf-8")
 
 
@@ -1662,7 +1664,7 @@ def test_push_summary_includes_cashflow_and_canonical_counts(tmp_path, monkeypat
     fake_dingtalk_module.DingTalkPusher = FakePusher
     monkeypatch.setitem(sys.modules, "scripts.pushers.dingtalk_pusher", fake_dingtalk_module)
 
-    result = review.generate(run_date=date(2026, 5, 29), account="default", limit=10000, push=True)
+    result = review.generate(window_days=4, run_date=date(2026, 5, 29), account="default", limit=10000, push=True)
 
     # 钉钉只发一份标准摘要：原始流水、合并动作与净现金流一次给全。
     markdown = sent["markdown"]
@@ -1678,6 +1680,7 @@ def test_push_summary_includes_cashflow_and_canonical_counts(tmp_path, monkeypat
 
     # 同日无推送重算不得擦掉终态收据，否则下一次 --push 会重复发送。
     review.generate(
+        window_days=4,
         run_date=date(2026, 5, 29),
         account="default",
         limit=10000,
@@ -1729,7 +1732,7 @@ def test_pl_ratio_shows_infinity_when_no_losses(tmp_path, monkeypatch):
     fake_dingtalk_module.DingTalkPusher = FakePusher
     monkeypatch.setitem(sys.modules, "scripts.pushers.dingtalk_pusher", fake_dingtalk_module)
 
-    result = review.generate(run_date=date(2026, 5, 29), account="default", limit=10000, push=True)
+    result = review.generate(window_days=4, run_date=date(2026, 5, 29), account="default", limit=10000, push=True)
 
     assert "盈亏比 ∞" in sent["markdown"]  # 摘要
     report_md = Path(result["report_path"]).read_text(encoding="utf-8")
@@ -1814,6 +1817,7 @@ def test_four_day_review_counts_same_stock_same_direction_as_one_action(tmp_path
     monkeypatch.setattr(review, "_run_json", fake_run_json)
 
     result = review.generate(
+        window_days=4,
         run_date=date(2026, 5, 20),
         account="default",
         limit=10000,
@@ -1946,6 +1950,7 @@ def test_four_day_review_push_summary_includes_medium_context(tmp_path, monkeypa
     monkeypatch.setitem(sys.modules, "scripts.pushers.dingtalk_pusher", fake_dingtalk_module)
 
     result = review.generate(
+        window_days=4,
         run_date=date(2026, 5, 22),
         account="default",
         limit=10000,
@@ -1993,6 +1998,7 @@ def test_calendar_unavailable_fails_closed_without_execution_fallback(tmp_path, 
 
     with pytest.raises(RuntimeError, match="拒绝按有流水日期近似"):
         review.generate(
+            window_days=4,
             run_date=date(2026, 5, 29),
             account="default",
             limit=10000,
@@ -2129,6 +2135,7 @@ def test_previous_window_unclosed_and_first_day_next_day_flip_are_computed(
     monkeypatch.setattr(review, "_load_holding_snapshots", lambda days: {})
 
     result = review.generate(
+        window_days=4,
         run_date=date(2026, 5, 27),
         account="default",
         limit=10000,
@@ -2146,17 +2153,23 @@ def test_previous_window_unclosed_and_first_day_next_day_flip_are_computed(
 def test_scheduled_command_generates_local_report_while_push_is_paused(
     tmp_path, monkeypatch, capsys
 ):
-    calendar_days = [
-        "2026-05-12", "2026-05-13", "2026-05-14", "2026-05-15", "2026-05-18",
-        "2026-05-19", "2026-05-20", "2026-05-21", "2026-05-22",
-    ]
+    # This fixture has exactly 2 + 2 open sessions and the prior context day.
+    # A weekend must never occupy a slot, even though there are no execution rows.
+    calendar_days = ["2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"]
+    db_path = tmp_path / "data" / "trade.db"
+    db_path.parent.mkdir()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER)")
+        conn.executemany(
+            "INSERT INTO trade_calendar VALUES (?, ?)",
+            [(day, 1) for day in calendar_days] + [("2026-12-05", 0), ("2026-12-06", 0)],
+        )
 
     class ForbiddenPusher:
         def __init__(self, config):
             pytest.fail("paused push must not construct the DingTalk pusher")
 
     monkeypatch.setattr(review, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(review, "_try_get_last_n_trade_days", lambda n, as_of: calendar_days)
     monkeypatch.setattr(review, "_load_holding_snapshots", lambda days: {})
     monkeypatch.setattr(review, "_run_json", lambda cmd: [])
     fake_dingtalk_module = ModuleType("scripts.pushers.dingtalk_pusher")
@@ -2173,10 +2186,15 @@ def test_scheduled_command_generates_local_report_while_push_is_paused(
     assert result["push_paused"] is True
     assert result["push_ok"] is False
     assert result["push_err"] is None
-    assert result["current_days"] == calendar_days[-4:]
+    assert result["current_days"] == calendar_days[-2:]
+    assert result["prev_window"] == calendar_days[-4:-2]
     report = Path(result["report_path"]).read_text(encoding="utf-8")
     assert "## 按交易日拆分节奏" in report
     assert "## 钉钉推送状态" not in report
+    assert "# 最近 2 个交易日交易复盘" in report
+    assert "| 指标 | 本期(2日) | 上期(2日) |" in report
+    rhythm = report.split("## 按交易日拆分节奏\n")[1].split("## ", 1)[0]
+    assert [line[2:12] for line in rhythm.splitlines() if line.startswith("- ")] == calendar_days[-2:]
 
 
 def test_main_same_day_push_receipt_does_not_generate_or_resend(

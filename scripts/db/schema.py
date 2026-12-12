@@ -711,9 +711,9 @@ CREATE TABLE IF NOT EXISTS sector_correlation_daily (
 
 # ──────────────────────────────────────────────────────────────
 # 5d. 大盘择时观察（market-timing）：一指数一天一行快照（派生信号层，全 [判断]）
-#     时间周期(斐波那契变盘点) + 底分型生命周期(none/forming/confirmed/invalid)
+#     时间周期(斐波那契变盘点) + 日线底分型生命周期(none/forming/confirmed/invalid)
 #     + 市场级客观上下文(成交额分位/跌停家数/涨跌家数/共振数，冗余写各行)。
-#     底分型生命周期靠读上一交易日同指数行推进；同日重跑按 PK upsert(refreshed)。
+#     日线底分型生命周期从 bars 无状态推导；同日重跑按 PK upsert(refreshed)。
 # ──────────────────────────────────────────────────────────────
 _SQL_MARKET_TIMING_SIGNAL = """
 CREATE TABLE IF NOT EXISTS market_timing_signal (
@@ -739,6 +739,8 @@ CREATE TABLE IF NOT EXISTS market_timing_signal (
     limit_down_count INTEGER,
     advance INTEGER,
     decline INTEGER,
+    ma_state_json TEXT,
+    ma_events_json TEXT,
     data_source TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT,

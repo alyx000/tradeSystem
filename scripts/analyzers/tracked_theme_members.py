@@ -27,6 +27,30 @@ KNOWN_CONCEPTS = {"PCB": ("885959.TI", "PCB概念"), "CPO": ("886033.TI", "共�
 FOCUS = re.compile(r"^\s*(?:[-*]\s*)?(?:次日跟踪题材|跟踪细分题材)[：:]\s*(.*?)\s*$")
 
 
+def theme_table(entry):
+    """仅采固定对象章节的题材表，保留复合标题与两个股票列原文。"""
+    active = False
+    header = None
+    rows = []
+    for line in entry["sections"]["固定对象跨日反馈"].splitlines():
+        if line.startswith("#"):
+            active = bool(re.fullmatch(r"#{3,6}\s+(?:\d+[）).、]\s*)?题材分组(?:与新增观察)?(?:（[^）]*）)?\s*", line))
+            header = None
+        if not active or not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if cells[0] == "题材主线":
+            header = cells if len(cells) >= 3 and "连板 / 涨停核心" in cells else None
+            continue
+        if not header or len(cells) != len(header):
+            continue
+        label = re.fullmatch(r"\*\*\d+[.、]\s*(.+?)\*\*", cells[0])
+        if label:
+            stock_columns = {k:v for k,v in zip(header, cells) if k == "连板 / 涨停核心" or k.startswith("大成交领涨")}
+            rows.append(dict(label=label[1], columns=stock_columns, quote=line))
+    return rows
+
+
 def _requests(entry):
     """原文/次日条件显式指令优先；否则仅取既有题材分组的编号标题，正文不参与。"""
     mentions = {}
@@ -73,6 +97,12 @@ def _requests(entry):
         for part in parts:
             for term in re.split(r"[／/、＋+]", part):
                 add(term, line, "handwritten_theme_group")
+    if not mentions:
+        for row in theme_table(entry):
+            for term in re.split(r"[／/、＋+]", row["label"]):
+                add(term, row["quote"], "handwritten_theme_table")
+        if mentions:
+            return list(mentions.values()), "handwritten_theme_table"
     if not found or not mentions:
         raise ValueError("前夜复盘没有可核验的跟踪题材或题材分组标题")
     return list(mentions.values()), "handwritten_theme_group"

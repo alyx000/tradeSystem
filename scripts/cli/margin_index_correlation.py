@@ -127,12 +127,12 @@ def _execute(
 
 
 def run_for_post(config: dict, target_date: str) -> str | None:
-    """供 main.py cmd_post 折进盘后采集调用（落库 + 推送）。
+    """随 cmd_post 采集并落库，暂停钉钉推送。
 
     交易日守卫由 cmd_post 上游保证（已过周末/法定假日检查）；此处 persist 守卫为冗余兜底。
     注：cmd_post 工作日 20:00 触发，两融多为 T-1（交易所盘后发布滞后），报告会标注 stale。
     """
-    return _execute(config, target_date, persist=True, push=True)
+    return _execute(config, target_date, persist=True, push=False)
 
 
 def _run_daily(config: dict, args: argparse.Namespace) -> None:

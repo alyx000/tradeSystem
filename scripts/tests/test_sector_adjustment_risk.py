@@ -337,6 +337,48 @@ def test_report_save_preserves_concrete_codes_not_just_count(tmp_path, new_codes
     else:
         assert {r["code"] for r in json.loads((tmp_path/f"{DATE}.json").read_text())["rows"]} == set(new_codes)
 
+
+@pytest.mark.parametrize('mode', ['closed', 'open', 'calendar_gap', 'source_missing'])
+def test_review_calendar_selects_only_explicit_closed_day_history(tmp_path, mode):
+    fact, report = '2026-07-17', '2026-07-19'
+    db = tmp_path/'calendar.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE trade_calendar(date TEXT PRIMARY KEY,is_open INTEGER)')
+        conn.executemany('INSERT INTO trade_calendar VALUES (?,?)',
+                         [(fact, 1), ('2026-07-18', 0), (report, int(mode=='open'))])
+        if mode=='calendar_gap':conn.execute("DELETE FROM trade_calendar WHERE date='2026-07-18'")
+    reports = tmp_path/'reports'; reports.mkdir()
+    (reports/'2026-07-16.json').write_text(json.dumps(payload('2026-07-16')))
+    if mode!='source_missing':(reports/f'{fact}.json').write_text(json.dumps(payload(fact)))
+    result=r.load_for_review(tmp_path/'daily', reports, report, db)
+    html,gaps=r.render(result,report)
+    if mode=='closed':
+        assert result['date']==fact and result['status']=='partial'
+        assert f'data-as-of="{fact}"' in html and f'data-reviewed-through="{report}"' in html
+        assert '休市，当日不计算' in html and '60分钟完整 0/1' in html
+        chunks=tmp_path/'chunks';_write_chunks(chunks,report)
+        assembler=_load_assembler();out=assembler.render_report(chunks,report,sector_adjustment_risk=result)
+        assembler.validate_report(out,sector_adjustment_risk=result)
+        altered=out.replace(f'data-sector-adjustment-risk="v1" data-as-of="{fact}"',
+                            'data-sector-adjustment-risk="v1" data-as-of="2026-07-16"')
+        with pytest.raises(assembler.ReportValidationError):
+            assembler.validate_report(altered,sector_adjustment_risk=result)
+    else:
+        assert result['status']=='source_failed' and not result['rows']
+        assert result['date']==(fact if mode=='source_missing' else report)
+        assert gaps
+
+
+def test_review_history_rejects_intervening_open_day_or_missing_calendar():
+    p=payload('2026-07-17')
+    p['review_context']={'report_date':'2026-07-19','calendar':[
+        ['2026-07-17',1],['2026-07-18',1],['2026-07-19',0]]}
+    html,gaps=r.render(p,'2026-07-19')
+    assert '证据无效' in html and gaps
+    p['review_context']['calendar']=[['2026-07-17',1],['2026-07-19',0]]
+    assert '证据无效' in r.render(p,'2026-07-19')[0]
+
+
 def test_half_hour_fallback_exact_grid_and_recomputed_evidence(monkeypatch):
     monkeypatch.setattr(c, "calendar", lambda *a, **k: days())
     pro = Pro(True)

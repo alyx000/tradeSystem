@@ -15,7 +15,7 @@ import datetime
 import logging
 import sys
 
-from db.connection import get_connection
+from db.connection import get_connection, get_readonly_connection
 from db.migrate import migrate
 from services.volume_concentration import service
 
@@ -48,6 +48,12 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     trend.add_argument("--days", type=int, default=TREND_DAYS,
                        help=f"趋势窗口天数(默认 {TREND_DAYS})")
 
+    repair = sub.add_parser("repair-capacity", help="从已核验归档补算目标日的容量趋势")
+    repair.add_argument("--date", required=True, help="已有成交榜快照的交易日 YYYY-MM-DD")
+    repair.add_argument("--archive", required=True, help="已核验的日线、复权因子 CSV")
+    repair.add_argument("--input-by", required=True, type=_input_by, help="请求者审计")
+    repair.add_argument("--dry-run", action="store_true", help="仅校验、预览，不落库")
+
 
 def handle_command(config: dict, args: argparse.Namespace) -> None:
     sub = getattr(args, "volume_watch_command", None)
@@ -55,14 +61,30 @@ def handle_command(config: dict, args: argparse.Namespace) -> None:
         _run_daily(config, args)
     elif sub == "trend":
         _run_trend(config, args)
+    elif sub == "repair-capacity":
+        _repair_capacity(args)
     else:
-        print("用法:python main.py volume-watch daily|trend [--date YYYY-MM-DD] [--dry-run|--days N]",
+        print("用法:python main.py volume-watch daily|trend|repair-capacity",
               file=sys.stderr)
         sys.exit(2)
 
 
 def _today() -> str:
     return datetime.date.today().isoformat()
+
+
+def _repair_capacity(args: argparse.Namespace) -> None:
+    from services.volume_concentration.capacity_repair import repair
+
+    connect = get_readonly_connection if args.dry_run else get_connection
+    conn = connect()
+    try:
+        block = repair(conn, args.date, args.archive, input_by=args.input_by, persist=not args.dry_run)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
+    finally:
+        conn.close()
+    print(f"{args.date} 容量趋势 {block['status']}，可计算 {block['complete_count']}/{block['total_count']}。")
 
 
 def _run_daily(config: dict, args: argparse.Namespace) -> None:

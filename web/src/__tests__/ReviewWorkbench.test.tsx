@@ -169,6 +169,24 @@ describe('ReviewWorkbench', () => {
     expect(await screen.findByText('StepMarket mock')).toBeInTheDocument()
   })
 
+  it('shows the missing nightly source with the last verified proposal date', async () => {
+    const base = await api.getPrefill('2026-04-03')
+    vi.mocked(api.getPrefill).mockResolvedValue({
+      ...base,
+      market: {
+        date: '2026-04-03', available: true,
+        daily_leaders_readiness: {
+          date: '2026-04-03', state: 'archive_gap', source: 'sector_concept',
+          reason: '目标日无数据', latest: '2026-04-02',
+        },
+      } as NonNullable<ReviewPrefillData['market']>,
+    })
+    renderPage()
+    const notice = await screen.findByLabelText('每日最票来源状态')
+    expect(notice).toHaveTextContent('概念涨跌榜')
+    expect(notice).toHaveTextContent('2026-04-02')
+  })
+
   it('scores the current unsaved steps 1-6 and keeps result scoped to the date', async () => {
     renderPage()
 

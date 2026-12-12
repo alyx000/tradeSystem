@@ -213,6 +213,14 @@ export interface BoardCountItem {
 }
 
 export interface MarketFullData extends DailyMarket {
+  daily_leaders_readiness?: {
+    date: string
+    state: 'ready' | 'blocked' | 'archive_gap' | 'unverified'
+    latest: string | null
+    source?: string
+    reason?: string
+    attempts?: number
+  }
   available: boolean
   indices?: Record<string, MarketIndexEntry>
   moving_averages?: Record<string, MarketMaEntry>
@@ -225,6 +233,17 @@ export interface MarketFullData extends DailyMarket {
   daily_info?: MarketSection<DailyInfoRow>
   limit_step?: MarketSection<LimitStepRow>
   limit_cpt_list?: MarketSection<StrongestSectorRow>
+  etf_flow?: EtfFlowRow[] | null
+}
+
+export interface EtfFlowRow {
+  code?: string
+  name?: string
+  as_of_date: string | null
+  prev_date: string | null
+  is_lagged: boolean | null
+  date_label: string
+  shares_change_billion?: number | null
 }
 
 export interface MarketHistoryItem {

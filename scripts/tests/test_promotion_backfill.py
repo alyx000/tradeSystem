@@ -177,3 +177,17 @@ class TestRenderPromotion:
         assert "风格化赚钱效应" in text
         assert "晋级率" in text
         assert new_idx == 9
+
+
+def test_cross_provider_exchange_identifiers_and_conflicts():
+    previous = [{"code": code, "name": code, "limit_times": 1}
+                for code in ("600000.SH", "000001.SZ", "920001.BJ")]
+    outcomes = [{"ts_code": "600000"}, {"code": "000001.SZ"}, {"code": "920001"}]
+    def promotion(rows):
+        return PremiumCollector(_reg_with_tday_limit(rows))._compute_promotion(
+            previous, "2026-11-23", "2026-11-20")
+    assert promotion(outcomes)["first_to_second"]["promoted"] == 3
+    assert promotion(outcomes + [{"code": "920001.BJ"}]) is None
+    assert promotion([{"code": "600000.SZ"}]) is None
+    previous.append(dict(previous[0], code="600000"))
+    assert promotion(outcomes) is None

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+import pytest
 
 from analyzers.board_break_feedback import collect_board_break_feedback
 from generators.report import _render_board_break_feedback
@@ -87,6 +88,39 @@ def _quote(
         # 与 TushareProvider.get_market_daily_quotes 的真实返回契约一致。
         "pct_chg": change,
     }
+
+
+@pytest.mark.parametrize("mutation,expected", [
+    ("valid", "ok"), ("missing", "partial"), ("intraday", "partial"),
+    ("wrong_day", "partial"), ("wrong_source", "partial"), ("duplicate", "partial"),
+])
+def test_full_day_suspension_is_excluded_from_break_definition(tmp_path, mutation, expected):
+    _write_post(tmp_path, CONNECTED_DATE, [
+        {"code": "000001.SZ", "name": "有交易", "limit_times": 2},
+        {"code": "000002.SZ", "name": "待核验", "limit_times": 3},
+    ])
+    _write_post(tmp_path, BREAK_DATE, [])
+    registry = _Registry({
+        BREAK_DATE: [_quote("000001.SZ", BREAK_DATE, 10, 10, 0, pre_close=10)],
+        OUTCOME_DATE: [_quote("000001.SZ", OUTCOME_DATE, 11, 12, 20, pre_close=10)],
+    })
+    record = {"ts_code": "000002.SZ", "trade_date": BREAK_DATE.replace("-", ""),
+              "suspend_type": "S", "suspend_timing": None}
+    if mutation == "intraday":
+        record["suspend_timing"] = "09:30-10:30"
+    if mutation == "wrong_day":
+        record["trade_date"] = CONNECTED_DATE.replace("-", "")
+    source = "other" if mutation == "wrong_source" else "tushare:suspend_d"
+    rows = [] if mutation == "missing" else [record, record] if mutation == "duplicate" else [record]
+    original = registry.call
+    registry.call = lambda method, *args: _Result(data=rows, source=source) if method == "get_suspend_list" else original(method, *args)
+    result = collect_board_break_feedback(registry, OUTCOME_DATE, _today_raw(), daily_dir=tmp_path)
+    assert result["status"] == expected
+    assert result["sample_count"] == 1 and result["close_mean_pct"] == 20
+    assert result["pre_suspension_candidate_count"] == 2
+    assert len(result["excluded_suspended"]) == (1 if mutation == "valid" else 0)
+    assert result["break_candidate_count"] == (1 if mutation == "valid" else 2)
+    assert len(result["missing_break_quotes"]) == (0 if mutation == "valid" else 1)
 
 
 def test_collects_next_day_feedback_with_exact_timeline_and_excludes_st(tmp_path):

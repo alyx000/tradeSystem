@@ -1,4 +1,19 @@
 
+### 运行入口与推送设置（2026-12-12）
+
+使用 `scripts/project-python`。盘后主报告、涨停溢价回填、严重异动反馈、关注池日报、两融与指数联动、板块相关性、宏观快讯、盘前简报均暂停钉钉自动推送，继续原有采集和本地归档。观察池异动提醒暂停，核心关注的到价提醒保留。手动补跑遵守相同偏好。两日及每周交易复盘仅在本地交付，账本明细不外发。相关配置优先于下方历史说明。
+
+工作日 09:15、09:20、09:21、09:24 的竞价采样与正常交易时段分开。十分钟时槽保留封开板与题材扩散证据，盘后按事实日核对。盘中指数监控沿用各自的行情源、时段和回执。手动回验不补发历史。
+
+2026-12-12 [盘面跟踪与个人复盘](docs/market-followup.md)由独立工作日 21:55 任务生成，保留分笔、ETF 期权链与热榜，复盘②核对竞价、题材变化及首封前后的跟随。另有题材阶段、竞价基准、筹码迁移、调研交叉及后1/3/5日回看。持仓理由、交易分组与卖出后回看只存本机私人页，无推送。
+
+2026-12-05 现行盘中任务新增工作日 09:15、09:20、09:21、09:24 竞价采样。常规十分钟槽保存逐次封开板来源和前夜题材扩散，20:00 核对当日事件并回放点名股票的分钟量价。见[技术课三项盘面采集](docs/course-market-collection.md)。
+
+2026-11-29 新增[创业板指历史成分股与权重](docs/chinext-weights.md)。工作日盘后归档两份国证原表并逐月补采历史，可按日期查完整权重、当日成员和老师点名股票的已披露权重。
+
+2026-11-08 新增[我的手写复盘](data/handwritten-review/index.html)独立档案：按日保留原文、前日锚点验证、固定对象反馈、次日具体条件及原文待核项。经 `python3 scripts/tools/handwritten_review.py import --date YYYY-MM-DD --source-file SOURCE.txt --supplement-file SUPPLEMENT.md --input-by USER` 入档，`build --input-by USER` 重建阅读器。原文与事后整理分离，不覆盖旧档；后续每日复盘按[执行规范](.agents/skills/daily-review/references/handwritten-review.md)补实三处闭环，行情未核验不报通过。
+
+2026-11-28 盘中异动采样采用本机 `com.alyx.tradesystem.intraday-events` 单一定时入口。每个 SSE 开放日 09:32—11:22、13:02—14:52 每 10 分钟采样。同批多股的钉钉标题列出上冲和回落各几只。同股紧邻上一批已接收的提醒反向时，正文并列两段区间涨跌及现价相对第一段起点的位置。区间方向与当日涨跌相反时写明距昨收的幅度。重报保留入选原因，并在可核验时列出上次已接收的同向提醒时间及两次提醒价的变化。关键位按股票／指数及点位合并，当日 `key-levels-summary.md` 留存确认时间、方向、个股首次穿越区间成交额及相对前五个交易日同时段的倍数，并按已接收的个股提醒回看下一批表现。见[盘中异动说明](docs/intraday-events.md)。
 
 交易日 09:35、09:40 开盘复核和 14:50 尾盘扫描推送断板反包 PK 至钉钉。简报列出全部已排名候选、逐股依据、观察结论及行业快照时间。09:40 同时对照 09:35 名次。候选未核全时交代初筛、排除、待核数量和缺口，核验为零时发送零候选简报。
 
@@ -621,3 +636,33 @@ chmod +x .githooks/pre-push
 - 连续跌停数量：现有交易日20:00盘后采集保存非ST连续≥2日的来源范围内数量、ST已核验数量及逐股证据；严格日历防止跨缺口累计，覆盖不足不报全市场总数。见[口径与缺口](docs/consecutive-limit-down.md)。
 
 2026-11-28 盘中异动采样由本机 launchd 在 SSE 开放日每 10 分钟运行。同批多股的标题列出上冲和回落各几只。同股紧邻上一批已接收的提醒反向时，正文并列两段区间涨跌及现价相对第一段起点的位置。个股提醒在区间方向与当日涨跌相反时写明距昨收的幅度。同向重报保留触发原因，附上可核验的上次同向已接收提醒时间与价差。上一交易日晚手写复盘的个股与宽基关键位、个股区间成交额及提醒下一批表现汇总到本地。见[盘中异动说明](docs/intraday-events.md)。
+
+## 同花顺自选
+
+独立 CLI 可在本机扫码登录，按需拉取同花顺账号的全局自选和各分组成员。会话只保存在本机的 `tmp/ths-watchlist/`，与交易系统关注池分开。首次在其他环境安装时，先创建专用 Python 3.12 环境并安装固定版本。
+
+```bash
+uv venv --python 3.12 .runtime/python/ths-watchlist
+uv pip install --python .runtime/python/ths-watchlist/bin/python 'https://files.pythonhosted.org/packages/e4/54/53227fca0b82e93e6292e0703ab412e517c87c632f744e82977738da23f3/thsdk-2.0.2.tar.gz#sha256=12b950a81df0ddc80f577dca3aed11660e8f0c5ef59b5ef4a21846ae3915f40a' pandas==2.3.3
+```
+
+```bash
+scripts/project-python scripts/tools/ths_watchlist.py check
+scripts/project-python scripts/tools/ths_watchlist.py login --input-by USER
+scripts/project-python scripts/tools/ths_watchlist.py list
+```
+
+`list --json` 同时返回拉取时间、全局自选、分组和每组成员。证券以同花顺完整代码显示。登录超时或失效时，在本机终端重新运行 `login`。
+
+- `remove-from-group --group-id ID --code THSCODE --input-by USER` 预览从指定组移出一只证券。
+- `remove-global --code THSCODE --input-by USER` 预览从全局自选删除一只证券，列出该证券当前所在分组。
+- 核对预览后，用相同参数加 `--confirm` 和预览返回的确认值执行。名单变化时重新预览。CLI 写后回读并显示该证券是否仍在全局自选及哪些分组。
+- `test-removals --code THSCODE --input-by USER` 先核对测试标的在所有名单中均不存在。加 `--apply` 才会临时加入该标的、建立专用临时分组、验证两种删除、清理并比对正式名单。若实测中止，按终端的测试代码和分组名回查。
+
+本机用测试证券验证过两种删除。移出临时组后，全局自选仍保留该证券。从全局删除后，临时组仍保留该证券。测试数据随后已清理，正式名单前后一致。
+
+### 公募新基金募集数据
+
+已提供来源明细自动归档入口，保存新成立基金列表、原始响应和每日变化，失败保留上次有效数据。当前不提供未经 A/C 核实的市场认购总额。使用方法和覆盖边界见 [公募募集自动采集](docs/fund-subscription-collection.md)。
+
+- `python3 scripts/main.py volume-record daily --date YYYY-MM-DD --input-by USER [--dry-run] [--json]`：上市以来原始成交量（手）严格创新高；沪深北剔ST/退市/B股及上市首日，历史日线分段并按完成月对账，缺口保持partial/source_failed。随既有20:00盘后任务末尾执行，本地保存 `data/reports/volume-record/` 完整名单、原纪录及倍数和基线，不推送、不写业务库/池/计划；抽样 `--codes` 仅dry-run。先用最近最多60个开放日的已核验较高或持平成交量排除非候选，逐票保留反例；剩余个股仍核验上市以来全部历史，首次认证后按需增量。

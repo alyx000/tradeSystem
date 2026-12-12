@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-LEADER_ROLES = {"趋势中军", "连板核心", "前排活跃", "弹性前排"}
+LEADER_ROLES = {"趋势中军", "容量领先", "连板核心", "前排活跃", "弹性前排"}
 STATUS_ROLES = {"备选", "剔除"}
 BOARD_TYPES = {"10cm", "20cm", "30cm", "非涨停"}
 MAX_CONFIRMATION_CANDIDATES = 15

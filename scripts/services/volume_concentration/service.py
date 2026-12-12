@@ -154,13 +154,17 @@ def run_daily(conn, registry, date: str, trend_days: int = TREND_DAYS,
     source["audit"] = dict(audit)
     # 先给本次证据加审计再做回退；保留旧块时不能冒充本次新采集结果。
     capacity["audit"] = dict(audit)
-    if persist and capacity["status"] != "complete":
-        previous = capacity_trend.from_record(repo.get_concentration(conn, date), date)
-        capacity = capacity_trend.preserve_complete(capacity, previous)
     source[capacity_trend.KEY] = capacity
 
     if persist:
-        repo.save_concentration(conn, record)
+        with conn:
+            if capacity["status"] != "complete":
+                # 与补算入口串行读写，避免失败重跑覆盖刚恢复的证据。
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                previous = capacity_trend.from_record(repo.get_concentration(conn, date), date)
+                source[capacity_trend.KEY] = capacity_trend.preserve_complete(capacity, previous)
+            repo.save_concentration(conn, record)
         recent = repo.get_recent_concentration(conn, date, trend_days)
     else:
         recent = repo.get_recent_concentration(conn, date, trend_days)

@@ -1,12 +1,16 @@
 """
 ETF 净申购（get_etf_flow）单元测试
 """
-from unittest.mock import MagicMock, patch
+import json
+from datetime import datetime
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+import yaml
 
 from providers.akshare_provider import AkshareProvider
+from providers.base import DataResult
 from providers.tushare_provider import TushareProvider
 
 
@@ -40,6 +44,7 @@ class TestTushareEtfFlow:
         e = next((x for x in r.data if x["code"] == "510300"), None)
         assert e is not None
         assert e["name"]  # 带名称
+        assert (e["as_of_date"], e["prev_date"], e["is_lagged"]) == ("2026-05-28", "2026-05-27", False)
         assert e["shares_change_billion"] == pytest.approx((2796888.77 - 2789688.77) / 1e4, abs=0.001)
         assert e["total_shares_billion"] == pytest.approx(2796888.77 / 1e4, abs=0.001)
 
@@ -110,6 +115,36 @@ class TestTushareEtfFlow:
         p.get_etf_flow("2026-05-28")
         assert "510300.SH" in called
         assert "159919.SZ" in called
+
+    def test_mixed_disclosure_dates_ignore_future_and_identical_duplicates(self):
+        p = self._provider()
+        p._ETF_WATCHLIST = {"510300": "沪深300", "159919": "嘉实"}
+        lagged = pd.DataFrame({
+            "trade_date": ["20260602", "20260529", "20260528", "2026-05-29"],
+            "fd_share": [999999, 12000, 10000, 12000],
+        })
+        current = pd.DataFrame({
+            "trade_date": [pd.Timestamp("2026-06-01"), pd.Timestamp("2026-05-29")],
+            "fd_share": [16000, 12000],
+        })
+        p.pro.fund_share.side_effect = [lagged, current]
+        result = p.get_etf_flow("2026-06-01")
+        assert result.success
+        assert p.pro.fund_share.call_args.kwargs["end_date"] == "20260601"
+        row = result.data[0]
+        assert (row["as_of_date"], row["prev_date"], row["is_lagged"]) == ("2026-05-29", "2026-05-28", True)
+        assert row["shares_change_billion"] == pytest.approx(0.2)
+        row = result.data[1]
+        assert (row["as_of_date"], row["prev_date"], row["is_lagged"]) == ("2026-06-01", "2026-05-29", False)
+        assert row["shares_change_billion"] == pytest.approx(0.4)
+
+    def test_conflicting_duplicate_date_is_not_a_comparison(self):
+        p = self._provider()
+        p.pro.fund_share.return_value = pd.DataFrame({
+            "trade_date": ["20260527", "20260528", "20260528"],
+            "fd_share": [10000, 20000, 30000],
+        })
+        assert not p.get_etf_flow("2026-05-28").success
 
 
 def _make_provider():
@@ -207,3 +242,221 @@ class TestGetEtfFlow:
         entry = next((e for e in r.data if e["code"] == "510300"), None)
         assert entry is not None
         assert entry.get("shares_change_billion") == pytest.approx(0.5, abs=0.001)
+
+    def test_fallback_honors_request_date_and_exposes_lag(self):
+        p = _make_provider()
+        df = _make_etf_df(shares_last=15000, shares_prev=10000)
+        df.loc[len(df)] = ["2026-04-06", 99999, 600]
+        p.ak.fund_etf_fund_info_em.return_value = df
+        row = p.get_etf_flow("2026-04-02").data[0]
+        assert (row["as_of_date"], row["prev_date"], row["is_lagged"]) == ("2026-04-01", "2026-03-31", True)
+        assert row["shares_change_billion"] == pytest.approx(0.5)
+
+    def test_nav_is_not_share_count(self):
+        p = _make_provider()
+        p.ak.fund_etf_fund_info_em.return_value = pd.DataFrame({
+            "净值日期": ["2026-03-31", "2026-04-01"],
+            "累计净值": [1.1, 1.2],
+        })
+        assert not p.get_etf_flow("2026-04-01").success
+
+
+REPORT_DAY = "2026-06-01"
+LAGGED_LABEL = "截至 2026-05-29（T-1滞后）"
+
+
+def _flow(code="510300", *, as_of="2026-05-29", prev="2026-05-28", lagged=True):
+    return {"code": code, "name": f"ETF {code}", "as_of_date": as_of, "prev_date": prev,
+            "is_lagged": lagged, "shares_change_billion": 1.2, "total_shares_billion": 3.4}
+
+
+def test_post_market_and_formal_review_show_actual_disclosure_dates(tmp_path):
+    from generators.report import ReportGenerator
+    from services.review_post_asset_quotes import render
+
+    generator = ReportGenerator()
+    generator.daily_dir = tmp_path
+    flows = [
+        _flow(),
+        _flow("159919", as_of=REPORT_DAY, prev="2026-05-29", lagged=False),
+        {"code": "588000", "shares_change_billion": -0.5},
+        _flow("512880", as_of="2026-05-28", prev="2026-05-27"),
+    ]
+    markdown, _ = generator.generate_post_market(REPORT_DAY, {"etf_flow": flows})
+    html, gaps = render(tmp_path, REPORT_DAY)
+    assert not gaps
+    assert 'data-etf-flow="v1"' in html
+    for output in (markdown, html):
+        assert LAGGED_LABEL in output
+        assert f"截至 {REPORT_DAY}" in output
+        assert f"截至 {REPORT_DAY}（" not in output
+        assert "截至 2026-05-28（披露滞后）" in output
+        assert "份额日期未核验" in output
+        assert "对比数据日" in output
+
+
+def test_market_endpoints_and_review_prefill_expose_etf_dates(api_client):
+    from db import queries as Q
+    from db.connection import get_db
+
+    client, db_path = api_client
+    flows = [_flow(), {"code": "588000", "shares_change_billion": float("nan")}]
+    with get_db(db_path) as conn:
+        Q.upsert_daily_market(conn, {
+            "date": REPORT_DAY,
+            "raw_data": {"date": REPORT_DAY, "raw_data": {"etf_flow": flows}},
+            "etf_flow": flows,
+        })
+
+    envelope = client.get(f"/api/post-market/{REPORT_DAY}")
+    market = client.get(f"/api/market/{REPORT_DAY}")
+    prefill = client.get(f"/api/review/{REPORT_DAY}/prefill")
+    assert (envelope.status_code, market.status_code, prefill.status_code) == (200, 200, 200)
+    for rows in (envelope.json()["raw_data"]["etf_flow"], market.json()["etf_flow"],
+                 prefill.json()["market"]["etf_flow"]):
+        assert rows[0] == {**flows[0], "date_label": LAGGED_LABEL}
+        assert rows[1]["is_lagged"] is None
+        assert rows[1]["shares_change_billion"] is None
+        assert rows[1]["date_label"] == "份额日期未核验"
+
+
+def test_date_label_checks_closed_sessions_and_holiday_gaps():
+    import sqlite3
+    from contextlib import closing
+
+    from utils.etf_flow import etf_previous_session, label_etf_flow
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE trade_calendar (date TEXT, is_open INTEGER, exchange TEXT)")
+        rows = [("2026-04-30", 1), ("2026-05-01", 0), ("2026-05-02", 0),
+                ("2026-05-03", 0), ("2026-05-04", 1), ("2026-05-05", 0)]
+        conn.executemany("INSERT INTO trade_calendar VALUES (?, ?, 'SSE')", rows)
+        previous = etf_previous_session("2026-05-04", conn=conn)
+        flow = _flow(as_of="2026-04-30", prev="2026-04-29")
+        assert label_etf_flow([flow], "2026-05-04", previous_session=previous)[0]["date_label"] == (
+            "截至 2026-04-30（T-1滞后）"
+        )
+        assert etf_previous_session("2026-05-05", conn=conn) is None
+        assert etf_previous_session("2026-05-03", conn=conn) is None
+
+
+@pytest.fixture
+def refresh_archive(tmp_path):
+    from db import queries as Q
+    from db.connection import get_db
+    from db.migrate import migrate
+
+    db = tmp_path / "trade.db"
+    archive = tmp_path / REPORT_DAY / "post-market.yaml"
+    archive.parent.mkdir()
+    old_rows = [_flow(), _flow("159919")]
+    contents = {"date": REPORT_DAY, "holdings_data": [{"code": "test"}],
+                "raw_data": {"etf_flow": old_rows, "marker": "file"}}
+    archive.write_text(yaml.safe_dump(contents), encoding="utf-8")
+    with get_db(db) as conn:
+        migrate(conn)
+        Q.upsert_trade_calendar(conn, [{"date": d, "is_open": 1} for d in (REPORT_DAY, "2026-06-02")])
+        Q.upsert_daily_market(conn, {
+            "date": REPORT_DAY, "total_amount": 123, "etf_flow": old_rows,
+            "raw_data": {**contents, "raw_data": {"etf_flow": old_rows, "marker": "db"}},
+        })
+    return archive, db, old_rows
+
+
+def _refresh(registry, archive, db, *, target_date="2026-06-02", hour=7):
+    from services.etf_flow_refresh import refresh_previous_etf_flow
+
+    return refresh_previous_etf_flow(
+        registry, target_date, input_by="test", daily_dir=archive.parent.parent, db_path=db,
+        now=datetime.fromisoformat(f"{target_date}T{hour:02d}:00:00+08:00"),
+    )
+
+
+def test_pre_market_refresh_merges_only_published_rows_and_is_idempotent(refresh_archive):
+    from db.connection import get_db
+
+    archive, db, old_rows = refresh_archive
+    registry = MagicMock()
+    published = _flow(as_of=REPORT_DAY, prev="2026-05-29", lagged=False)
+    registry.call_specific.return_value = DataResult(
+        data=[published, _flow("159919")], source="tushare:fund_share",
+    )
+    assert _refresh(registry, archive, db) == 1
+    registry.call_specific.assert_called_once_with("tushare", "get_etf_flow", REPORT_DAY)
+    expected_rows = [published, old_rows[1]]
+    stored = yaml.safe_load(archive.read_text(encoding="utf-8"))
+    assert stored == {"date": REPORT_DAY, "holdings_data": [{"code": "test"}],
+                      "raw_data": {"etf_flow": expected_rows, "marker": "file"}}
+    with get_db(db) as conn:
+        row = conn.execute("SELECT * FROM daily_market WHERE date=?", (REPORT_DAY,)).fetchone()
+        assert row["total_amount"] == 123
+        assert json.loads(row["etf_flow"]) == expected_rows
+        assert json.loads(row["raw_data"]) == {**stored, "raw_data": {"etf_flow": expected_rows, "marker": "db"}}
+    original = archive.read_bytes()
+    assert _refresh(registry, archive, db) == 0
+    assert archive.read_bytes() == original
+
+
+def test_pre_market_refresh_skips_incomplete_calendar_closed_gate_and_failed_source(refresh_archive):
+    archive, db, _ = refresh_archive
+    registry = MagicMock()
+    registry.call_specific.return_value = DataResult(data=None, source="tushare", error="timeout")
+    original = archive.read_bytes()
+    assert _refresh(registry, archive, db, target_date="2026-06-03") == 0
+    assert _refresh(registry, archive, db, hour=10) == 0
+    registry.call_specific.assert_not_called()
+    assert _refresh(registry, archive, db) == 0
+    assert archive.read_bytes() == original
+
+
+def test_pre_market_refresh_repairs_database_from_completed_file(refresh_archive):
+    from db.connection import get_db
+
+    archive, db, _ = refresh_archive
+    registry = MagicMock()
+    stored = yaml.safe_load(archive.read_text(encoding="utf-8"))
+    expected = [_flow(code, as_of=REPORT_DAY, prev="2026-05-29", lagged=False)
+                for code in TushareProvider._ETF_WATCHLIST]
+    stored["raw_data"]["etf_flow"] = expected
+    archive.write_text(yaml.safe_dump(stored), encoding="utf-8")
+    with get_db(db) as conn:
+        conn.execute("UPDATE daily_market SET etf_flow = ?", ("legacy invalid json",))
+    original = archive.read_bytes()
+    assert _refresh(registry, archive, db) == len(expected)
+    assert archive.read_bytes() == original
+    with get_db(db) as conn:
+        assert json.loads(conn.execute("SELECT etf_flow FROM daily_market").fetchone()[0]) == expected
+    assert _refresh(registry, archive, db) == 0
+    registry.call_specific.assert_not_called()
+
+
+def test_pre_market_refresh_rolls_back_if_archive_changed(refresh_archive, monkeypatch):
+    from pathlib import Path
+
+    from db.connection import get_db
+
+    archive, db, old_rows = refresh_archive
+    registry = MagicMock()
+    registry.call_specific.return_value = DataResult(
+        data=[_flow(as_of=REPORT_DAY, prev="2026-05-29", lagged=False)], source="tushare:fund_share",
+    )
+    read_bytes = Path.read_bytes
+    reads = 0
+
+    def read_with_concurrent_change(path):
+        nonlocal reads
+        if path == archive:
+            reads += 1
+            if reads == 2:
+                data = yaml.safe_load(read_bytes(archive))
+                data["raw_data"]["marker"] = "concurrent-update"
+                archive.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_with_concurrent_change)
+    with pytest.raises(RuntimeError, match="盘后归档在 ETF 补采期间变化"):
+        _refresh(registry, archive, db)
+    file_data = yaml.safe_load(archive.read_text(encoding="utf-8"))
+    assert file_data["raw_data"] == {"etf_flow": old_rows, "marker": "concurrent-update"}
+    with get_db(db) as conn:
+        assert json.loads(conn.execute("SELECT etf_flow FROM daily_market").fetchone()[0]) == old_rows

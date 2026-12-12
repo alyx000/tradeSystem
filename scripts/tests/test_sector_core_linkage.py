@@ -179,15 +179,19 @@ def test_html_source_validation_and_injection_guard(tmp_path,monkeypatch):
     f=fixture('test_daily_review_html_report');a=f._load_assembler();chunks=tmp_path/'chunks';f._write_chunks(chunks,DAY)
     v=link.calculate(**inputs());v['members'][0]['name']='<script>alert(1)</script>'
     kwargs=dict(sector_core_linkage=v)
-    html=a.render_report(chunks,DAY,**kwargs)
-    a.validate_report(html,**kwargs)
+    html=a.render_report(chunks,DAY)
+    assert link.MARKER not in html and '板块核心联动' not in html
+    a.validate_report(html)
+    # 新报告停用展示，既有归档仍保留来源签名校验。
     fragment,_=link.render_html(v,DAY)
+    html=a._inject_section_fragment(html,'s2',fragment)
+    a.validate_report(html,**kwargs)
     assert '&lt;script&gt;' in fragment and '<script>alert(1)' not in fragment
     for changed in (html.replace('MA20下方','MA20上方'),html.replace('</article>',fragment+'</article>'),html.replace(fragment,'<!--'+fragment+'-->')):
         with pytest.raises(a.ReportValidationError):a.validate_report(changed,**kwargs)
     rogue=f'<div {link.MARKER}="{DAY}">伪造</div>'
     p=chunks/f'b{DAY}_s2.html';p.write_text(p.read_text()+rogue)
-    with pytest.raises(a.ReportValidationError):a.render_report(chunks,DAY,**kwargs)
+    with pytest.raises(a.ReportValidationError,match='已停用'):a.render_report(chunks,DAY)
 
 
 def test_markdown_bounded_and_render_date_guard():
@@ -228,20 +232,17 @@ def test_invalid_historical_roster_is_rejected_on_read(tmp_path,mode):
     assert v['status']=='source_failed' and not v['members']
 
 
-def test_report_generator_accepts_batch_without_embedded_date(tmp_path,monkeypatch):
+def test_report_generator_no_longer_builds_core_linkage(tmp_path,monkeypatch):
     from generators.report import ReportGenerator
     daily,db,days=h.market(tmp_path);x=inputs();store_roster(db,PREV,x['roster'])
     h.save(daily,PREV,limit=x['prior_raw']['limit_up'])
     monkeypatch.setattr(link,'_read',lambda conn,d: {'source':{ct.KEY:x['capacity'] if d==DAY else x['prior_capacity']}})
-    real_build=link.build;results=[]
     def build(daily_dir,day,**kwargs):
-        assert 'date' not in kwargs['current_raw']
-        v=real_build(daily_dir,day,db_path=db,**kwargs);results.append(v);return v
+        raise AssertionError('盘后报告不应再计算已停用的核心联动')
     monkeypatch.setattr(link,'build',build)
     generator=ReportGenerator();generator.daily_dir=daily
     markdown,_=generator.generate_post_market(DAY,x['raw'])
-    assert results[0]['status']=='complete'
-    assert '多类核心同日弱项' in markdown
+    assert '板块核心联动' not in markdown
 
 
 def test_html_visual_cards_keep_three_states_and_sector_identity():
@@ -281,3 +282,16 @@ def test_html_visual_identity_is_escaped_and_date_remains_explicit():
     assert '<img' not in fragment and '&lt;img' in fragment
     assert 'data-core-sector="行业&quot;&lt;乙&gt;"' in fragment
     assert '核心名单归档2025-12-31' in _html_default_text(fragment)
+
+
+def test_archive_analyzer_accepts_batch_without_embedded_date(tmp_path, monkeypatch):
+    daily, db, _ = h.market(tmp_path)
+    x = inputs()
+    store_roster(db, PREV, x['roster'])
+    h.save(daily, PREV, limit=x['prior_raw']['limit_up'])
+    monkeypatch.setattr(link, '_read', lambda conn, d: {
+        'source': {ct.KEY: x['capacity'] if d == DAY else x['prior_capacity']}})
+    assert 'date' not in x['raw']
+    archived = link.build(daily, DAY, db_path=db, current_raw=x['raw'])
+    assert archived['status'] == 'complete'
+    assert '多类核心同日弱项' in link.render_markdown(archived)

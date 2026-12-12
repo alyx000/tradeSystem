@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 
 from services.trend_leader import pool, limit_pullback, volume_cluster
+from utils.ma_position import ma_position_label
 
 # 在池信号 → 展示标签（顺序即列顺序）。
 # 红线：只描述客观技术状态，禁用可操作买卖动作词（低吸/买点/了结/见顶/止盈…）；
@@ -20,11 +21,23 @@ _SIGNAL_LABELS = [
 ]
 
 _REDLINE = ("> 盘后只读观察清单 · 技术信号为 [判断]，证据卡为 [事实] · "
-            "不构成买卖建议、不含价位、不预测点位、不写交易计划层。")
+            "不构成买卖建议、不含价位、不预测点位、不写交易计划层。\n"
+            "> 均线5/144/233 为 **前复权** [事实] 标注（复权因子缺失时标 —），仅供辨识度参考、不作过滤门槛。")
 
 
 def _hit(flag) -> str:
     return "✅" if flag else "—"
+
+
+def _ma_cell(sig: dict) -> str:
+    """5/144/233 均线位置单元格。池里存的是结构，label 在渲染层现算——
+    格式调整后历史池行也跟着变（存串则永久停在旧格式）。
+    兼容两类旧行：无该键 → "—"；早期误存的展示串 → 原样显示。
+    """
+    pos = (sig or {}).get("ma_position")
+    if isinstance(pos, str):
+        return pos or "—"
+    return ma_position_label(pos) if pos else "—"
 
 
 def _llm_status_text(meta: dict) -> str | None:
@@ -189,7 +202,8 @@ def render_daily(conn: sqlite3.Connection, summary: dict) -> str:
         lines += ["今日无新入池。", ""]
     else:
         main_l2 = set(summary.get("main_sectors") or [])
-        lines += ["| 代码 | 名称 | 申万二级 | 首次加速日 | 触发 |", "| --- | --- | --- | --- | --- |"]
+        lines += ["| 代码 | 名称 | 申万二级 | 首次加速日 | 触发 | 均线5/144/233 |",
+                  "| --- | --- | --- | --- | --- | --- |"]
         for code in todays:
             r = active.get(code, {})
             sig = r.get("last_signal") or {}
@@ -200,7 +214,8 @@ def render_daily(conn: sqlite3.Connection, summary: dict) -> str:
             # 触发区分：涨停 vs 双创15%加速（双创涨15%+未到全涨停）；老数据无此字段默认涨停。
             lines.append(
                 f"| {code} | {r.get('name', '')} | {sw_disp} | "
-                f"{r.get('first_limit_date', '')} | {sig.get('entry_trigger', '涨停')} |")
+                f"{r.get('first_limit_date', '')} | {sig.get('entry_trigger', '涨停')} | "
+                f"{_ma_cell(sig)} |")
         lines.append("")
 
     # 在池信号（回踩/见顶提示）
@@ -209,14 +224,16 @@ def render_daily(conn: sqlite3.Connection, summary: dict) -> str:
     if not signals:
         lines += ["在池无新信号。", ""]
     else:
-        header = "| 代码 | 名称 | 在池天数 | " + " | ".join(lbl for _, lbl in _SIGNAL_LABELS) + " |"
-        lines += [header, "| " + " | ".join(["---"] * (3 + len(_SIGNAL_LABELS))) + " |"]
+        header = ("| 代码 | 名称 | 在池天数 | " + " | ".join(lbl for _, lbl in _SIGNAL_LABELS)
+                  + " | 均线5/144/233 |")
+        lines += [header, "| " + " | ".join(["---"] * (4 + len(_SIGNAL_LABELS))) + " |"]
         for sig in signals:
             code = sig.get("code", "")
             r = active.get(code, {})
             marks = " | ".join(_hit(sig.get(key)) for key, _ in _SIGNAL_LABELS)
             lines.append(
-                f"| {code} | {r.get('name', '')} | {r.get('days_in_pool', '')} | {marks} |")
+                f"| {code} | {r.get('name', '')} | {r.get('days_in_pool', '')} | {marks} | "
+                f"{_ma_cell(r.get('last_signal') or {})} |")
         lines.append("")
 
     if "launch_pullbacks" in summary:
@@ -263,11 +280,11 @@ def render_daily(conn: sqlite3.Connection, summary: dict) -> str:
             lines.append(f"- 个股行情缺失：{'、'.join(data_errors)}（未推进/未退池，待补采）")
         lines.append("")
 
-    if "volume_cluster" in summary:
-        lines += volume_cluster.render_markdown(summary["volume_cluster"], date)
     if "limit_pullback" in summary:
         evidence_lines, _ = limit_pullback.lines(summary["limit_pullback"], date)
         lines += ["## " + evidence_lines[0], "", *evidence_lines[1:], ""]
+    if "volume_cluster" in summary:
+        lines += volume_cluster.render_markdown(summary["volume_cluster"], date)
     return "\n".join(lines).rstrip() + "\n"
 
 

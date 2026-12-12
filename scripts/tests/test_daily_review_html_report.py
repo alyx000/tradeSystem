@@ -30,6 +30,9 @@ CAPACITY_MANIFEST_BUILDER = ASSEMBLER.with_name("build_capacity_manifest.py")
 NEW_HIGH_MANIFEST_BUILDER = ASSEMBLER.with_name(
     "build_new_high_structure_manifest.py"
 )
+INDEX_INTRADAY_MANIFEST_BUILDER = ASSEMBLER.with_name(
+    "build_index_intraday_manifest.py"
+)
 DATE = "2026-07-16"
 CAPACITY_TRADE_DATES = (
     "2026-07-10",
@@ -269,6 +272,40 @@ def _event_window_verdict(
     return f'<p data-event-window="verdict" data-as-of="{date}">{text}</p>'
 
 
+def _shock_feedback_state(
+    *,
+    state: str = "v1",
+    date: str = DATE,
+    source_status: str = "ok",
+    text: str | None = None,
+) -> str:
+    if state == "none":
+        value = text or "[事实] 异动监管反馈回看窗口内无事件"
+        return (
+            f'<p data-shock-feedback="none" data-as-of="{date}" '
+            f'data-source-status="{source_status}">{value}</p>'
+        )
+    if state == "missing-data":
+        value = text or "[事实] 异动监管反馈数据不完整，本日无法判定"
+        return (
+            f'<p data-shock-feedback="missing-data" data-as-of="{date}" '
+            f'data-source-status="{source_status}">{value}</p>'
+        )
+    report_day = date_type.fromisoformat(date)
+    lookback_start = (report_day - timedelta(days=60)).isoformat()
+    trigger_date = (report_day - timedelta(days=2)).isoformat()
+    return f"""
+<table data-shock-feedback="v1" data-as-of="{date}"
+       data-source-status="{source_status}" data-lookback-start="{lookback_start}"
+       data-lookback-end="{date}" data-event-count="1" data-displayed-count="1">
+  <caption>[事实] 回看窗口事件 1 例，可判 1 例。</caption>
+  <thead><tr><th>触发日</th><th>代码</th><th>名称</th><th>T+1</th><th>T+3</th><th>T+5</th><th>T+10</th></tr></thead>
+  <tbody><tr data-code="300313.SZ" data-trigger-date="{trigger_date}">
+    <td>{trigger_date}</td><td>300313.SZ</td><td>样本股</td><td>-6.5%</td><td>—</td><td>—</td><td>—</td>
+  </tr></tbody>
+</table>"""
+
+
 def _board_break_feedback_state(
     *,
     state: str = "v1",
@@ -489,6 +526,91 @@ def _style_low_price_effect_block(
     }
 
 
+def _style_market_effect_payload(date: str = DATE) -> dict:
+    board = {
+        "10": {"count": 2, "first": 1, "continuation": 1, "max_height": 2},
+        "20": {"count": 1, "first": 1, "continuation": 0, "max_height": 1},
+        "30": {"count": 1, "first": 0, "continuation": 1, "max_height": 3},
+    }
+    horizons = {
+        "1": {
+            "sample_count": 1,
+            "median_pct": -6.5,
+            "mean_pct": -6.5,
+            "positive_count": 0,
+            "positive_rate": 0.0,
+            "shown_rate_pct": 0,
+        },
+        "3": {
+            "sample_count": 1,
+            "median_pct": -3.0,
+            "mean_pct": -3.0,
+            "positive_count": 0,
+            "positive_rate": 0.0,
+            "shown_rate_pct": 0,
+        },
+        "5": {
+            "sample_count": 1,
+            "median_pct": -2.0,
+            "mean_pct": -2.0,
+            "positive_count": 0,
+            "positive_rate": 0.0,
+            "shown_rate_pct": 0,
+        },
+        "10": {
+            "sample_count": 1,
+            "median_pct": 1.0,
+            "mean_pct": 1.0,
+            "positive_count": 1,
+            "positive_rate": 1.0,
+            "shown_rate_pct": 100,
+        },
+    }
+    return {
+        "schema": "style-market-effect-v1",
+        "report_date": date,
+        "market": {
+            "schema": "style-market-effect-v1",
+            "report_date": date,
+            "as_of": date,
+            "status": "complete",
+            "current": {
+                "date": date,
+                "source": "fixture.limit-up",
+                "count": 4,
+                "first": 2,
+                "continuation": 2,
+                "max_height": 3,
+                "board": board,
+                "bse": [
+                    {"code": "920001.BJ", "name": "北证样本", "height": 3}
+                ],
+            },
+            "history": [
+                {
+                    "date": date,
+                    "limit_up_count": 4,
+                    "first_board_count": 2,
+                    "consecutive_board_count": 2,
+                    "board_10_count": 2,
+                    "board_20_count": 1,
+                    "board_30_count": 1,
+                    "bse_count": 1,
+                }
+            ],
+            "errors": [],
+        },
+        "shock": {
+            "date": date,
+            "status": "ok",
+            "event_count": 1,
+            "horizons": horizons,
+            "errors": [],
+        },
+        "low_price": _style_low_price_snapshot(date),
+    }
+
+
 def _capacity_manifest_row(
     *,
     code: str = "000001.SZ",
@@ -696,6 +818,83 @@ def _new_high_manifest(
             "industry": "fixture.sw_l2+fixture.stock_basic",
         },
         "errors": [],
+    }
+
+
+def _index_intraday_manifest(
+    *,
+    report_date: str = DATE,
+    status: str = "complete",
+    keep_rows: int = 18,
+) -> dict:
+    indexes = (
+        ("shanghai", "上证", 1, "000001", ""),
+        ("shenzhen", "深成", 0, "399001", ""),
+        ("chinext", "创业板", 0, "399006", ""),
+        ("star50", "科创50", 1, "000688", ""),
+        ("cni2000-proxy", "国证2000代理", 0, "399303", "中证2000近似代理"),
+        ("average-price", "平均股价", 1, "880003", "通达信平均股价"),
+    )
+    periods = (("15m", 1, 400), ("30m", 2, 300), ("60m", 3, 240))
+    rows: list[dict] = []
+    for index_position, (index_id, name, market, code, note) in enumerate(indexes):
+        for period_position, (period, category, count) in enumerate(periods):
+            base = 1000.0 + index_position * 100 + period_position * 10
+            rows.append(
+                {
+                    "index_id": index_id,
+                    "index_name": name,
+                    "tdx_market": market,
+                    "tdx_code": code,
+                    "proxy_note": note,
+                    "period": period,
+                    "category": category,
+                    "requested_count": count,
+                    "sample_count": count,
+                    "last_bar_at": f"{report_date} 15:00",
+                    "close": base + 5,
+                    "ma5": base + 4,
+                    "ma10": base + 6,
+                    "ma20": base + 8,
+                    "close_vs_ma5": "above",
+                    "close_vs_ma10": "below",
+                    "close_vs_ma20": "below",
+                    "dif": -2.0,
+                    "dea": -1.5,
+                    "hist": -0.5,
+                    "macd_axis": "below",
+                    "bars_since_golden_cross": 12,
+                    "bars_since_dead_cross": 4,
+                    "hist_momentum": "contracting",
+                    "swing_high": base + 20,
+                    "swing_high_at": f"{report_date} 10:30",
+                    "swing_low": base - 20,
+                    "swing_low_at": f"{report_date} 14:00",
+                    "bottom_divergence": False,
+                    "bottom_divergence_points": [],
+                    "source_node": "fixture:7709",
+                }
+            )
+    if status == "failed":
+        rows = []
+    else:
+        rows = rows[:keep_rows]
+    complete = status == "complete"
+    return {
+        "schema": "index-intraday-structure-v1",
+        "generator": "build_index_intraday_manifest.py",
+        "report_date": report_date,
+        "as_of": report_date,
+        "generated_at": f"{report_date}T16:00:00+08:00",
+        "status": status,
+        "complete": complete,
+        "source": "pytdx:get_index_bars",
+        "index_count": 6,
+        "periods": ["15m", "30m", "60m"],
+        "expected_rows": 18,
+        "row_count": len(rows),
+        "rows": rows,
+        "errors": [] if complete else ["fixture source gap"],
     }
 
 
@@ -1329,8 +1528,7 @@ def _valid_chunks(date: str = DATE) -> dict[str, str]:
   {_sector_concentration_verdict(date=date)}
   {_sector_labels_verdict(date=date)}
   {_sector_state("sector-concentration", date=date)}
-  <details class="evidence" data-as-of="{date}"
-           data-evidence-kind="board-break-feedback" data-items="1">
+  <details class="evidence" data-as-of="{date}" data-items="1">
     <summary>板块趋势标签（1 项）</summary>
     <div class="evidence-body">{_sector_labels_state(date=date)}</div>
   </details>
@@ -1342,9 +1540,10 @@ def _valid_chunks(date: str = DATE) -> dict[str, str]:
 <section class="blk" id="s3">
   <h2>③ 情绪</h2>
   <p>[事实] 梯队变化有限。</p>
-  <details class="evidence" data-as-of="{date}" data-items="1">
-    <summary>断板股反馈（1 项）</summary>
+  <details class="evidence" data-as-of="{date}" data-items="2">
+    <summary>异动监管与断板股反馈（2 项）</summary>
     <div class="evidence-body">
+      {_shock_feedback_state(date=date)}
       {_board_break_feedback_state(date=date)}
     </div>
   </details>
@@ -1415,9 +1614,9 @@ def _write_chunks(directory: Path, date: str = DATE) -> dict[str, Path]:
         path = directory / f"b{date}_{chunk}.html"
         path.write_text(body, encoding="utf-8")
         paths[chunk] = path
-    _write_index_intraday_manifest(directory, date=date, payload=_index_intraday_manifest(report_date=date, status="failed", keep_rows=0))
     _write_capacity_manifest(directory, date=date)
     _write_new_high_manifest(directory, date=date)
+    _write_index_intraday_manifest(directory, date=date)
     return paths
 
 
@@ -1465,6 +1664,28 @@ def _write_new_high_manifest(
     return path
 
 
+def _write_index_intraday_manifest(
+    directory: Path,
+    *,
+    date: str = DATE,
+    payload: dict | None = None,
+    name: str | None = None,
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (name or f"index_intraday_{date}.json")
+    path.write_text(
+        json.dumps(
+            payload if payload is not None else _index_intraday_manifest(report_date=date),
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def _render_valid(assembler, tmp_path: Path, date: str = DATE) -> tuple[str, dict[str, Path]]:
     paths = _write_chunks(tmp_path, date)
     return assembler.render_report(
@@ -1472,6 +1693,46 @@ def _render_valid(assembler, tmp_path: Path, date: str = DATE) -> tuple[str, dic
         date,
         include_legacy_sections=True,
     ), paths
+
+
+def test_user_templates_are_injected_without_new_sections(assembler, tmp_path):
+    _write_chunks(tmp_path)
+    html = assembler.render_report(tmp_path, DATE)
+    assert html.count('data-review-template="sector"') == 1
+    assert html.count('data-review-template="relay"') == 1
+    assert html.index('data-review-template="sector"') < html.index('id="s3"')
+    assert html.index('data-review-template="relay"') < html.index('id="s6"')
+    assembler.validate_report(html)
+
+
+def test_user_templates_reject_chunk_injection(assembler, tmp_path):
+    paths = _write_chunks(tmp_path)
+    paths["s2"].write_text(paths["s2"].read_text().replace(
+        '</section>', '<div data-review-template="sector">伪造内容</div></section>'))
+    with pytest.raises(assembler.ReportValidationError, match="教学模板"):
+        assembler.render_report(tmp_path, DATE)
+
+
+def test_delivery_reminder_injected_once_in_s6_and_tldr(assembler, tmp_path):
+    _write_chunks(tmp_path)
+    window = dict(report_date=DATE, status="complete", nominal_date="2026-07-17",
+                  delivery_date="2026-07-17", remaining_open_days=1, near=True,
+                  contract_month="2607")
+    html = assembler.render_report(tmp_path, DATE, delivery_window=window)
+    assert html.count('data-index-futures-delivery="v1"') == 1
+    assert html.count('data-index-futures-delivery-brief="v1"') == 1
+    assert 'data-index-futures-delivery="v1"' in re.search(r'<section\b[^>]*id="s6".*?</section>', html, re.S).group()
+    assert html.index('data-index-futures-delivery-brief') < html.index('id="factor"')
+    assembler.validate_report(html)
+
+
+def test_delivery_module_cannot_be_handwritten_by_chunk(assembler, tmp_path):
+    paths = _write_chunks(tmp_path)
+    with paths["s456"].open("a") as stream:
+        stream.write('<p data-index-futures-delivery="v1">假交割日</p>')
+    with pytest.raises(assembler.ReportValidationError) as caught:
+        assembler.render_report(tmp_path, DATE)
+    assert caught.value.code == "duplicate_index_futures_delivery"
 
 
 def _emotion_leader_report(date: str = DATE, *, status: str = "partial") -> dict:
@@ -1971,6 +2232,7 @@ def _assert_report_error(
     *,
     capacity_manifest: dict | None = None,
     new_high_manifest: dict | None = None,
+    index_intraday_manifest: dict | None = None,
     exposure_context=None,
 ):
     exposure_context = exposure_context or _exposure_context()
@@ -1979,6 +2241,7 @@ def _assert_report_error(
             html,
             capacity_manifest=capacity_manifest,
             new_high_manifest=new_high_manifest,
+            index_intraday_manifest=index_intraday_manifest,
             exposure_context=exposure_context,
         )
     error = caught.value
@@ -2038,6 +2301,7 @@ def test_render_validate_and_write_valid_compact_report(assembler, tmp_path):
         output,
         capacity_manifest=_capacity_manifest(),
         new_high_manifest=_new_high_manifest(),
+        index_intraday_manifest=_index_intraday_manifest(),
     )
     assert isinstance(written, Path)
     assert written == output
@@ -2069,6 +2333,160 @@ def test_current_report_omits_exposure_and_projection_everywhere(
         assert anchor in metrics.sections
 
 
+def test_index_intraday_structure_is_auto_injected_and_matches_sidecar(
+    assembler, tmp_path
+):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = _index_intraday_manifest()
+
+    html = assembler.render_report(chunk_dir, DATE)
+    metrics = assembler.validate_report(
+        html,
+        index_intraday_manifest=manifest,
+    )
+
+    assert html.count('data-index-intraday-structure="v1"') == 1
+    assert html.count('data-index-id="') == 18
+    assert "15/30/60 分钟站上各自 MA5" in html
+    assert metrics.evidence_rows <= assembler.EVIDENCE_ROW_LIMIT
+
+
+def test_index_intraday_partial_keeps_valid_rows_and_registers_ops(
+    assembler, tmp_path
+):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = _index_intraday_manifest(status="partial", keep_rows=17)
+    _write_index_intraday_manifest(chunk_dir, payload=manifest)
+
+    html = assembler.render_report(chunk_dir, DATE)
+    assembler.validate_report(html, index_intraday_manifest=manifest)
+
+    assert 'data-source-status="partial"' in html
+    assert html.count('data-index-id="') == 17
+    assert assembler.INDEX_INTRADAY_OPS_MARKER in _extract_section(html, "ops")[0]
+
+
+def test_index_intraday_failed_uses_missing_data_and_registers_ops(
+    assembler, tmp_path
+):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = _index_intraday_manifest(status="failed", keep_rows=0)
+    _write_index_intraday_manifest(chunk_dir, payload=manifest)
+
+    html = assembler.render_report(chunk_dir, DATE)
+    assembler.validate_report(html, index_intraday_manifest=manifest)
+
+    assert 'data-index-intraday-structure="missing-data"' in html
+    assert assembler.INDEX_INTRADAY_MISSING_TEXT in html
+    assert assembler.INDEX_INTRADAY_OPS_MARKER in _extract_section(html, "ops")[0]
+
+
+def test_index_intraday_manifest_rejects_html_tampering(assembler, tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = _index_intraday_manifest()
+    html = assembler.render_report(chunk_dir, DATE)
+    invalid = _replace_once(html, 'data-close="1005"', 'data-close="9999"')
+
+    _assert_report_error(
+        assembler,
+        invalid,
+        "index_intraday_manifest_mismatch",
+        index_intraday_manifest=manifest,
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    (
+        ("<strong>1005.00</strong>", "<strong>9999.00</strong>"),
+        ("金12 / 死4", "金999 / 死4"),
+    ),
+)
+def test_index_intraday_manifest_rejects_visible_cell_tampering(
+    assembler, tmp_path, old, new
+):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = _index_intraday_manifest()
+    html = assembler.render_report(chunk_dir, DATE)
+    assert old in html
+    invalid = html.replace(old, new, 1)
+
+    _assert_report_error(
+        assembler,
+        invalid,
+        "index_intraday_manifest_mismatch",
+        index_intraday_manifest=manifest,
+    )
+
+
+@pytest.mark.parametrize("mode", ("deleted", "duplicated"))
+def test_index_intraday_verdict_must_be_one_visible_sentence(
+    assembler, tmp_path, mode
+):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = _index_intraday_manifest()
+    html = assembler.render_report(chunk_dir, DATE)
+    pattern = re.compile(
+        r'<p class="sub" data-index-intraday-verdict="v1">.*?</p>',
+        re.DOTALL,
+    )
+    match = pattern.search(html)
+    assert match is not None
+    replacement = "" if mode == "deleted" else match.group(0) * 2
+    invalid = html[: match.start()] + replacement + html[match.end() :]
+
+    _assert_report_error(
+        assembler,
+        invalid,
+        "invalid_index_intraday_structure",
+        index_intraday_manifest=manifest,
+    )
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    (
+        lambda row: row.update(close=900.0, close_vs_ma5="above"),
+        lambda row: row.update(swing_high_at="2099-01-01 15:00"),
+    ),
+)
+def test_index_intraday_manifest_rejects_semantic_contradictions(
+    assembler, tmp_path, mutate
+):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = _index_intraday_manifest()
+    mutate(manifest["rows"][0])
+
+    with pytest.raises(assembler.ReportValidationError) as caught:
+        assembler.render_report(
+            chunk_dir,
+            DATE,
+            index_intraday_manifest=manifest,
+        )
+
+    assert caught.value.code == "invalid_index_intraday_manifest"
+    assert caught.value.section == "s1"
+
+
+def test_render_requires_index_intraday_sidecar(assembler, tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    (chunk_dir / f"index_intraday_{DATE}.json").unlink()
+
+    with pytest.raises(assembler.ReportValidationError) as caught:
+        assembler.render_report(chunk_dir, DATE)
+
+    assert caught.value.code == "missing_index_intraday_manifest"
+    assert caught.value.section == "s1"
+
+
 def test_write_report_requires_capacity_manifest_before_writing(assembler, tmp_path):
     html, _ = _render_valid(assembler, tmp_path / "chunks")
     output = tmp_path / "must-not-exist.html"
@@ -2096,6 +2514,25 @@ def test_write_report_requires_new_high_manifest_before_writing(
 
     assert caught.value.code == "missing_new_high_manifest"
     assert caught.value.section == "s5"
+    assert not output.exists()
+
+
+def test_write_report_requires_index_intraday_manifest_before_writing(
+    assembler, tmp_path
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    output = tmp_path / "missing-index-intraday-manifest.html"
+
+    with pytest.raises(assembler.ReportValidationError) as caught:
+        assembler.write_report(
+            html,
+            output,
+            capacity_manifest=_capacity_manifest(),
+            new_high_manifest=_new_high_manifest(),
+        )
+
+    assert caught.value.code == "missing_index_intraday_manifest"
+    assert caught.value.section == "s1"
     assert not output.exists()
 
 
@@ -5862,7 +6299,7 @@ def test_post_asset_quotes_are_read_from_fact_day_inside_cross_asset_evidence(as
         "xau_usd": dict(brent, symbol=xau_symbol, quote_time=xau_time, price=3700.11),
     }}}), encoding="utf-8")
 
-    html = assembler.render_report(paths["head"].parent, DATE, daily_dir=daily)
+    html = assembler.render_report(paths["head"].parent, DATE, fx_daily_dir=daily)
     assembler.validate_report(html)
     section, _ = _extract_section(html, "s1")
     assert section.count('data-post-asset-quotes="v1"') == 1
@@ -5879,6 +6316,28 @@ def test_post_asset_quotes_are_read_from_fact_day_inside_cross_asset_evidence(as
         assert "3,700.11" not in section
         assert "大类资产盘后报价缺口" in ops
         assert "现货黄金（XAU/USD）" in ops
+
+
+def test_etf_share_dates_are_rendered_from_the_fact_day_archive(assembler, tmp_path):
+    import yaml
+
+    paths = _write_chunks(tmp_path / "chunks")
+    daily = tmp_path / "daily"
+    path = daily / DATE / "post-market.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump({
+        "date": DATE,
+        "raw_data": {"etf_flow": [{
+            "code": "510300", "as_of_date": "2026-07-15", "prev_date": "2026-07-14",
+            "is_lagged": True, "shares_change_billion": 2.5,
+        }]},
+    }), encoding="utf-8")
+    html = assembler.render_report(paths["head"].parent, DATE, fx_daily_dir=daily)
+    assembler.validate_report(html)
+    section, _ = _extract_section(html, "s1")
+    assert section.count('data-etf-flow="v1"') == 1
+    assert "截至 2026-07-15（T-1滞后）" in section
+    assert "2026-07-14" in section
 
 
 def test_s1_cross_asset_fetch_only_rows_cannot_forge_source_dates(
@@ -6264,39 +6723,6 @@ def test_s3_emotion_height_chart_renders_twenty_report_days_and_keeps_true_zero(
     assert "最近非 ST 最高连板高度趋势" in s3
 
 
-def test_emotion_height_chart_uses_trade_calendar_date_as_open_day_spine(
-    assembler, tmp_path
-):
-    db_path = tmp_path / "trade.db"
-    connection = sqlite3.connect(db_path)
-    try:
-        connection.execute(
-            "CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL)"
-        )
-        open_dates: list[str] = []
-        cursor = date_type.fromisoformat(DATE)
-        while len(open_dates) < 22:
-            if cursor.weekday() < 5:
-                open_dates.append(cursor.isoformat())
-            cursor -= timedelta(days=1)
-        open_dates.reverse()
-        connection.executemany(
-            "INSERT INTO trade_calendar(date, is_open) VALUES (?, 1)",
-            [(value,) for value in open_dates],
-        )
-        connection.execute(
-            "INSERT INTO trade_calendar(date, is_open) VALUES (?, 0)",
-            ("2026-07-12",),
-        )
-        connection.commit()
-    finally:
-        connection.close()
-
-    assert assembler.load_emotion_open_dates(db_path, DATE) == tuple(
-        open_dates[-20:]
-    )
-
-
 def test_s3_emotion_height_chart_breaks_line_for_missing_day_instead_of_zero(
     assembler, tmp_path
 ):
@@ -6331,6 +6757,41 @@ def test_s3_emotion_height_chart_breaks_line_for_missing_day_instead_of_zero(
     )
 
 
+def test_height_uses_today_fact_even_when_breakthrough_window_is_missing(assembler, tmp_path):
+    import json
+    day = "2026-10-23"
+    payload = {"date": day, "height_breakthrough": {"status": "missing-data"},
+               "current_height": {"as_of": day, "source_status": "complete", "current_max_height": 6}}
+    assert assembler._emotion_height_point(payload, day).height == 6
+    payload["current_height"]["as_of"] = "2026-10-22"
+    assert assembler._emotion_height_point(payload, day).height is None
+    # Legacy daily JSON lacks the new field; same-day raw facts recover the chart.
+    folder = tmp_path / day
+    folder.mkdir()
+    (folder / "post-market.yaml").write_text(json.dumps({"date": day, "raw_data": {
+        "limit_up": {"count": 1, "stocks": [{"code": "000001.SZ", "name": "甲", "limit_times": 6}]}}}))
+    points, status = assembler._load_emotion_height_points(
+        None, "2026-10-25", tmp_path / "emotion-leader", [day], daily_dir=tmp_path)
+    assert points[0].height == 6 and status == "complete"
+    assert points[0].source == "post-market.yaml:limit_up"
+
+
+def test_height_calendar_requires_report_day_and_contiguous_closed_tail(assembler, tmp_path):
+    import sqlite3
+    db = tmp_path / "calendar.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE trade_calendar(date TEXT, is_open INTEGER)")
+        conn.executemany("INSERT INTO trade_calendar VALUES (?,?)", [
+            ("2026-10-22", 1), ("2026-10-23", 1)])
+    assert assembler.load_emotion_open_dates(db, "2026-10-25") is None
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO trade_calendar VALUES ('2026-10-25',0)")
+    assert assembler.load_emotion_open_dates(db, "2026-10-25") is None
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO trade_calendar VALUES ('2026-10-24',0)")
+    assert assembler.load_emotion_open_dates(db, "2026-10-25") == ("2026-10-22", "2026-10-23")
+
+
 def test_s3_emotion_height_chart_insufficient_history_is_explicit(
     assembler, tmp_path
 ):
@@ -6363,6 +6824,51 @@ def test_s3_emotion_height_chart_chunk_cannot_self_inject(
     with pytest.raises(assembler.ReportValidationError) as exc_info:
         assembler.render_report(tmp_path, DATE)
     assert exc_info.value.code == "duplicate_emotion_height_chart"
+
+
+def test_s3_emotion_leader_keeps_negative_feedback_core_ahead_of_five_pct_gate(
+    assembler, tmp_path
+):
+    _write_chunks(tmp_path)
+    payload = _emotion_leader_report(status="ok")
+    negative_core = {
+        **payload["active"][0],
+        "code": "001258.SZ",
+        "name": "立新能源",
+        "max_height": 6,
+        "launch_date": "2026-07-16",
+        "today_pct_chg": -2.95,
+        "current_state": "震荡",
+        "new_peak_today": False,
+    }
+    positive_lower_core = {
+        **payload["active"][0],
+        "code": "000001.SZ",
+        "name": "低辨识度涨停票",
+        "max_height": 3,
+        "launch_date": "2026-08-10",
+        "today_pct_chg": 10.0,
+        "current_state": "涨停",
+        "new_peak_today": True,
+    }
+    negative_core["last_limit_up_date"] = DATE
+    payload["tracking_calendar"] = [{"date": DATE, "is_open": 1}]
+    payload["active"] = [positive_lower_core, negative_core]
+    payload["summary"]["active_count"] = 2
+    payload["summary"]["today_limit_up_count"] = 1
+    payload["summary"]["new_peak_count"] = 1
+    payload["refresh"]["metric_refresh_count"] = 2
+
+    html = assembler.render_report(
+        tmp_path,
+        DATE,
+        emotion_leader_report=payload,
+    )
+    assembler.validate_report(html, wave_evidence_report=payload)
+
+    assert html.index("立新能源") < html.index("低辨识度涨停票")
+    assert 'data-feedback="负反馈"' in html
+    assert "-2.95% / <strong>负反馈</strong>" in html
 
 
 def test_s6_emotion_node_none_is_rendered_as_objective_non_trigger(
@@ -6461,6 +6967,524 @@ def test_s3_emotion_leader_wave_label_must_remain_judgment(
     invalid = _replace_once(html, "[判断] 多波", "多波")
 
     _assert_report_error(assembler, invalid, "invalid_emotion_leader")
+
+
+@pytest.mark.parametrize(
+    ("fragment", "error_code"),
+    [
+        (_shock_feedback_state(), "invalid_shock_feedback"),
+        (_board_break_feedback_state(), "invalid_board_break_feedback"),
+    ],
+)
+def test_s3_post_event_feedback_contracts_are_required(
+    assembler, tmp_path, fragment, error_code
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+
+    _assert_report_error(
+        assembler,
+        _replace_once(html, fragment, ""),
+        error_code,
+    )
+
+
+def test_s3_post_event_feedback_none_states_preserve_upstream_semantics(
+    assembler, tmp_path
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    html = _replace_once(
+        html,
+        _shock_feedback_state(),
+        _shock_feedback_state(state="none", source_status="empty"),
+    )
+    html = _replace_once(
+        html,
+        _board_break_feedback_state(),
+        _board_break_feedback_state(state="none", source_status="ok"),
+    )
+    html = _replace_once(
+        html,
+        _style_board_break_feedback_state(),
+        _style_board_break_feedback_state(state="none", source_status="ok"),
+    )
+
+    assembler.validate_report(html)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "ops_marker"),
+    [
+        (
+            _shock_feedback_state(),
+            _shock_feedback_state(source_status="partial"),
+            "异动监管反馈数据不完整：1 例样本尚未走满 T+10。",
+        ),
+        (
+            _board_break_feedback_state(),
+            _board_break_feedback_state(source_status="partial"),
+            "断板股次日反馈数据不完整：1 只反馈日行情缺失。",
+        ),
+    ],
+)
+def test_s3_post_event_feedback_partial_requires_visible_ops_gap(
+    assembler, tmp_path, old, new, ops_marker
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    partial = _replace_once(html, old, new)
+    if "shock" in new:
+        error_code = "invalid_shock_feedback"
+    else:
+        error_code = "invalid_board_break_feedback"
+        partial = _replace_once(
+            partial,
+            _style_board_break_feedback_state(),
+            _style_board_break_feedback_state(source_status="partial"),
+        )
+    _assert_report_error(assembler, partial, error_code)
+
+    partial = _replace_once(
+        partial,
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>",
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>"
+        f"<p>[事实] {ops_marker}</p>",
+    )
+    assembler.validate_report(partial)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "ops_marker"),
+    [
+        (
+            _shock_feedback_state(),
+            _shock_feedback_state(
+                state="missing-data", source_status="source_failed"
+            ),
+            "异动监管反馈数据不完整：目标日来源失败。",
+        ),
+        (
+            _board_break_feedback_state(),
+            _board_break_feedback_state(
+                state="missing-data", source_status="source_failed"
+            ),
+            "断板股次日反馈数据不完整：盘后归档缺失。",
+        ),
+        (
+            _shock_feedback_state(),
+            _shock_feedback_state(state="missing-data", source_status="partial"),
+            "异动监管反馈数据不完整：部分覆盖但无有效明细。",
+        ),
+        (
+            _board_break_feedback_state(),
+            _board_break_feedback_state(
+                state="missing-data", source_status="partial"
+            ),
+            "断板股次日反馈数据不完整：部分覆盖但无有效明细。",
+        ),
+    ],
+)
+def test_s3_post_event_feedback_incomplete_is_not_rendered_as_empty(
+    assembler, tmp_path, old, new, ops_marker
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    missing = _replace_once(html, old, new)
+    if "board-break" in new:
+        missing = _replace_once(
+            missing,
+            _style_board_break_feedback_state(),
+            _style_board_break_feedback_state(
+                state="missing-data", source_status=new.split(
+                    'data-source-status="', 1
+                )[1].split('"', 1)[0]
+            ),
+        )
+    missing = _replace_once(
+        missing,
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>",
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>"
+        f"<p>[事实] {ops_marker}</p>",
+    )
+
+    assembler.validate_report(missing)
+
+
+def test_s3_shock_feedback_rejects_event_count_mismatch(assembler, tmp_path):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    invalid = _replace_once(
+        html,
+        'data-lookback-end="2026-07-16" data-event-count="1" '
+        'data-displayed-count="1"',
+        'data-lookback-end="2026-07-16" data-event-count="2" '
+        'data-displayed-count="1"',
+    )
+
+    _assert_report_error(assembler, invalid, "invalid_shock_feedback")
+
+
+def test_s3_shock_feedback_partial_can_keep_only_valid_rows(assembler, tmp_path):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    partial_state = _shock_feedback_state(source_status="partial")
+    partial_state = partial_state.replace(
+        'data-event-count="1" data-displayed-count="1"',
+        'data-event-count="2" data-displayed-count="1"',
+    ).replace(
+        "回看窗口事件 1 例，可判 1 例",
+        "回看窗口事件 2 例，可判 1 例",
+    )
+    partial = _replace_once(
+        html,
+        _shock_feedback_state(),
+        partial_state,
+    )
+    partial = _replace_once(
+        partial,
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>",
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>"
+        "<p>[事实] 异动监管反馈数据不完整：1 例行情不可判。</p>",
+    )
+
+    assembler.validate_report(partial)
+
+
+def test_s3_board_break_feedback_rejects_wrong_timeline(assembler, tmp_path):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    invalid = _replace_once(
+        html,
+        'data-connected-date="2026-07-14" data-break-date="2026-07-15" '
+        'data-outcome-date="2026-07-16"',
+        'data-connected-date="2026-07-15" data-break-date="2026-07-14" '
+        'data-outcome-date="2026-07-16"',
+    )
+
+    _assert_report_error(assembler, invalid, "invalid_board_break_feedback")
+
+
+def test_s3_board_break_feedback_coverage_must_reconcile(assembler, tmp_path):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    invalid = _replace_once(
+        html,
+        'data-break-count="1" data-sample-count="1" '
+        'data-feedback-coverage-pct="100.0"',
+        'data-break-count="1" data-sample-count="1" '
+        'data-feedback-coverage-pct="50.0"',
+    )
+
+    _assert_report_error(assembler, invalid, "invalid_board_break_feedback")
+
+
+def test_s4_style_board_break_feedback_is_required_visible_and_fact_labeled(
+    assembler, tmp_path
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    summary = _style_board_break_feedback_state()
+
+    for replacement in (
+        "",
+        summary * 2,
+        summary.replace("<p ", "<p hidden ", 1),
+        summary.replace("[事实]", "", 1),
+        _style_board_break_feedback_state(
+            text="[事实] 断板股次日赚钱效应已纳入。"
+        ),
+    ):
+        _assert_report_error(
+            assembler,
+            _replace_once(html, summary, replacement),
+            "invalid_style_board_break_feedback",
+        )
+
+
+def test_s4_style_board_break_feedback_must_reconcile_with_s3(
+    assembler, tmp_path
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    invalid = _replace_once(
+        html,
+        'data-open-mean-pct="1.07" data-open-median-pct="1.07"',
+        'data-open-mean-pct="9.99" data-open-median-pct="1.07"',
+    )
+
+    _assert_report_error(
+        assembler,
+        invalid,
+        "invalid_style_board_break_feedback",
+    )
+
+
+def test_s4_style_board_break_feedback_partial_can_mark_limit_state_unavailable(
+    assembler, tmp_path
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    s3_partial = _board_break_feedback_state(source_status="partial").replace(
+        'data-outcome="上涨">',
+        'data-outcome="上涨（涨停状态未核验）">',
+    ).replace(
+        "<td>上涨</td>",
+        "<td>上涨（涨停状态未核验）</td>",
+    )
+    s4_partial = _style_board_break_feedback_state(
+        source_status="partial"
+    ).replace(
+        'data-relimit-count="0"',
+        'data-relimit-count="unavailable"',
+    ).replace(
+        "再涨停 0只",
+        "再涨停 未计算",
+    )
+    partial = _replace_once(html, _board_break_feedback_state(), s3_partial)
+    partial = _replace_once(
+        partial,
+        _style_board_break_feedback_state(),
+        s4_partial,
+    )
+    partial = _replace_once(
+        partial,
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>",
+        "<p>[事实] 仅列会改变结论可信度的缺口。</p>"
+        "<p>[事实] 断板股次日反馈数据不完整：涨停状态未核验。</p>",
+    )
+
+    assembler.validate_report(partial)
+
+
+def test_s4_style_market_effect_is_auto_injected_with_board_bse_and_shock(
+    assembler, tmp_path
+):
+    chunks = tmp_path / "chunks"
+    _write_chunks(chunks)
+    html = assembler.render_report(
+        chunks,
+        DATE,
+        style_market_effect=_style_market_effect_payload(),
+        include_legacy_sections=True,
+    )
+
+    assembler.validate_report(html)
+    assert html.count('data-style-market-effect="v1"') == 1
+    assert html.count('data-style-low-price-effect="v1"') == 1
+    assert html.count('data-style-shock-feedback="v1"') == 1
+    assert "非ST涨停4只，首板2只、连板2只，最高3板" in html
+    assert "10cm 2只（首板1 / 连板1，最高2板）" in html
+    assert "20cm 1只（首板1 / 连板0，最高1板）" in html
+    assert "30cm 1只（首板0 / 连板1，最高3板）" in html
+    assert "北证样本（920001.BJ）" in html
+    assert "总涨停/首板/连板/10cm/20cm/30cm" in html
+    assert "07-16 4/2/2/2/1/1" in html
+    assert "T+10 中位+1.0%、正收益1/1（100%）" in html
+    assert "样本4只，中位+1.00%、均值+2.00%、上涨率50.0%" in html
+    assert "全市场中位+0.50%，中位超额+0.50个百分点" in html
+    assert "≤5元2只（中位+0.50%、上涨率50.0%" in html
+    assert "5～10元2只（中位+1.50%、上涨率50.0%" in html
+
+
+def test_s4_style_market_effect_rejects_board_sum_or_shock_mismatch(
+    assembler, tmp_path
+):
+    chunks = tmp_path / "chunks"
+    _write_chunks(chunks)
+    html = assembler.render_report(
+        chunks,
+        DATE,
+        style_market_effect=_style_market_effect_payload(),
+        include_legacy_sections=True,
+    )
+
+    invalid_board = _replace_once(
+        html,
+        'data-board-20-count="1"',
+        'data-board-20-count="2"',
+    )
+    _assert_report_error(
+        assembler,
+        invalid_board,
+        "invalid_style_market_effect",
+    )
+
+    invalid_shock = _replace_once(
+        html,
+        'data-source-status="ok" data-event-count="1" data-t1-sample-count="1"',
+        'data-source-status="ok" data-event-count="2" data-t1-sample-count="1"',
+    )
+    _assert_report_error(
+        assembler,
+        invalid_shock,
+        "invalid_style_shock_feedback",
+    )
+
+    invalid_low_price = _replace_once(
+        html,
+        'data-band-le5-sample-count="2"',
+        'data-band-le5-sample-count="3"',
+    )
+    _assert_report_error(
+        assembler,
+        invalid_low_price,
+        "invalid_style_low_price_effect",
+    )
+
+    invalid_low_price_amount = _replace_once(
+        html,
+        'data-amount-share-pct="20.00"',
+        'data-amount-share-pct=""',
+    )
+    _assert_report_error(
+        assembler,
+        invalid_low_price_amount,
+        "invalid_style_low_price_effect",
+    )
+
+
+def test_s4_style_low_price_effect_partial_keeps_core_metrics_and_visible_gap(
+    assembler, tmp_path
+):
+    chunks = tmp_path / "chunks"
+    _write_chunks(chunks)
+    payload = _style_market_effect_payload()
+    payload["low_price"] = _style_low_price_snapshot(status="partial")
+
+    html = assembler.render_report(
+        chunks,
+        DATE,
+        style_market_effect=payload,
+        include_legacy_sections=True,
+    )
+
+    assembler.validate_report(html)
+    assert 'data-style-low-price-effect="v1"' in html
+    assert 'data-source-status="partial"' in _extract_section(html, "s4")[0]
+    assert "样本4只，中位+1.00%" in html
+    assert "成交额占比未计算" in html
+    assert "涨停率未计算" in html
+    assert "本模块为部分覆盖，缺口见数据缺口" in html
+    assert "低价股赚钱效应数据不完整" in _extract_section(html, "ops")[0]
+
+
+def test_s4_style_low_price_effect_missing_is_visible_and_never_zero_filled(
+    assembler, tmp_path
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+
+    assembler.validate_report(html)
+    style = _extract_section(html, "s4")[0]
+    assert html.count('data-style-low-price-effect="missing-data"') == 1
+    assert "低价股赚钱效应数据不完整，本日无法判定" in style
+    assert "低价股样本0只" not in style
+    assert "成交额占比0.00%" not in style
+    assert "低价股赚钱效应数据不完整" in _extract_section(html, "ops")[0]
+
+
+def test_style_market_effect_loader_recomputes_non_st_widths_and_shock_horizons(
+    assembler, tmp_path
+):
+    daily_root = tmp_path / "daily"
+    report_dir = daily_root / DATE
+    report_dir.mkdir(parents=True)
+    post_market = {
+        "date": DATE,
+        "raw_data": {
+            "limit_up": {
+                "_source": "fixture.limit-up",
+                "count_ex_st": 3,
+                "consecutive_board_count_ex_st": 2,
+                "highest_board_ex_st": 3,
+                "stocks": [
+                    {"code": "000001.SZ", "name": "主板首板", "limit_times": 1},
+                    {"code": "300001.SZ", "name": "双创连板", "limit_times": 2},
+                    {"code": "920001.BJ", "name": "北证连板", "limit_times": 3},
+                    {"code": "600001.SH", "name": "ST样本", "limit_times": 1},
+                ],
+            },
+            "low_price_effect": _style_low_price_effect_block(),
+        },
+    }
+    (report_dir / "post-market.yaml").write_text(
+        json.dumps(post_market, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    shock_report = tmp_path / "shock.md"
+    shock_report.write_text(
+        f"""# 严重异动反馈观察 · {DATE}
+
+- 窗口内事件：2 例（同股二次触发算两例）
+- 状态：**partial**（1 只不可判，见下方缺口）
+
+### 汇总统计 [判断]
+
+| 地平线 | 样本 | 中位数 | 均值 | 正收益 | 最好 | 最差 |
+|---|---|---|---|---|---|---|
+| T+1 | 2 | +1.0% | +2.0% | 1/2（50%） | +3.0% | -1.0% |
+| T+3 | 2 | -2.0% | -1.0% | 0/2（0%） | +0.0% | -2.0% |
+| T+5 | 1 | +4.0% | +4.0% | 1/1（100%） | +4.0% | +4.0% |
+| T+10 | 1 | -5.0% | -5.0% | 0/1（0%） | -5.0% | -5.0% |
+""",
+        encoding="utf-8",
+    )
+
+    payload = assembler.load_style_market_effect(
+        daily_root,
+        shock_report,
+        DATE,
+    )
+
+    assert payload["market"]["status"] == "complete"
+    assert payload["market"]["current"]["count"] == 3
+    assert payload["market"]["current"]["board"] == {
+        "10": {"count": 1, "first": 1, "continuation": 0, "max_height": 1},
+        "20": {"count": 1, "first": 0, "continuation": 1, "max_height": 2},
+        "30": {"count": 1, "first": 0, "continuation": 1, "max_height": 3},
+    }
+    assert payload["market"]["history"] == [
+        {
+            "date": DATE,
+            "limit_up_count": 3,
+            "first_board_count": 1,
+            "consecutive_board_count": 2,
+            "board_10_count": 1,
+            "board_20_count": 1,
+            "board_30_count": 1,
+            "bse_count": 1,
+        }
+    ]
+    assert payload["shock"]["status"] == "partial"
+    assert payload["shock"]["horizons"]["10"] == {
+        "sample_count": 1,
+        "median_pct": -5.0,
+        "mean_pct": -5.0,
+        "positive_count": 0,
+        "positive_rate": 0.0,
+        "shown_rate_pct": 0,
+    }
+    assert payload["low_price"]["status"] == "complete"
+    assert payload["low_price"]["low_price"]["sample_count"] == 4
+    assert payload["low_price"]["low_price"]["median_excess_vs_market_pp"] == 0.5
+    assert payload["low_price"]["bands"]["price_le_5"]["sample_count"] == 2
+
+    next_date = (date_type.fromisoformat(DATE) + timedelta(days=1)).isoformat()
+    unknown_calendar = assembler.load_style_market_effect(
+        daily_root,
+        None,
+        next_date,
+    )
+    confirmed_closed = assembler.load_style_market_effect(
+        daily_root,
+        None,
+        next_date,
+        report_is_open=False,
+    )
+    assert unknown_calendar["market"]["status"] == "partial"
+    assert confirmed_closed["market"]["status"] == "latest_available"
+
+
+def test_s4_style_market_effect_missing_state_is_visible_and_never_zero_filled(
+    assembler, tmp_path
+):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+
+    assembler.validate_report(html)
+    assert "涨停宽度、连板延续与北交所数据不完整，本日无法判定" in html
+    assert "严重异动反馈数据不完整，本日无法判定" in html
+    style = _extract_section(html, "s4")[0]
+    assert "非ST涨停0只" not in style
+    assert "北交所涨停0只" not in style
 
 
 def test_sector_concentration_verdict_must_be_unique_visible_and_labeled(
@@ -7712,7 +8736,9 @@ def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
         isolated = ["--trade-db", str(root / "missing.db"),
                     "--emotion-history-dir", str(root), "--fx-history-dir", str(root),
                     "--daily-dir", str(root), "--emotion-leader-report", str(root / "emotion.json"),
-                    "--shock-feedback-report", str(root / "shock.md")]
+                    "--shock-feedback-report", str(root / "shock.md"),
+                    "--board-break-report", str(root / "board.md"),
+                    "--calendar-source", str(root / "calendar.yaml")]
         return subprocess.run(
             [sys.executable, str(ASSEMBLER), *isolated, *args],
             cwd=ROOT, text=True, capture_output=True, check=False,
@@ -7735,10 +8761,12 @@ def test_cli_default_output_path_remains_compatible(
     def counted_validate(
         html,
         *,
+        followup_db_path=None,
         capacity_manifest=None,
         new_high_manifest=None,
-        visual_identity_sources=None,
+        index_intraday_manifest=None,
         exposure_context=None,
+        board_break_report=None,
         sector_adjustment_risk=None,
         sector_increment=None,
         trend_review_evidence=None,
@@ -7752,20 +8780,21 @@ def test_cli_default_output_path_remains_compatible(
         market_strength_report=None,
         zhong_prefix_effect=None,
         style_market_effect=None,
-        index_intraday_manifest=None,
+        visual_identity_sources=None,
         visual_context=None,
         market_snapshot=None,
         teacher_anchors=None,
-        board_break_report=None,
     ):
         nonlocal calls
         calls += 1
         return original_validate(
             html,
+            followup_db_path=followup_db_path,
             capacity_manifest=capacity_manifest,
             new_high_manifest=new_high_manifest,
-            visual_identity_sources=visual_identity_sources,
+            index_intraday_manifest=index_intraday_manifest,
             exposure_context=exposure_context,
+            board_break_report=board_break_report,
             sector_adjustment_risk=sector_adjustment_risk,
             sector_increment=sector_increment,
             trend_review_evidence=trend_review_evidence,
@@ -7779,20 +8808,40 @@ def test_cli_default_output_path_remains_compatible(
             market_strength_report=market_strength_report,
             zhong_prefix_effect=zhong_prefix_effect,
             style_market_effect=style_market_effect,
-            index_intraday_manifest=index_intraday_manifest,
+            visual_identity_sources=visual_identity_sources,
             visual_context=visual_context,
             market_snapshot=market_snapshot,
             teacher_anchors=teacher_anchors,
-            board_break_report=board_break_report,
         )
 
     monkeypatch.setattr(assembler, "validate_report", counted_validate)
+    from analyzers import sector_core_linkage
+    def fail_retired_linkage(*args, **kwargs):
+        raise AssertionError("已停用模块不应读取核心名单或生成缺口")
+    monkeypatch.setattr(sector_core_linkage, "build", fail_retired_linkage)
     assert assembler.main([str(chunk_dir), date]) == 0
 
     assert calls == 1
     assert expected.exists()
+    assert "data-sector-core-linkage" not in expected.read_text(encoding="utf-8")
+    assert "板块核心联动" not in expected.read_text(encoding="utf-8")
     assert 'data-report-schema="compact-v2"' in expected.read_text(encoding="utf-8")
     assert str(expected) in capsys.readouterr().out
+
+
+def test_visual_identity_payload_requires_source_recalculation(assembler, tmp_path):
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    manifest = _new_high_manifest()
+    html = assembler.attach_identity_flows(html, DATE, new_high_manifest=manifest)
+    assembler.validate_report(html, new_high_manifest=manifest)
+    match = re.search(r'(<script type="application/json" id="review-identity-data">)(.*?)(</script>)', html)
+    assert match
+    payload = json.loads(match.group(2))
+    payload['new_high']['windows']['60']['added'] = ['600000.SH']
+    tampered = html[:match.start(2)] + json.dumps(payload) + html[match.end(2):]
+    with pytest.raises(assembler.ReportValidationError) as caught:
+        assembler.validate_report(tampered, new_high_manifest=manifest)
+    assert caught.value.code == 'invalid_visual_identity'
 
 
 def test_cli_accepts_explicit_noncanonical_output(tmp_path):
@@ -7806,6 +8855,779 @@ def test_cli_accepts_explicit_noncanonical_output(tmp_path):
     assert output.exists()
     assert 'data-report-schema="compact-v2"' in output.read_text(encoding="utf-8")
     assert str(output) in result.stdout
+
+
+def test_cli_requires_default_capacity_manifest(tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    (chunk_dir / f"capacity_{DATE}.json").unlink()
+    output = tmp_path / "missing-manifest.html"
+
+    result = _run_cli([str(chunk_dir), DATE, "--output", str(output)])
+
+    assert result.returncode == 1
+    assert "[missing_capacity_manifest]" in result.stderr
+    assert not output.exists()
+
+
+def test_cli_requires_default_new_high_manifest(tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    (chunk_dir / f"new_high_{DATE}.json").unlink()
+    output = tmp_path / "missing-new-high-manifest.html"
+
+    result = _run_cli([str(chunk_dir), DATE, "--output", str(output)])
+
+    assert result.returncode == 1
+    assert "[missing_new_high_manifest]" in result.stderr
+    assert not output.exists()
+
+
+def test_cli_requires_default_index_intraday_manifest(tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    (chunk_dir / f"index_intraday_{DATE}.json").unlink()
+    output = tmp_path / "missing-index-intraday-manifest.html"
+
+    result = _run_cli([str(chunk_dir), DATE, "--output", str(output)])
+
+    assert result.returncode == 1
+    assert "[missing_index_intraday_manifest]" in result.stderr
+    assert not output.exists()
+
+
+def test_cli_rejects_invalid_capacity_manifest_file(tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    manifest = chunk_dir / f"capacity_{DATE}.json"
+    manifest.write_text("{invalid", encoding="utf-8")
+    output = tmp_path / "invalid-manifest.html"
+
+    result = _run_cli([str(chunk_dir), DATE, "--output", str(output)])
+
+    assert result.returncode == 1
+    assert "[invalid_capacity_manifest]" in result.stderr
+    assert not output.exists()
+
+
+def test_cli_accepts_explicit_capacity_manifest_path(tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    _write_chunks(chunk_dir)
+    (chunk_dir / f"capacity_{DATE}.json").unlink()
+    manifest = _write_capacity_manifest(
+        tmp_path,
+        name="explicit-capacity.json",
+    )
+    output = tmp_path / "explicit-manifest.html"
+
+    result = _run_cli(
+        [
+            str(chunk_dir),
+            DATE,
+            "--capacity-manifest",
+            str(manifest),
+            "--output",
+            str(output),
+        ]
+    )
+
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert output.exists()
+
+
+def test_cli_returns_nonzero_without_all_seven_current_chunks(tmp_path):
+    chunk_dir = tmp_path / "chunks"
+    paths = _write_chunks(chunk_dir)
+    paths[CHUNK_ORDER[-1]].unlink()
+
+    result = _run_cli(
+        [str(chunk_dir), DATE, "--output", str(tmp_path / "should-not-exist.html")]
+    )
+
+    assert result.returncode == 1
+    assert not (tmp_path / "should-not-exist.html").exists()
+
+
+# Independent FX histories: spot, quoted swaps and transaction swaps may have
+# different latest dates. Missing observations must never become zero values.
+def _fx_revision_history_dates():
+    return (
+        "2026-09-09", "2026-09-10", "2026-09-11", "2026-09-14",
+        "2026-09-15", "2026-09-16", "2026-09-17", "2026-09-18",
+    )
+
+
+def _fx_revision_svg_elements(html):
+    from html.parser import HTMLParser
+
+    class Elements(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.items = []
+
+        def handle_starttag(self, tag, attrs):
+            self.items.append((tag, dict(attrs)))
+
+    parser = Elements()
+    parser.feed(html)
+    return parser.items
+
+
+def _fx_revision_write_daily(root, day, *, spot=True, swap=True,
+                             quote_source="交易数据", spot_overrides=None,
+                             swap_overrides=None):
+    import yaml
+
+    raw = {}
+    if spot:
+        spot_value = {
+            "status": "ok", "pair": "USD/CNY",
+            "_source": "chinamoney:rfx-sp-quot",
+            "_source_url": "https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/fx/rfx-sp-quot.json",
+            "source_date": day,
+            "snapshot_time": f"{day} 20:02:00",
+            "_fetched_at": f"{day}T20:03:00",
+            "price_kind": "computed_bid_ask_mid",
+            "bid": 6.6952, "ask": 6.6953, "mid": 6.69525,
+        }
+        spot_value.update(spot_overrides or {})
+        raw["forex"] = {"usd_cny": spot_value}
+    if swap:
+        swap_value = {
+            "status": "ok", "pair": "USD/CNY", "tenor": "1Y",
+            "_source": "chinamoney:fx-c-swap-fixing",
+            "_source_url": "https://www.chinamoney.org.cn/r/cms/www/chinamoney/data/fx/fx-c-sw-curv-USD.CNY.json",
+            "source_date": day,
+            "fixing_at": f"{day} 16:30:00.0",
+            "curve_time": f"{day} 16:30:00.0",
+            "_fetched_at": f"{day}T20:03:00",
+            "price_kind": "c_swap_fixing",
+            "quote_source": quote_source, "fixing_source": quote_source,
+            "swap_point_pips": -2061.0,
+            "forward_rate": 6.4894, "outright_rate": 6.4894,
+        }
+        swap_value.update(swap_overrides or {})
+        raw["fx_swaps"] = {"usd_cny_1y": swap_value}
+    path = root / day / "post-market.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump({"raw_data": raw}, allow_unicode=True),
+                    encoding="utf-8")
+    return path
+
+
+def test_fx_revision_spot_only_latest_date_is_retained(assembler, tmp_path):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    for day in _fx_revision_history_dates():
+        (archive / f"复盘_{day}.html").write_text(
+            _valid_chunks(day)["s1"], encoding="utf-8"
+        )
+    current = _valid_chunks("2026-09-21")["s1"]
+    current = current.replace('data-source-status="complete"',
+                              'data-source-status="partial"')
+    current, count = re.subn(
+        r'<tr data-fx-instrument="c-swap-1y".*?</tr>',
+        '<tr data-fx-instrument="c-swap-1y" data-status="missing" '
+        'data-price-kind="missing"><td>未计算</td></tr>',
+        current, count=1, flags=re.S,
+    )
+    assert count == 1
+
+    points, status = assembler._load_fx_chart_points(
+        current, "2026-09-21", archive
+    )
+
+    assert len(points) == 9
+    assert points[-1].source_date == "2026-09-21"
+    assert points[-1].spot_mid is not None
+    assert points[-1].forward_rate is None
+    assert points[-1].swap_point_pips is None
+    assert status == "partial"
+    chart = assembler._render_fx_chart(points, "2026-09-21", status)
+    assert 'data-end-date="2026-09-21"' in chart
+    assert f"即期 2026-09-21 {points[-1].spot_mid:.5f}" in chart
+    assert f"1Y全价 2026-09-18 {points[-2].forward_rate:.4f}" in chart
+    assert f"掉期点 2026-09-18 {points[-2].swap_point_pips:.2f}" in chart
+    rows = [attrs for tag, attrs in _fx_revision_svg_elements(chart)
+            if tag == "tr" and attrs.get("data-source-date") == "2026-09-21"]
+    assert len(rows) == 1
+    assert rows[0].get("data-forward-rate") not in ("0", "0.0", "0.0000")
+    assert rows[0].get("data-swap-point-pips") not in ("0", "0.0", "0.00")
+
+
+def test_fx_revision_html_transaction_fixing_retains_source(assembler):
+    html = _valid_chunks("2026-09-21")["s1"].replace(
+        'data-quote-source="报价数据"', 'data-quote-source="交易数据"'
+    )
+
+    legs, _, _ = assembler._extract_fx_legs(html, "2026-09-21")
+
+    assert legs["2026-09-21"]["quote_source"] == "交易数据"
+    assert legs["2026-09-21"]["forward_rate"] > 0
+    assert legs["2026-09-21"]["swap_point_pips"] < 0
+
+
+def test_fx_revision_daily_archive_has_independent_legs(assembler, tmp_path):
+    daily = tmp_path / "daily"
+    _fx_revision_write_daily(daily, "2026-09-18", spot=False)
+    _fx_revision_write_daily(daily, "2026-09-21", swap=False)
+
+    points, status = assembler._load_fx_chart_points(
+        "", "2026-09-21", tmp_path / "empty-archive", daily_dir=daily
+    )
+
+    assert [point.source_date for point in points] == ["2026-09-18", "2026-09-21"]
+    assert points[0].spot_mid is None
+    assert points[0].forward_rate == pytest.approx(6.4894)
+    assert points[0].swap_point_pips == pytest.approx(-2061.0)
+    assert points[0].quote_source == "交易数据"
+    assert points[1].spot_mid == pytest.approx(6.69525)
+    assert points[1].forward_rate is None
+    assert points[1].swap_point_pips is None
+    assert status == "partial"
+
+
+@pytest.mark.parametrize("before,after", [("报价数据", "交易数据"), ("交易数据", "报价数据")])
+def test_fx_revision_source_switch_has_distinct_markers_and_dashed_bridge(assembler, before, after):
+    from bs4 import BeautifulSoup
+    dates = _fx_revision_history_dates()
+    points = [
+        assembler._FxChartPoint(
+            source_date=day, spot_mid=6.7 + index / 10000,
+            forward_rate=6.49 + index / 10000,
+            swap_point_pips=-2000.0 - index,
+            quote_source=before if index < 4 else after,
+        )
+        for index, day in enumerate(dates)
+    ]
+    chart = assembler._render_fx_chart(points, "2026-09-21", "complete")
+    soup = BeautifulSoup(chart, 'html.parser')
+    for series in ("fx-forward", "fx-swap", "fx-change-forward"):
+        assert len(soup.select('circle.' + series)) == 4
+        assert len(soup.select('rect.' + series)) == 4
+        lines = soup.select('polyline.' + series)
+        assert len(lines) == len(dates) - 1
+        bridges = [line for line in lines if line.get('data-source-transition') == 'true']
+        assert len(bridges) == 1
+        bridge = bridges[0]
+        assert bridge['stroke-dasharray'] == '6 4'
+        assert bridge['data-source-from'] == before
+        assert bridge['data-source-to'] == after
+        assert bridge['data-source-start'] == dates[3]
+        assert bridge['data-source-end'] == dates[4]
+        assert bridge.title.get_text() == before.removesuffix('数据') + '→' + after.removesuffix('数据') + '切换'
+        assert [float(token.split(',')[0]) for token in bridge['points'].split()] == pytest.approx([78 + 810 * 3 / 7, 78 + 810 * 4 / 7], abs=0.1)
+        for line in lines:
+            if line is bridge:
+                continue
+            assert bool(line.get('stroke-dasharray')) == (line['data-quote-source'] == '交易数据')
+    assert not soup.select('polyline.fx-spot[data-source-transition]')
+    assert not soup.select('polyline.fx-change-spot[data-source-transition]')
+    assert '来源切换用虚线，缺值断线' in chart
+    assert len(soup.select('line.fx-legend[stroke-dasharray]')) == 2
+
+
+def test_fx_revision_missing_swap_breaks_lines_without_zero_fill(assembler):
+    points = [
+        assembler._FxChartPoint(
+            source_date=day, spot_mid=6.7 + index / 10000,
+            forward_rate=None if index == 4 else 6.49 + index / 10000,
+            swap_point_pips=None if index == 4 else -2000.0 - index,
+            quote_source="报价数据" if index < 4 else "交易数据",
+        )
+        for index, day in enumerate(_fx_revision_history_dates())
+    ]
+
+    chart = assembler._render_fx_chart(points, "2026-09-21", "partial")
+    elements = _fx_revision_svg_elements(chart)
+
+    for series in ("fx-forward", "fx-swap", "fx-change-forward"):
+        lines = [attrs for tag, attrs in elements
+                 if tag == "polyline" and series in attrs.get("class", "").split()]
+        assert len(lines) >= 2
+        spot_dots = [attrs for tag, attrs in elements
+                     if tag == "circle" and "fx-spot" in attrs.get("class", "").split()]
+        gap_x = float(spot_dots[4]["cx"])
+        for line in lines:
+            xs = [float(token.split(",")[0]) for token in line["points"].split()]
+            assert not min(xs) < gap_x < max(xs)
+        dots = [attrs for tag, attrs in elements
+                if tag in ("circle", "rect") and
+                series in attrs.get("class", "").split()]
+        assert len(dots) == 7
+    assert 'data-source-transition="true"' not in chart
+    gap_rows = [attrs for tag, attrs in elements
+                if tag == "tr" and attrs.get("data-source-date") == "2026-09-15"]
+    assert len(gap_rows) == 1
+    assert gap_rows[0].get("data-forward-rate") not in ("0", "0.0000")
+    assert gap_rows[0].get("data-swap-point-pips") not in ("0", "0.00")
+    assert "未计算" in chart or "缺失" in chart
+    assert "nan" not in chart.lower()
+
+
+def test_fx_revision_future_daily_archive_is_not_consumed(assembler, tmp_path):
+    daily = tmp_path / "daily"
+    _fx_revision_write_daily(daily, "2026-09-21", swap=False)
+    _fx_revision_write_daily(daily, "2026-09-22", spot=False)
+
+    points, _ = assembler._load_fx_chart_points(
+        "", "2026-09-21", tmp_path / "empty-archive", daily_dir=daily
+    )
+
+    assert [point.source_date for point in points] == ["2026-09-21"]
+    assert points[0].forward_rate is None
+    assert points[0].swap_point_pips is None
+
+
+@pytest.mark.parametrize("source_date", ["2026-02-30", "2026-09-22", "2026-09-18"])
+def test_fx_revision_invalid_or_mismatched_source_date_is_rejected(
+    assembler, tmp_path, source_date
+):
+    daily = tmp_path / "daily"
+    _fx_revision_write_daily(
+        daily, "2026-09-21",
+        spot_overrides={"source_date": source_date},
+        swap_overrides={"source_date": source_date},
+    )
+
+    points, _ = assembler._load_fx_chart_points(
+        "", "2026-09-21", tmp_path / "empty-archive", daily_dir=daily
+    )
+
+    assert not any(point.spot_mid is not None or point.forward_rate is not None
+                   or point.swap_point_pips is not None for point in points)
+
+
+def test_fx_revision_history_keeps_latest_fifteen_independent_dates(assembler, tmp_path):
+    daily = tmp_path / "daily"
+    days = []
+    candidate = date_type(2026, 8, 24)
+    while candidate <= date_type(2026, 9, 21):
+        if candidate.weekday() < 5:
+            days.append(candidate.isoformat())
+            _fx_revision_write_daily(
+                daily, candidate.isoformat(), swap=candidate.day % 2 == 0
+            )
+        candidate += timedelta(days=1)
+
+    points, _ = assembler._load_fx_chart_points(
+        "", "2026-09-21", tmp_path / "empty-archive", daily_dir=daily
+    )
+
+    assert [point.source_date for point in points] == days[-15:]
+    assert points[-1].spot_mid == pytest.approx(6.69525)
+    assert points[-1].forward_rate is None
+    assert points[-1].swap_point_pips is None
+
+
+def test_fx_revision_spot_series_renders_when_entire_swap_history_missing(assembler):
+    points = [
+        assembler._FxChartPoint(
+            source_date=day, spot_mid=6.7 + index / 10000,
+            forward_rate=None, swap_point_pips=None, quote_source="missing",
+        )
+        for index, day in enumerate(_fx_revision_history_dates())
+    ]
+
+    chart = assembler._render_fx_chart(points, "2026-09-21", "partial")
+    elements = _fx_revision_svg_elements(chart)
+
+    assert 'data-rmb-fx-chart="v1"' in chart
+    spot_markers = [attrs for tag, attrs in elements
+                    if tag == "circle" and "fx-spot" in attrs.get("class", "").split()]
+    assert len(spot_markers) == 8
+    assert not [attrs for tag, attrs in elements
+                if tag in ("circle", "rect", "polyline") and
+                ({"fx-forward", "fx-swap"} & set(attrs.get("class", "").split()))]
+    assert "未计算" in chart
+    assert 'data-forward-rate="0.0000"' not in chart
+    assert 'data-swap-point-pips="0.00"' not in chart
+
+
+@pytest.mark.parametrize("fraction", ["0", "12345"])
+def test_fx_revision_raw_fixing_short_fraction_is_accepted(
+    assembler, tmp_path, fraction
+):
+    daily = tmp_path / "daily"
+    _fx_revision_write_daily(
+        daily, "2026-09-21", spot=False,
+        swap_overrides={
+            "fixing_at": f"2026-09-21 16:30:00.{fraction}",
+            "curve_time": f"2026-09-21 16:30:00.{fraction}",
+        },
+    )
+
+    points, _ = assembler._load_fx_chart_points(
+        "", "2026-09-21", tmp_path / "empty-archive", daily_dir=daily
+    )
+
+    assert len(points) == 1
+    assert points[0].source_date == "2026-09-21"
+    assert points[0].quote_source == "交易数据"
+    assert points[0].forward_rate == pytest.approx(6.4894)
+    assert points[0].swap_point_pips == pytest.approx(-2061.0)
+
+
+@pytest.mark.parametrize("has_valid_html", [False, True])
+def test_fx_revision_absent_daily_archive_keeps_gap_or_valid_html(
+    assembler, tmp_path, has_valid_html
+):
+    daily = tmp_path / "daily"
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    for day in (*_fx_revision_history_dates(), "2026-09-21"):
+        if day != "2026-09-15":
+            _fx_revision_write_daily(daily, day)
+    if has_valid_html:
+        (archive / "复盘_2026-09-15.html").write_text(
+            _valid_chunks("2026-09-15")["s1"], encoding="utf-8"
+        )
+
+    points, status = assembler._load_fx_chart_points(
+        "", "2026-09-21", archive, daily_dir=daily
+    )
+
+    assert [point.source_date for point in points] == [
+        *_fx_revision_history_dates(), "2026-09-21"
+    ]
+    gap = next(point for point in points if point.source_date == "2026-09-15")
+    if has_valid_html:
+        assert gap.spot_mid is not None
+        assert gap.forward_rate is not None
+        assert gap.swap_point_pips is not None
+        assert status == "complete"
+        return
+    assert gap.spot_mid is None
+    assert gap.forward_rate is None
+    assert gap.swap_point_pips is None
+    assert status == "partial"
+    chart = assembler._render_fx_chart(points, "2026-09-21", status)
+    elements = _fx_revision_svg_elements(chart)
+    spot_markers = [attrs for tag, attrs in elements
+                    if tag == "circle" and "fx-spot" in attrs.get("class", "").split()]
+    assert len(spot_markers) == 8
+    gap_x = (float(spot_markers[3]["cx"]) + float(spot_markers[4]["cx"])) / 2
+    for series in ("fx-spot", "fx-forward", "fx-swap"):
+        lines = [attrs for tag, attrs in elements
+                 if tag == "polyline" and series in attrs.get("class", "").split()]
+        assert lines
+        for line in lines:
+            xs = [float(token.split(",")[0]) for token in line["points"].split()]
+            assert not min(xs) < gap_x < max(xs)
+
+
+@pytest.mark.parametrize(
+    ("valid_count", "source_status"), [(0, "complete"), (7, "partial")]
+)
+def test_fx_revision_validator_rejects_missing_or_insufficient_observations(
+    assembler, tmp_path, valid_count, source_status
+):
+    days = (
+        "2026-07-07", "2026-07-08", "2026-07-09", "2026-07-10",
+        "2026-07-13", "2026-07-14", "2026-07-15", DATE,
+    )
+    points = [
+        assembler._FxChartPoint(day, 6.7 + index / 10000,
+                                6.49 + index / 10000, -2000.0 - index)
+        for index, day in enumerate(days)
+    ]
+    chart = assembler._render_fx_chart(points, DATE, "complete")
+    html, _ = _render_valid(assembler, tmp_path / "chunks")
+    chart_pattern = (
+        r'<p\b[^>]*data-rmb-fx-chart="missing-data"[^>]*>.*?</p>'
+        r'|<figure\b[^>]*data-rmb-fx-chart="v1".*?</figure>'
+    )
+    good_html, count = re.subn(chart_pattern, lambda _: chart, html, count=1, flags=re.S)
+    assert count == 1
+    assembler.validate_report(good_html)
+
+    row_count = 0
+
+    def clear_observation(match):
+        nonlocal row_count
+        row_count += 1
+        if row_count <= valid_count:
+            return match.group()
+        day = re.search(r'data-source-date="([^"]+)"', match.group()).group(1)
+        return (
+            f'<tr data-source-date="{day}" data-spot-mid="" '
+            'data-forward-rate="" data-swap-point-pips="" data-quote-source="missing">'
+            f'<td>{day}</td><td>未计算</td><td>未计算</td><td>未计算</td>'
+            '<td>缺失</td></tr>'
+        )
+
+    invalid_chart = chart.replace('data-source-status="complete"',
+                                  f'data-source-status="{source_status}"')
+    invalid_chart = re.sub(r'<tr data-source-date=".*?</tr>',
+                           clear_observation, invalid_chart, flags=re.S)
+    assert row_count == 8
+    invalid_html = good_html.replace(chart, invalid_chart, 1)
+
+    _assert_report_error(assembler, invalid_html, "invalid_rmb_fx_chart")
+
+
+def test_fx_chart_gap_label_and_common_baseline_change_view(assembler):
+    dates = [*_fx_revision_history_dates(), '2026-09-21', '2026-09-22']
+    points = [assembler._FxChartPoint(day, 6.0, 6.5, -100.0)
+              for day in dates]
+    points[0] = assembler._FxChartPoint(dates[0], 5.9, None, None, 'missing')
+    points[2] = assembler._FxChartPoint(dates[2], 6.06, 6.435, -110.0)
+    points[3] = assembler._FxChartPoint(dates[3], None, None, None, 'missing')
+    points[4] = assembler._FxChartPoint(dates[4], 6.0, 6.5, -100.0, '交易数据')
+    points[-1] = assembler._FxChartPoint(dates[-1], None, None, None, 'missing')
+    chart = assembler._render_fx_chart(points, '2026-09-21', 'partial')
+    assert f'变化幅度基准日：{dates[1]}' in chart
+    assert f'{dates[2]} 1.00% 即期' in chart
+    assert f'{dates[2]} -1.00% 报价数据' in chart
+    assert f'{dates[0]} -1.67%' not in chart
+    assert f'无有效数据日期：{dates[3]}、{dates[-1]}' in chart
+    assert chart.count('>无数据</text>') == 6
+    elements = _fx_revision_svg_elements(chart)
+    for name in ('fx-change-spot', 'fx-change-forward'):
+        lines = [attrs for tag,attrs in elements if tag=='polyline'
+                 and name in attrs.get('class','').split()]
+        gap_x = 78 + 810 * 3 / (len(points)-1)
+        for line in lines:
+            xs=[float(token.split(',')[0]) for token in line['points'].split()]
+            assert not min(xs)<gap_x<max(xs)
+    forward_lines=[attrs for tag,attrs in elements if tag=='polyline'
+                   and 'fx-change-forward' in attrs.get('class','').split()]
+    trade_x=78+810*4/(len(points)-1)
+    trade_lines = [line for line in forward_lines if any(
+        abs(float(t.split(',')[0])-trade_x) <= 0.1 for t in line['points'].split())]
+    # The gap before the trade observation remains broken; the adjacent valid
+    # quote after it is linked by the explicitly labelled source-transition dash.
+    assert len(trade_lines) == 1
+    assert trade_lines[0]['data-source-transition'] == 'true'
+    assert trade_lines[0]['stroke-dasharray'] == '6 4'
+
+
+@pytest.mark.parametrize("holiday_archive", [False, True])
+def test_fx_cny_holiday_is_not_a_missing_observation(assembler, tmp_path, holiday_archive):
+    daily = tmp_path / "daily"
+    days = (*_fx_revision_history_dates(), "2026-09-21", "2026-09-22",
+            "2026-09-23", "2026-09-24", "2026-09-28")
+    for day in days:
+        _fx_revision_write_daily(daily, day)
+    if holiday_archive:
+        _fx_revision_write_daily(daily, "2026-09-25", spot=False, swap=False)
+    points, status = assembler._load_fx_chart_points(
+        "", "2026-09-28", None, daily_dir=daily
+    )
+    assert [point.source_date for point in points] == list(days)
+    assert status == "complete"
+    chart = assembler._render_fx_chart(points, "2026-09-28", status)
+    assert "人民币节假日：2026-09-25" in chart
+    assert "无有效数据日期" not in chart
+    elements = _fx_revision_svg_elements(chart)
+    for series in ("fx-spot", "fx-forward", "fx-swap"):
+        lines = [attrs for tag, attrs in elements
+                 if tag == "polyline" and series in attrs.get("class", "").split()]
+        assert len(lines) == len(days) - 1
+
+
+def test_fx_cny_holiday_keeps_valid_single_leg(assembler, tmp_path):
+    daily = tmp_path / "daily"
+    _fx_revision_write_daily(daily, "2026-09-24")
+    _fx_revision_write_daily(daily, "2026-09-25", swap=False)
+    _fx_revision_write_daily(daily, "2026-09-28")
+    points, status = assembler._load_fx_chart_points(
+        "", "2026-09-28", None, daily_dir=daily
+    )
+    holiday = next(p for p in points if p.source_date == "2026-09-25")
+    assert holiday.spot_mid is not None
+    assert holiday.forward_rate is None
+    assert status == "partial"
+
+
+@pytest.mark.parametrize("before,gap,after", [
+    ("2026-09-04", "2026-09-07", "2026-09-08"),  # USD holiday, not CNY
+    ("2027-09-23", "2027-09-24", "2027-09-27"),  # unverified year
+])
+def test_fx_unverified_weekday_keeps_real_gap(assembler, tmp_path, before, gap, after):
+    daily = tmp_path / "daily"
+    _fx_revision_write_daily(daily, before)
+    _fx_revision_write_daily(daily, after)
+    points, status = assembler._load_fx_chart_points("", after, None, daily_dir=daily)
+    missing = next(p for p in points if p.source_date == gap)
+    assert missing.spot_mid is None and missing.forward_rate is None
+    assert status == "partial"
+
+
+def test_fx_chart_no_common_baseline_keeps_change_uncomputed(assembler):
+    points=[assembler._FxChartPoint(day, 6.7 if i<4 else None,
+                                   None if i<4 else 6.5,
+                                   None if i<4 else -2000.0)
+            for i,day in enumerate(_fx_revision_history_dates())]
+    chart=assembler._render_fx_chart(points,'2026-09-21','partial')
+    assert '缺少共同有效基准日，汇率变化幅度未计算' in chart
+    assert 'class="fx-change-chart"' not in chart
+
+
+@pytest.mark.parametrize('mode', ['closed', 'open', 'calendar_gap', 'source_missing'])
+def test_low_price_review_holiday_uses_verified_fact_date(assembler, tmp_path, mode):
+    import sqlite3
+    import yaml
+    fact, report = '2026-07-17', '2026-07-19'
+    daily=tmp_path/'daily'; source=daily/fact;source.mkdir(parents=True)
+    if mode!='source_missing':
+        (source/'post-market.yaml').write_text(yaml.safe_dump({
+            'date':fact,'raw_data':{'low_price_effect':_style_low_price_effect_block(fact)}}))
+    db=tmp_path/'calendar.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE trade_calendar(date TEXT PRIMARY KEY,is_open INTEGER)')
+        conn.executemany('INSERT INTO trade_calendar VALUES (?,?)',[(fact,1),('2026-07-18',0),(report,int(mode=='open'))])
+        if mode=='calendar_gap':conn.execute("DELETE FROM trade_calendar WHERE date='2026-07-18'")
+    payload=assembler.load_style_market_effect(daily,None,report,trade_db_path=db)
+    if mode!='closed':
+        assert payload['low_price']['status']=='source_failed'
+        assert 'data-style-low-price-effect="missing-data"' in assembler._render_style_low_price_effect(payload,report)
+        return
+    assert payload['low_price']['date']==fact and payload['low_price']['status']=='complete'
+    chunks=tmp_path/'chunks';_write_chunks(chunks,report)
+    html=assembler.render_report(chunks,report,style_market_effect=payload)
+    assembler.validate_report(html,style_market_effect=payload)
+    assert f'data-as-of="{fact}" data-reviewed-through="{report}"' in html
+    assert '07-19休市，展示历史' in html and '完整统计与口径（4组）' in html
+    with pytest.raises(assembler.ReportValidationError):assembler.validate_report(html)
+    bad=html.replace(f'data-as-of="{fact}" data-reviewed-through="{report}"',f'data-as-of="2026-07-18" data-reviewed-through="{report}"')
+    with pytest.raises(assembler.ReportValidationError):assembler.validate_report(bad,style_market_effect=payload)
+    for replacement in (f'data-as-of="2026-07-18" data-items="4"', f'data-as-of="{fact}" data-items="3"'):
+        bad=html.replace(f'data-as-of="{fact}" data-items="4"',replacement)
+        with pytest.raises(assembler.ReportValidationError):assembler.validate_report(bad,style_market_effect=payload)
+
+
+def test_low_price_review_rejects_forged_calendar_context(assembler):
+    payload=_style_market_effect_payload('2026-07-17')
+    payload['low_price']['review_context']={'report_date':'2026-07-19','calendar':[
+        ['2026-07-17',1],['2026-07-18',1],['2026-07-19',0]]}
+    assert 'data-style-low-price-effect="missing-data"' in assembler._render_style_low_price_effect(payload,'2026-07-19')
+
+
+def test_fx_history_recovery_fills_only_missing_swap_and_labels_spot(assembler, tmp_path):
+    import hashlib
+    from tools.fx_history import URL, parameters
+    archive=tmp_path/'reports';daily=tmp_path/'daily';day='2026-09-29'
+    root=archive/'fx-history'/'one';root.mkdir(parents=True)
+    payload={'head':{'rep_code':'200'},'data':{'startDate':day,'endDate':day,'message':'',
+      'curveType':'USD.CNY','page':1,'count':1,'total':1},'records':[{
+      'curveType':'USD.CNY','time':'16:30','curveTime':day+' 16:30:00','tenor':'1Y',
+      'swapPnt':-2139.79,'swapPntStr':'-2139.79','swapAllPrc':6.4898,
+      'swapAllPrcStr':'6.4898','dataSource':'报价数据'}]}
+    raw=json.dumps(payload).encode();(root/'response.json').write_bytes(raw)
+    (root/'receipt.json').write_text(json.dumps({'schema_version':1,'source_url':URL,
+      'source_date':day,'params':parameters(day),'http_status':200,'input_by':'TEST',
+      'sha256':hashlib.sha256(raw).hexdigest(),'fetched_at':'2026-10-26T01:30:00+08:00'}))
+    for d in [*_fx_revision_history_dates(),'2026-09-28']:_fx_revision_write_daily(daily,d)
+    _fx_revision_write_daily(daily,day,spot=False,swap=False)
+    points,status=assembler._load_fx_chart_points('',day,archive,daily)
+    recovered=next(p for p in points if p.source_date==day)
+    assert recovered.spot_mid is None and recovered.forward_rate==6.4898
+    assert recovered.swap_point_pips==-2139.79 and recovered.recovered_at
+    chart=assembler._render_fx_chart(points,day,status)
+    assert '仅即期报价中值缺失：2026-09-29' in chart
+    assert '官方历史补采' in chart
+    assert '历史补采 2026-10-26' in chart
+    assert '无有效数据日期：2026-09-29' not in chart
+    # Valid daily facts remain authoritative even when recovery differs.
+    _fx_revision_write_daily(daily,day)
+    points,_=assembler._load_fx_chart_points('',day,archive,daily)
+    current=next(p for p in points if p.source_date==day)
+    assert not current.recovered_at and current.forward_rate!=6.4898
+
+
+def test_emotion_split_has_independent_caps_and_rejects_overlap(assembler, tmp_path):
+    day = "2026-10-29"
+    def row(code, **kw):
+        return {**_emotion_leader_report(date=day)["active"][0], "code": code, "name": code,
+                "metric_as_of": day, "last_limit_up_date": day, "current_state": "震荡", **kw}
+    def calendar():
+        start = date_type(2026, 9, 1)
+        return [{"date": (start + timedelta(days=i)).isoformat(), "is_open": int((start + timedelta(days=i)).weekday() < 5)} for i in range(59)]
+    p = _emotion_leader_report(date=day, status="ok")
+    p["tracking_calendar"] = calendar()
+    p["active"] = [row(f"600{i:03d}.SH", manual_confirmed=True, manual_last_seen_date="2026-09-23", last_limit_up_date=None) for i in range(20)]
+    p["active"] += [row("603278.SH", name="大业股份"), row("002242.SZ", name="九阳股份")]
+    p["summary"]["active_count"] = 22
+    fragment = assembler._render_emotion_leader(p, day)
+    assert 'data-current-count="2"' in fragment and 'data-history-count="20"' in fragment
+    assert 'data-displayed-count="14"' in fragment
+    assert fragment.index("大业股份") < fragment.index("历史核心退潮反馈（含修复）：")
+    assert fragment.count('data-code="600019.SH"') == 1
+    parser = assembler._ReportParser()
+    parser.feed(f'<section id="s3">{fragment}</section>')
+    parser._validate_emotion_leader_contract(date_type.fromisoformat(day))
+    invalid = fragment.replace('data-code="600019.SH"', 'data-code="603278.SH"')
+    parser = assembler._ReportParser(); parser.feed(f'<section id="s3">{invalid}</section>')
+    with pytest.raises(assembler.ReportValidationError):
+        parser._validate_emotion_leader_contract(date_type.fromisoformat(day))
+
+
+def test_emotion_legacy_missing_calendar_is_unverified_not_retreat(assembler):
+    p = _emotion_leader_report(status="ok")
+    p["active"][0].update(current_state="震荡", new_peak_today=False, manual_confirmed=True)
+    fragment=assembler._render_emotion_leader(p, DATE)
+    assert 'data-unverified-count="1"' in fragment
+    assert 'data-history-count="0"' in fragment
+    assert "missing_data" in fragment
+
+
+@pytest.mark.parametrize("has_calendar", [True, False])
+def test_cli_legacy_emotion_uses_selected_calendar_without_rewriting_archive(tmp_path, has_calendar):
+    import sqlite3
+    chunks = tmp_path / "chunks"
+    _write_chunks(chunks)
+    payload = _emotion_leader_report()
+    payload["active"][0].update(current_state="震荡", manual_confirmed=True,
+                                manual_last_seen_date=DATE, new_peak_today=False)
+    archive = tmp_path / "emotion.json"
+    archive.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    before = archive.read_bytes()
+    db = tmp_path / "calendar.db"
+    if has_calendar:
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE trade_calendar(date TEXT, is_open INTEGER)")
+            conn.execute("INSERT INTO trade_calendar VALUES (?, 1)", (DATE,))
+    output = tmp_path / "result.html"
+    result = _run_cli([str(chunks), DATE, "--trade-db", str(db),
+                       "--emotion-leader-report", str(archive), "--output", str(output)])
+    assert result.returncode == 0, result.stderr or result.stdout
+    html = output.read_text(encoding="utf-8")
+    assert ('data-current-count="1"' if has_calendar else 'data-unverified-count="1"') in html
+    assert archive.read_bytes() == before
+
+
+def test_emotion_height_chart_uses_trade_calendar_date_as_open_day_spine(
+    assembler, tmp_path
+):
+    db_path = tmp_path / "trade.db"
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL)"
+        )
+        open_dates: list[str] = []
+        cursor = date_type.fromisoformat(DATE)
+        while len(open_dates) < 22:
+            if cursor.weekday() < 5:
+                open_dates.append(cursor.isoformat())
+            cursor -= timedelta(days=1)
+        open_dates.reverse()
+        connection.executemany(
+            "INSERT INTO trade_calendar(date, is_open) VALUES (?, 1)",
+            [(value,) for value in open_dates],
+        )
+        connection.execute(
+            "INSERT INTO trade_calendar(date, is_open) VALUES (?, 0)",
+            ("2026-07-12",),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    assert assembler.load_emotion_open_dates(db_path, DATE) == tuple(
+        open_dates[-20:]
+    )
 
 
 @pytest.mark.parametrize(
@@ -8007,383 +9829,6 @@ def test_style_board_break_partial_can_mark_limit_state_unavailable(
     assembler.validate_report(partial)
 
 
-def test_cli_requires_default_capacity_manifest(tmp_path):
-    chunk_dir = tmp_path / "chunks"
-    _write_chunks(chunk_dir)
-    (chunk_dir / f"capacity_{DATE}.json").unlink()
-    output = tmp_path / "missing-manifest.html"
-
-    result = _run_cli([str(chunk_dir), DATE, "--output", str(output)])
-
-    assert result.returncode == 1
-    assert "[missing_capacity_manifest]" in result.stderr
-    assert not output.exists()
-
-
-def test_cli_requires_default_new_high_manifest(tmp_path):
-    chunk_dir = tmp_path / "chunks"
-    _write_chunks(chunk_dir)
-    (chunk_dir / f"new_high_{DATE}.json").unlink()
-    output = tmp_path / "missing-new-high-manifest.html"
-
-    result = _run_cli([str(chunk_dir), DATE, "--output", str(output)])
-
-    assert result.returncode == 1
-    assert "[missing_new_high_manifest]" in result.stderr
-    assert not output.exists()
-
-
-def test_cli_rejects_invalid_capacity_manifest_file(tmp_path):
-    chunk_dir = tmp_path / "chunks"
-    _write_chunks(chunk_dir)
-    manifest = chunk_dir / f"capacity_{DATE}.json"
-    manifest.write_text("{invalid", encoding="utf-8")
-    output = tmp_path / "invalid-manifest.html"
-
-    result = _run_cli([str(chunk_dir), DATE, "--output", str(output)])
-
-    assert result.returncode == 1
-    assert "[invalid_capacity_manifest]" in result.stderr
-    assert not output.exists()
-
-
-def test_cli_accepts_explicit_capacity_manifest_path(tmp_path):
-    chunk_dir = tmp_path / "chunks"
-    _write_chunks(chunk_dir)
-    (chunk_dir / f"capacity_{DATE}.json").unlink()
-    manifest = _write_capacity_manifest(
-        tmp_path,
-        name="explicit-capacity.json",
-    )
-    output = tmp_path / "explicit-manifest.html"
-
-    result = _run_cli(
-        [
-            str(chunk_dir),
-            DATE,
-            "--capacity-manifest",
-            str(manifest),
-            "--output",
-            str(output),
-        ]
-    )
-
-    assert result.returncode == 0, result.stderr or result.stdout
-    assert output.exists()
-
-
-def test_cli_returns_nonzero_without_all_seven_current_chunks(tmp_path):
-    chunk_dir = tmp_path / "chunks"
-    paths = _write_chunks(chunk_dir)
-    paths[CHUNK_ORDER[-1]].unlink()
-
-    result = _run_cli(
-        [str(chunk_dir), DATE, "--output", str(tmp_path / "should-not-exist.html")]
-    )
-
-    assert result.returncode == 1
-    assert not (tmp_path / "should-not-exist.html").exists()
-
-
-def _style_market_effect_payload() -> dict:
-    horizons = {
-        str(horizon): {
-            "sample_count": 1,
-            "median_pct": float(horizon) / 10,
-            "mean_pct": float(horizon) / 10,
-            "positive_count": 1,
-            "positive_rate": 1.0,
-            "shown_rate_pct": 100,
-        }
-        for horizon in (1, 3, 5, 10)
-    }
-    return {
-        "schema": "style-market-effect-v1",
-        "report_date": DATE,
-        "market": {
-            "status": "complete",
-            "as_of": DATE,
-            "current": {
-                "date": DATE,
-                "count": 4,
-                "first": 2,
-                "continuation": 2,
-                "max_height": 3,
-                "board": {
-                    "10": {
-                        "count": 2,
-                        "first": 1,
-                        "continuation": 1,
-                        "max_height": 2,
-                    },
-                    "20": {
-                        "count": 1,
-                        "first": 1,
-                        "continuation": 0,
-                        "max_height": 1,
-                    },
-                    "30": {
-                        "count": 1,
-                        "first": 0,
-                        "continuation": 1,
-                        "max_height": 3,
-                    },
-                },
-                "bse": [
-                    {"code": "920001.BJ", "name": "北证样本", "height": 3}
-                ],
-            },
-            "history": [
-                {
-                    "date": DATE,
-                    "limit_up_count": 4,
-                    "first_board_count": 2,
-                    "consecutive_board_count": 2,
-                    "board_10_count": 2,
-                    "board_20_count": 1,
-                    "board_30_count": 1,
-                    "bse_count": 1,
-                }
-            ],
-            "errors": [],
-        },
-        "low_price": _style_low_price_snapshot(),
-        "shock": {
-            "date": DATE,
-            "status": "ok",
-            "event_count": 1,
-            "horizons": horizons,
-            "errors": [],
-        },
-    }
-
-
-def test_s4_style_market_effect_is_auto_injected_with_board_bse_and_shock(
-    assembler, tmp_path
-):
-    chunks = tmp_path / "chunks"
-    _write_chunks(chunks)
-    html = assembler.render_report(
-        chunks,
-        DATE,
-        style_market_effect=_style_market_effect_payload(),
-        include_legacy_sections=True,
-    )
-
-    assembler.validate_report(html)
-    assert html.count('data-style-market-effect="v1"') == 1
-    assert html.count('data-style-low-price-effect="v1"') == 1
-    assert html.count('data-style-shock-feedback="v1"') == 1
-    assert "非ST涨停4只，首板2只、连板2只，最高3板" in html
-    assert "10cm 2只（首板1 / 连板1，最高2板）" in html
-    assert "北证样本（920001.BJ）" in html
-    assert "低价股赚钱效应" in html
-    assert "样本4只，中位+1.00%" in html
-    assert "≤5元2只" in html
-    assert "T+10 中位+1.0%、正收益1/1（100%）" in html
-
-
-def test_s4_style_market_effect_rejects_board_sum_or_shock_mismatch(
-    assembler, tmp_path
-):
-    chunks = tmp_path / "chunks"
-    _write_chunks(chunks)
-    html = assembler.render_report(
-        chunks,
-        DATE,
-        style_market_effect=_style_market_effect_payload(),
-        include_legacy_sections=True,
-    )
-
-    _assert_report_error(
-        assembler,
-        _replace_once(
-            html,
-            'data-board-20-count="1"',
-            'data-board-20-count="2"',
-        ),
-        "invalid_style_market_effect",
-    )
-    _assert_report_error(
-        assembler,
-        _replace_once(
-            html,
-            'data-source-status="ok" data-event-count="1"',
-            'data-source-status="ok" data-event-count="2"',
-        ),
-        "invalid_style_shock_feedback",
-    )
-    _assert_report_error(
-        assembler,
-        _replace_once(
-            html,
-            'data-band-le5-sample-count="2"',
-            'data-band-le5-sample-count="3"',
-        ),
-        "invalid_style_low_price_effect",
-    )
-    _assert_report_error(
-        assembler,
-        _replace_once(
-            html,
-            'data-amount-share-pct="20.00"',
-            'data-amount-share-pct=""',
-        ),
-        "invalid_style_low_price_effect",
-    )
-
-
-def test_s4_style_low_price_effect_partial_keeps_core_metrics_and_visible_gap(
-    assembler, tmp_path
-):
-    chunks = tmp_path / "chunks"
-    _write_chunks(chunks)
-    payload = _style_market_effect_payload()
-    payload["low_price"] = _style_low_price_snapshot(status="partial")
-
-    html = assembler.render_report(
-        chunks,
-        DATE,
-        style_market_effect=payload,
-        include_legacy_sections=True,
-    )
-
-    assembler.validate_report(html)
-    assert 'data-style-low-price-effect="v1"' in html
-    assert 'data-source-status="partial"' in _extract_section(html, "s4")[0]
-    assert "样本4只，中位+1.00%" in html
-    assert "成交额占比未计算" in html
-    assert "涨停率未计算" in html
-    assert "本模块为部分覆盖，缺口见数据缺口" in html
-    assert "低价股赚钱效应数据不完整" in _extract_section(html, "ops")[0]
-
-
-def test_s4_style_low_price_effect_missing_is_visible_and_never_zero_filled(
-    assembler, tmp_path
-):
-    html, _ = _render_valid(assembler, tmp_path / "chunks")
-
-    assembler.validate_report(html)
-    style = _extract_section(html, "s4")[0]
-    assert html.count('data-style-low-price-effect="missing-data"') == 1
-    assert "低价股赚钱效应数据不完整，本日无法判定" in style
-    assert "低价股样本0只" not in style
-    assert "成交额占比0.00%" not in style
-    assert "低价股赚钱效应数据不完整" in _extract_section(html, "ops")[0]
-
-
-
-def test_style_market_effect_loader_recomputes_non_st_widths_and_shock_horizons(
-    assembler, tmp_path
-):
-    daily_root = tmp_path / "daily"
-    report_dir = daily_root / DATE
-    report_dir.mkdir(parents=True)
-    post_market = {
-        "date": DATE,
-        "raw_data": {
-            "limit_up": {
-                "_source": "fixture.limit-up",
-                "count_ex_st": 3,
-                "consecutive_board_count_ex_st": 2,
-                "highest_board_ex_st": 3,
-                "stocks": [
-                    {"code": "000001.SZ", "name": "主板首板", "limit_times": 1},
-                    {"code": "300001.SZ", "name": "双创连板", "limit_times": 2},
-                    {"code": "920001.BJ", "name": "北证连板", "limit_times": 3},
-                    {"code": "600001.SH", "name": "ST样本", "limit_times": 1},
-                ],
-            },
-            "low_price_effect": _style_low_price_effect_block(),
-        },
-    }
-    (report_dir / "post-market.yaml").write_text(
-        json.dumps(post_market, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    shock_report = tmp_path / "shock.md"
-    shock_report.write_text(
-        f"""# 严重异动反馈观察 · {DATE}
-
-- 窗口内事件：2 例（同股二次触发算两例）
-- 状态：**partial**（1 只不可判，见下方缺口）
-
-### 汇总统计 [判断]
-
-| 地平线 | 样本 | 中位数 | 均值 | 正收益 | 最好 | 最差 |
-|---|---|---|---|---|---|---|
-| T+1 | 2 | +1.0% | +2.0% | 1/2（50%） | +3.0% | -1.0% |
-| T+3 | 2 | -2.0% | -1.0% | 0/2（0%） | +0.0% | -2.0% |
-| T+5 | 1 | +4.0% | +4.0% | 1/1（100%） | +4.0% | +4.0% |
-| T+10 | 1 | -5.0% | -5.0% | 0/1（0%） | -5.0% | -5.0% |
-""",
-        encoding="utf-8",
-    )
-
-    payload = assembler.load_style_market_effect(
-        daily_root,
-        shock_report,
-        DATE,
-    )
-
-    assert payload["market"]["status"] == "complete"
-    assert payload["market"]["current"]["count"] == 3
-    assert payload["market"]["current"]["board"]["30"] == {
-        "count": 1,
-        "first": 0,
-        "continuation": 1,
-        "max_height": 3,
-    }
-    assert payload["shock"]["status"] == "partial"
-    assert payload["shock"]["horizons"]["10"]["median_pct"] == -5.0
-    assert payload["low_price"]["status"] == "complete"
-    assert payload["low_price"]["low_price"]["sample_count"] == 4
-
-    next_date = (date_type.fromisoformat(DATE) + timedelta(days=1)).isoformat()
-    assert assembler.load_style_market_effect(
-        daily_root,
-        None,
-        next_date,
-    )["market"]["status"] == "partial"
-    assert assembler.load_style_market_effect(
-        daily_root,
-        None,
-        next_date,
-        report_is_open=False,
-    )["market"]["status"] == "latest_available"
-
-
-def test_s4_style_market_effect_missing_state_is_visible_and_never_zero_filled(
-    assembler, tmp_path
-):
-    html, _ = _render_valid(assembler, tmp_path / "chunks")
-
-    assembler.validate_report(html)
-    assert "涨停宽度、连板延续与北交所数据不完整，本日无法判定" in html
-    assert "严重异动反馈数据不完整，本日无法判定" in html
-    style = _extract_section(html, "s4")[0]
-    assert "非ST涨停0只" not in style
-    assert "北交所涨停0只" not in style
-
-
-def test_user_templates_are_injected_without_new_sections(assembler, tmp_path):
-    _write_chunks(tmp_path)
-    html = assembler.render_report(tmp_path, DATE)
-    assert html.count('data-review-template="sector"') == 1
-    assert html.count('data-review-template="relay"') == 1
-    assert html.index('data-review-template="sector"') < html.index('id="s3"')
-    assert html.index('data-review-template="relay"') < html.index('id="s6"')
-    assembler.validate_report(html)
-
-
-def test_user_templates_reject_chunk_injection(assembler, tmp_path):
-    paths = _write_chunks(tmp_path)
-    paths["s2"].write_text(paths["s2"].read_text().replace(
-        '</section>', '<div data-review-template="sector">伪造内容</div></section>'))
-    with pytest.raises(assembler.ReportValidationError, match="教学模板"):
-        assembler.render_report(tmp_path, DATE)
-
-
 @pytest.mark.parametrize("target", ["gap", "module"])
 def test_user_templates_cannot_borrow_budget_from_outer_evidence(assembler, tmp_path, target):
     from services.review_templates import render_templates
@@ -8414,223 +9859,3 @@ def test_user_template_budget_preserves_original_character_limit(assembler, tmp_
     at_limit = _visible(html, "甲" * (limit - metrics.visible_chars))
     assert assembler.validate_report(at_limit).visible_chars == limit
     _assert_report_error(assembler, _visible(at_limit, "乙"), "visible_chars_exceeded")
-
-
-def test_s3_emotion_leader_keeps_negative_feedback_core_ahead_of_five_pct_gate(
-    assembler, tmp_path
-):
-    _write_chunks(tmp_path)
-    payload = _emotion_leader_report(status="ok")
-    negative_core = {
-        **payload["active"][0],
-        "code": "001258.SZ",
-        "name": "立新能源",
-        "max_height": 6,
-        "launch_date": "2026-07-16",
-        "today_pct_chg": -2.95,
-        "current_state": "震荡",
-        "new_peak_today": False,
-    }
-    positive_lower_core = {
-        **payload["active"][0],
-        "code": "000001.SZ",
-        "name": "低辨识度涨停票",
-        "max_height": 3,
-        "launch_date": "2026-08-10",
-        "today_pct_chg": 10.0,
-        "current_state": "涨停",
-        "new_peak_today": True,
-    }
-    negative_core["last_limit_up_date"] = DATE
-    payload["tracking_calendar"] = [{"date": DATE, "is_open": 1}]
-    payload["active"] = [positive_lower_core, negative_core]
-    payload["summary"]["active_count"] = 2
-    payload["summary"]["today_limit_up_count"] = 1
-    payload["summary"]["new_peak_count"] = 1
-    payload["refresh"]["metric_refresh_count"] = 2
-
-    html = assembler.render_report(
-        tmp_path,
-        DATE,
-        emotion_leader_report=payload,
-    )
-    assembler.validate_report(html, wave_evidence_report=payload)
-
-    assert html.index("立新能源") < html.index("低辨识度涨停票")
-    assert 'data-feedback="负反馈"' in html
-    assert "-2.95% / <strong>负反馈</strong>" in html
-
-
-def test_emotion_split_has_independent_caps_and_rejects_overlap(assembler, tmp_path):
-    day = "2026-10-29"
-    def row(code, **kw):
-        return {**_emotion_leader_report(date=day)["active"][0], "code": code, "name": code,
-                "metric_as_of": day, "last_limit_up_date": day, "current_state": "震荡", **kw}
-    def calendar():
-        start = date_type(2026, 9, 1)
-        return [{"date": (start + timedelta(days=i)).isoformat(), "is_open": int((start + timedelta(days=i)).weekday() < 5)} for i in range(59)]
-    p = _emotion_leader_report(date=day, status="ok")
-    p["tracking_calendar"] = calendar()
-    p["active"] = [row(f"600{i:03d}.SH", manual_confirmed=True, manual_last_seen_date="2026-09-23", last_limit_up_date=None) for i in range(20)]
-    p["active"] += [row("603278.SH", name="大业股份"), row("002242.SZ", name="九阳股份")]
-    p["summary"]["active_count"] = 22
-    fragment = assembler._render_emotion_leader(p, day)
-    assert 'data-current-count="2"' in fragment and 'data-history-count="20"' in fragment
-    assert 'data-displayed-count="14"' in fragment
-    assert fragment.index("大业股份") < fragment.index("历史核心退潮反馈（含修复）：")
-    assert fragment.count('data-code="600019.SH"') == 1
-    parser = assembler._ReportParser()
-    parser.feed(f'<section id="s3">{fragment}</section>')
-    parser._validate_emotion_leader_contract(date_type.fromisoformat(day))
-    invalid = fragment.replace('data-code="600019.SH"', 'data-code="603278.SH"')
-    parser = assembler._ReportParser(); parser.feed(f'<section id="s3">{invalid}</section>')
-    with pytest.raises(assembler.ReportValidationError):
-        parser._validate_emotion_leader_contract(date_type.fromisoformat(day))
-
-
-def test_emotion_legacy_missing_calendar_is_unverified_not_retreat(assembler):
-    p = _emotion_leader_report(status="ok")
-    p["active"][0].update(current_state="震荡", new_peak_today=False, manual_confirmed=True)
-    fragment=assembler._render_emotion_leader(p, DATE)
-    assert 'data-unverified-count="1"' in fragment
-    assert 'data-history-count="0"' in fragment
-    assert "missing_data" in fragment
-
-
-@pytest.mark.parametrize("has_calendar", [True, False])
-def test_cli_legacy_emotion_uses_selected_calendar_without_rewriting_archive(tmp_path, has_calendar):
-    import sqlite3
-    chunks = tmp_path / "chunks"
-    _write_chunks(chunks)
-    payload = _emotion_leader_report()
-    payload["active"][0].update(current_state="震荡", manual_confirmed=True,
-                                manual_last_seen_date=DATE, new_peak_today=False)
-    archive = tmp_path / "emotion.json"
-    archive.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    before = archive.read_bytes()
-    db = tmp_path / "calendar.db"
-    if has_calendar:
-        with sqlite3.connect(db) as conn:
-            conn.execute("CREATE TABLE trade_calendar(date TEXT, is_open INTEGER)")
-            conn.execute("INSERT INTO trade_calendar VALUES (?, 1)", (DATE,))
-    output = tmp_path / "result.html"
-    result = _run_cli([str(chunks), DATE, "--trade-db", str(db),
-                       "--emotion-leader-report", str(archive), "--output", str(output)])
-    assert result.returncode == 0, result.stderr or result.stdout
-    html = output.read_text(encoding="utf-8")
-    assert ('data-current-count="1"' if has_calendar else 'data-unverified-count="1"') in html
-    assert archive.read_bytes() == before
-
-
-def test_visual_identity_payload_requires_source_recalculation(assembler, tmp_path):
-    html, _ = _render_valid(assembler, tmp_path / "chunks")
-    manifest = _new_high_manifest()
-    html = assembler.attach_identity_flows(html, DATE, new_high_manifest=manifest)
-    assembler.validate_report(html, new_high_manifest=manifest)
-    match = re.search(r'(<script type="application/json" id="review-identity-data">)(.*?)(</script>)', html)
-    assert match
-    payload = json.loads(match.group(2))
-    payload['new_high']['windows']['60']['added'] = ['600000.SH']
-    tampered = html[:match.start(2)] + json.dumps(payload) + html[match.end(2):]
-    with pytest.raises(assembler.ReportValidationError) as caught:
-        assembler.validate_report(tampered, new_high_manifest=manifest)
-    assert caught.value.code == 'invalid_visual_identity'
-
-
-def _index_intraday_manifest(
-    *,
-    report_date: str = DATE,
-    status: str = "complete",
-    keep_rows: int = 18,
-) -> dict:
-    indexes = (
-        ("shanghai", "上证", 1, "000001", ""),
-        ("shenzhen", "深成", 0, "399001", ""),
-        ("chinext", "创业板", 0, "399006", ""),
-        ("star50", "科创50", 1, "000688", ""),
-        ("cni2000-proxy", "国证2000代理", 0, "399303", "中证2000近似代理"),
-        ("average-price", "平均股价", 1, "880003", "通达信平均股价"),
-    )
-    periods = (("15m", 1, 400), ("30m", 2, 300), ("60m", 3, 240))
-    rows: list[dict] = []
-    for index_position, (index_id, name, market, code, note) in enumerate(indexes):
-        for period_position, (period, category, count) in enumerate(periods):
-            base = 1000.0 + index_position * 100 + period_position * 10
-            rows.append(
-                {
-                    "index_id": index_id,
-                    "index_name": name,
-                    "tdx_market": market,
-                    "tdx_code": code,
-                    "proxy_note": note,
-                    "period": period,
-                    "category": category,
-                    "requested_count": count,
-                    "sample_count": count,
-                    "last_bar_at": f"{report_date} 15:00",
-                    "close": base + 5,
-                    "ma5": base + 4,
-                    "ma10": base + 6,
-                    "ma20": base + 8,
-                    "close_vs_ma5": "above",
-                    "close_vs_ma10": "below",
-                    "close_vs_ma20": "below",
-                    "dif": -2.0,
-                    "dea": -1.5,
-                    "hist": -0.5,
-                    "macd_axis": "below",
-                    "bars_since_golden_cross": 12,
-                    "bars_since_dead_cross": 4,
-                    "hist_momentum": "contracting",
-                    "swing_high": base + 20,
-                    "swing_high_at": f"{report_date} 10:30",
-                    "swing_low": base - 20,
-                    "swing_low_at": f"{report_date} 14:00",
-                    "bottom_divergence": False,
-                    "bottom_divergence_points": [],
-                    "source_node": "fixture:7709",
-                }
-            )
-    if status == "failed":
-        rows = []
-    else:
-        rows = rows[:keep_rows]
-    complete = status == "complete"
-    return {
-        "schema": "index-intraday-structure-v1",
-        "generator": "build_index_intraday_manifest.py",
-        "report_date": report_date,
-        "as_of": report_date,
-        "generated_at": f"{report_date}T16:00:00+08:00",
-        "status": status,
-        "complete": complete,
-        "source": "pytdx:get_index_bars",
-        "index_count": 6,
-        "periods": ["15m", "30m", "60m"],
-        "expected_rows": 18,
-        "row_count": len(rows),
-        "rows": rows,
-        "errors": [] if complete else ["fixture source gap"],
-    }
-
-
-def _write_index_intraday_manifest(
-    directory: Path,
-    *,
-    date: str = DATE,
-    payload: dict | None = None,
-    name: str | None = None,
-) -> Path:
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / (name or f"index_intraday_{date}.json")
-    path.write_text(
-        json.dumps(
-            payload if payload is not None else _index_intraday_manifest(report_date=date),
-            ensure_ascii=False,
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    return path

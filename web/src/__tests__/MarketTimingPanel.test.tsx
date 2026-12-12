@@ -66,13 +66,14 @@ describe('MarketTimingPanel（择时汇总条）', () => {
     expect(screen.getByText(/不预判涨跌/)).toBeInTheDocument()
   })
 
-  it('底分型摘要 + 确认高亮（折叠决策保留）', () => {
+  it('日线底分型摘要 + 确认高亮（折叠决策保留）', () => {
     render(<MarketTimingPanel payload={payload} cardCodes={['000001.SH']} />)
-    expect(screen.getByText(/🔻 底分型：1 成型（低点 2026-06-11） · 1 确认 · 0 破坏/)).toBeInTheDocument()
-    expect(screen.getByText(/🟢 中证2000 底分型确认（放量中阳突破） · 确认日 2026-06-12 · 结构低点 2026-06-10（3280）/)).toBeInTheDocument()
+    expect(screen.getByText(/🔻 日线底分型：1 成型（低点 2026-06-11） · 1 确认 · 0 破坏/)).toBeInTheDocument()
+    expect(screen.getByText(/🟢 中证2000 日线底分型确认（放量中阳突破） · 确认日 2026-06-12 · 结构低点 2026-06-10（3280）/)).toBeInTheDocument()
+    expect(screen.getByText(/只使用日线数据，不含 60 分钟 K 线确认/)).toBeInTheDocument()
   })
 
-  it('展开明细：默认折叠、点开后全部指数的拐点/底分型可见，不丢信息', () => {
+  it('展开明细：默认折叠、点开后全部指数的拐点/日线底分型可见，不丢信息', () => {
     render(<MarketTimingPanel payload={payload} cardCodes={['000001.SH']} />)
     expect(screen.queryByText('起算拐点 [事实]')).not.toBeInTheDocument()
     fireEvent.click(screen.getByText(/展开全部 2 指数明细/))

@@ -1,4 +1,19 @@
 
+2026-12-12 盘后健康核验使用 `make ingest-health`，区分未执行、空回包、待披露与来源失败。复盘使用事实日回执。每日最票先按市场证据评选，老师观点单独对照。统一入口保留 `bottom-rebreak`、`shock-feedback`、`dram-price`，盘中监控保留规则管理与逐时段证据。东财数据源同时支持指数行情、指数分钟线和机构调研。
+
+2026-12-12 [盘面跟踪](../../docs/market-followup.md)使用 `scripts/tools/market_followup.py` 与 `services/market_followup`，由独立 launchd 采集，正式复盘②只读重算三项摘录。历史模式回看截至事实日，持仓原始理由、交易归因和卖出后回看仅在独立私人页展示。
+
+2026-12-12 三项只读分析工具接入：ETF 期权情绪（`SinaProvider.get_etf_option_chain` + `services/etf_option_sentiment.py` + `tools/etf_options.py snapshot|show`）、机构扎堆调研（`EastmoneyProvider.get_institution_surveys` + `services/institution_survey.py` + `tools/institution_survey.py scan|detail|show`）、本地筹码分布 CYQ（`utils/cyq.py` + `services/chip_distribution.py` + `tools/chip_distribution.py calc|show`），配套测试 `test_option_survey_cyq.py`。均支持 `--save --input-by` 原子归档与 SHA256 校验，不改 20:00 调度、不写业务库、不推送。
+
+2026-12-12 腾讯 3 秒分笔成交：新增 `providers/tencent_provider.py`（`TencentProvider`，`get_stock_ticks` capability）、`services/stock_ticks.py` 与独立 CLI `scripts/tools/stock_ticks.py fetch|show`（`--save` 须显式 `--input-by`，原子落 `data/reports/stock-ticks/YYYY-MM-DD/<ts_code>.json/.md` 并校验 `ticks_sha256`）及专项测试 `test_tencent_ticks.py`。仅覆盖沪深个股与 ETF 最近交易日约 3 秒 Level-1 分笔，不改 20:00 盘后主任务、不写业务库、不推送。
+
+2026-12-05 工作日 09:15、09:20、09:21、09:24 采竞价；常规盘中采样留存重点股封开板与题材扩散，20:00 按前夜点名名单回放分钟。见[技术课三项盘面采集](../../docs/course-market-collection.md)。
+
+2026-11-08 推送偏好：关闭20:00盘后／晚间任务的「关注池日报」钉钉自动推送，`cmd_evening` 对该报告排除 `dingtalk`。关注池采集、到价提醒与其他渠道保持原行为；独立手工 `watchlist` 入口保留。Agent 不得借手工入口恢复发送，除非用户明确要求。
+
+2026-09-15 推送偏好：关闭「盘后数据报告」「涨停板次日溢价率回填」「严重异动反馈观察」「宏观快讯速读」四类钉钉自动推送，采集、计算与本地归档照常。`cmd_post` 主报告及 `cmd_evening` 溢价回填仅排除 dingtalk 渠道；`shock_feedback.run_for_post` 固定 `push=False`（含失败报告）；宏观快讯定时 runner 固定带 `--no-push`。其他报告、告警与其他渠道不变；手工 CLI 的显式推送能力保留，但 Agent 补跑上述报告须使用不推送模式，除非用户重新明确要求发送。此条优先于下文旧的自动推送说明。
+
+2026-12-06 周度综合复盘手动复盘回验：新增只读预聚合工具 `scripts/project-python scripts/tools/weekly_handwritten_audit.py --start-date YYYY-MM-DD --end-date YYYY-MM-DD [--format json|markdown] [--output PATH]`（服务 `scripts/services/weekly_handwritten_audit.py`），按完整 SSE 日历与 `load_entry_before(archive/P, D 09:30+08:00)` 核验周内事前手动复盘、关联 `trade.db` 复权日线/涨跌停/成交流水/老师观点，输出周复盘 HTML 所需事实包；不写库、不联网、不自动主观打分。规范见[周度综合复盘](daily-review/references/weekly-review.md)，专项 `test_weekly_handwritten_audit.py`。
 
 2026-12-09 同花顺投资账本（TZZB）成交流水自动同步与每日交易复盘提醒：`services/broker_executions` 新增 `tzzb-json`（`tzzb-money-history-v1`）解析与规范化（统一取 `feeTotal` 禁叠 `transferFee+commission`、按 `(biz_date,stock_code,direction,shares,price)` 分配 `TZZB:<seq>` 防等量拆单丢失、支持单笔唯一成交 T+0→T+1 清算费用受控补写、双向跨源 1:1 匹配及跨批次 `broker_code='tzzb:<fund_key>'` 绑定）；新增 `scripts/automations/tzzb_executions_sync.py` 及 `deploy/launchd/com.alyx.tradesystem.tzzb-executions-sync.plist`（工作日 08:35/21:35/22:20 静默同步并写本地 `0600` 待办，默认关闭钉钉推送；提醒由 Antigravity 工作日 21:40 定时自动化会话内触发）。同步 `portfolio-manager/SKILL.md` 与专项测试 `test_tzzb_executions_sync.py`。
 
@@ -573,7 +588,7 @@ Raindrop 的 `instrument-agent` / `setup-agent-replay` 是官方 `raindrop-ai/wo
 
 2026-11-02 强势股反馈历史分组：来源日首板/连板与常规10/20/30cm独立分组，未知单列；只读完整SSE日历锁定近5/10/20日，complete/empty按股票日合并，缺日不凑窗、不补零。日报摘要与正式复盘20日明细/图表共享口径，历史不补采不补写。见 docs/strong-stock-feedback.md。
 
-- 2026-11-02：正式复盘②接入板块核心联动，只读既有复盘身份与同日容量/涨停反馈，日期、身份缺口及来源签名独立校验；盘后Markdown同源摘要，无新CLI/API或写入入口。详见 `docs/sector-core-linkage.md`。
+2026-11-05 已停用板块核心联动展示，历史分析器与归档来源核验保留。新复盘 HTML 和盘后报告均不再生成该模块。见 `docs/sector-core-linkage.md`。
 
 2026-11-02平均股价临近26元监控：`avg-price-near-26-20261102-27` 使用通达信独立身份 `880003.TDX`，固定26元±1%（25.74～26.26元，含边界），不是均线或同花顺全A；有效期2026-11-02～11-27首尾包含，共20个开放日，11月28日起停用。沿用盘中每3分钟、首次已在区间内提醒、持续在区间内去重、离开后再进入可重推及钉钉。`TdxProvider.get_realtime_quotes` 仅接受该身份，显式请求 `get_index_bars(8,1,'880003',0,2)`，验证两根升序唯一、交易时段原始日期时间及有限正数OHLC；采用最新1分钟K线close而非逐笔价，pytdx已还原价格、不再缩放，不将分钟量额冒充当日累计量额，不伪造昨收或以抓取时间代替行情时间。保留原日/周线能力与有限节点fallback；服务仍严格执行当日/10分钟新鲜度与未来时间守卫，缺源为source_failed（其他来源正常时partial）、不产生该规则基线或告警，不把失败解释为未临近。不改现有其他规则与两份状态账本，不写业务库、持仓、关注池或计划，不发送真实测试消息；模拟测试不代表真实源或钉钉送达已验证。
 

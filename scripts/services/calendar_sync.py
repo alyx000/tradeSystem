@@ -25,7 +25,10 @@ def _db_values(event: dict, input_by: str) -> dict:
         "prior": _optional(event.get("prior")),
         "expected": _optional(event.get("expected")),
         "actual": _optional(event.get("actual")),
-        "note": f"input_by={input_by}",
+        "note": f"input_by={input_by}" + (
+            f"; provider={event.get('source')}; fetched_at={event.get('fetched_at')}; "
+            f"source_url={event.get('source_url')}" if event.get("fetched_at") else ""
+        ),
     }
 
 
@@ -137,21 +140,21 @@ def sync_calendar_events(
 
 
 def coverage_receipt(result: CalendarPrefetchResult, *, required_days: int = 7) -> dict:
-    """用 provider 返回事件的最大日期判断未来窗口是否真的被覆盖。"""
+    """覆盖须逐日验证；事件最大日期不能替代中间各日来源成功。"""
     if required_days < 1:
         raise ValueError("required_days 必须 >= 1")
     start = date.fromisoformat(result.from_date)
-    requested_days = (date.fromisoformat(result.to_date) - start).days + 1
-    window_days = min(required_days, requested_days)
-    required_through = (start + timedelta(days=window_days - 1)).isoformat()
-    complete = bool(
-        result.fetched_count
-        and result.coverage_end
-        and result.coverage_end >= required_through
-    )
+    required_through = (start + timedelta(days=required_days - 1)).isoformat()
+    receipt = result.receipt or {}
+    required = {(start + timedelta(days=i)).isoformat() for i in range(required_days)}
+    covered = set(receipt.get("covered_dates") or [])
+    complete = required <= covered and result.to_date >= required_through
+    # complete 是这个源的已发布日程覆盖，非所有市场催化的完整性保证。
+    status = "complete" if complete else "source_failed" if receipt.get("status") == "source_failed" else "partial"
     return {
-        "status": "complete" if complete else "partial",
-        "required_through": required_through,
-        "coverage_end": result.coverage_end,
-        "fetched_count": result.fetched_count,
+        "status": status, "required_through": required_through,
+        "coverage_end": max(covered, default=None), "fetched_count": result.fetched_count,
+        "covered_dates": sorted(covered), "source": receipt.get("source"),
+        "source_url": receipt.get("source_url"), "fetched_at": receipt.get("fetched_at"),
+        "errors": receipt.get("errors", []),
     }

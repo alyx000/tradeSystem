@@ -4,8 +4,8 @@
 - 前复权：以候选 bars 末根（T 日）为基准归一，`price * factor / factor_T`；
   factors 缺 T 日、或存在 bars 日期在 factors 中找不到对应因子（对不齐）→ 返回 None，
   不得用未复权价硬算（spec「复权因子获取失败→该票涨幅/MACD/位置三维度整体标缺失」）。
-- MACD：EMA12/EMA26 手写循环，seed=首根 close（对齐 pandas `adjust=False` 语义），
-  不引入 pandas 依赖；`len < MIN_BARS_INDICATOR`（120）标缺失。
+- MACD：下沉为 `utils.pattern.macd_state` 的薄封装（EMA12/EMA26 手写循环，seed=首根 close，
+  对齐 pandas `adjust=False` 语义，不引入 pandas 依赖）；`len < MIN_BARS_INDICATOR`（120）标缺失。
 - 近10日涨幅：含断板日 `close[T]/close[T-10]-1`，`len < 11` 标缺失。
 - 250日区间分位：末 250 根 `min(low)/max(high)`，`range_high<=range_low` 或任一关键值
   非有限数 → missing；样本 120-249 根为降级样本（`state="degraded"`），<120 为缺失。
@@ -15,57 +15,22 @@ from __future__ import annotations
 import math
 
 from services.board_break import constants as C
-
-
-def apply_qfq(bars: list[dict], factors: list[dict]) -> list[dict] | None:
-    """按 `trade_date` 对齐前复权 close/high/low，归一化到 T 日（bars 末根）。
-
-    factors 缺 T 日因子，或 bars 中任一交易日在 factors 里找不到对应因子（对不齐），
-    或**任一历史日因子 <=0 / 非有限数（NaN/inf）**，一律返回 None（不得用未复权价硬算）。
-    历史日 0 因子若不挡住，会把该日 OHLC 整体乘 0 清零，进而污染 250 日区间分位
-    （range_low 被拉到 0）与减持位置极性判断（恒判"低位"，方向打反）。
-    """
-    if not bars or not factors:
-        return None
-
-    factor_map = {f.get("trade_date"): f.get("adj_factor") for f in factors}
-    t_date = bars[-1].get("trade_date")
-    factor_t = _to_float(factor_map.get(t_date))
-    if factor_t is None or factor_t <= 0 or not math.isfinite(factor_t):
-        return None
-
-    out = []
-    for bar in bars:
-        raw_factor = factor_map.get(bar.get("trade_date"))
-        factor = _to_float(raw_factor)
-        if factor is None or factor <= 0 or not math.isfinite(factor):
-            return None  # 对不齐，或历史日因子非正/非有限（脏值污染）
-        ratio = factor / factor_t
-        if not math.isfinite(ratio):
-            return None  # 极端因子比值溢出（门2 S2 R2）
-        adjusted = dict(bar)
-        for key in ("close", "high", "low"):
-            value = _to_float(bar.get(key))
-            if value is None or not math.isfinite(value):
-                # 历史 bar 任一价格缺失/非有限 → 整体返 None（三维度缺失），
-                # 不得静默跳过：close=None 会让 _ema 抛 TypeError 打崩整批；
-                # high/low 缺失会让 position_250d 用残缺区间产出伪 full 分位（门2 S2 R1）。
-                return None
-            adjusted_value = value * ratio
-            if not math.isfinite(adjusted_value):
-                return None  # 复权后溢出为 inf/nan（门2 S2 R2）：宁整体缺失不出伪 ok
-            adjusted[key] = adjusted_value
-        out.append(adjusted)
-    return out
+from utils.pattern import macd_state
+from utils.qfq import apply_qfq  # noqa: F401  （下沉到 utils 供三个服务共用，此处 re-export 保持既有 import 路径）
 
 
 def macd_dif(closes: list[float]) -> float | None:
-    """DIF = EMA12 - EMA26，EMA seed=首根 close（`adjust=False` 语义）。"""
+    """DIF = EMA12 - EMA26，EMA seed=首根 close（`adjust=False` 语义）。
+
+    形态篇（teacher_notes#444）引入 pattern-scan 后，MACD 下沉到 `utils.pattern.macd_state`
+    统一持有：两处各写一份 EMA 递推必然口径漂移，而 DIF 是 board-break 的打分输入。
+    本地 `C.MIN_BARS_INDICATOR` 门槛保留不动——它同时约束 `position_250d` 的分位样本，
+    语义不止 MACD warm-up。与 `pattern.MIN_BARS_MACD` 当前同为 120；将来若分叉，
+    两道门槛叠加即取更严者，只会多标缺失，不会把样本不足当成有效 DIF（fail-closed）。
+    """
     if len(closes) < C.MIN_BARS_INDICATOR:
         return None
-    ema12 = _ema(closes, 12)
-    ema26 = _ema(closes, 26)
-    return ema12 - ema26
+    return macd_state(closes)["dif"]
 
 
 def gain_10d(closes: list[float]) -> float | None:
@@ -122,18 +87,6 @@ def position_250d(bars: list[dict]) -> dict:
     return {"value": value, "state": state, "bar_count": n}
 
 
-def _ema(values: list[float], n: int) -> float:
-    k = 2.0 / (n + 1)
-    ema = values[0]
-    for px in values[1:]:
-        ema = ema * (1 - k) + px * k
-    return ema
-
-
-def _to_float(value) -> float | None:
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+# 原 _ema 随 macd_dif 一并下沉到 utils/pattern.py（`_ema_series`，本文件已无调用者）。
+# 原 _to_float 随 apply_qfq 一并下沉到 utils/qfq.py（本文件已无调用者）。
+# 留在这里会让人以为 board_break 还有一套独立的数值清洗，改 utils 那份时误判影响面。

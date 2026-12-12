@@ -70,6 +70,11 @@
     const index = headers.findIndex(h => /前复权.*MA|收盘.*MA/.test(String(h)));
     return index >= 0 ? index : 7; // Legacy template's documented fixed column.
   };
+  const calendarSource = (meta, reportDate, supplement = false) => {
+    if (!meta || meta.asOf !== reportDate || !['complete','partial','ok'].includes(meta.sourceStatus)) return 'missing-data';
+    if (supplement && (!meta.fetchedAt || !/^\d{4}-\d{2}-\d{2}T/.test(meta.fetchedAt))) return 'missing-data';
+    return supplement || meta.sourceStatus === 'partial' ? 'partial' : 'ready';
+  };
   // Only the institution main table is accepted; do not infer net flow from a missing leg.
   const institutionFlow = (meta, headers, records, factDate) => {
     const empty = reason => ({status: 'missing-data', groups: {single: [], multi: []}, issues: [reason]});
@@ -177,7 +182,14 @@
     return {previousDate, factDate, rows:['涨停','跌停','炸板','首板','连板','最高板'].map((label,i)=>({label,before:values[i*2],after:values[i*2+1],unit:i===5?'板':'只'})), seal:values.slice(12)};
   };
   const visualStatus = (contentStatus, sourceStatus) => contentStatus && contentStatus !== 'ready' ? contentStatus : sourceStatus === 'partial' ? 'partial' : 'ready';
-  const api = {visualStatus, emotionComparison, num, fmt, compare, compareDisplayed, percentItems, sectorFacts, scale, stats, coverageState, chartDate, capacityValues, capacityChange, capacityColumn, institutionFlow, sectorBoardCounts};
+  const sectorCountLabel = (data, slot, count, sector) => {
+    const missing = data?.unclassified?.[slot];
+    const partial = sector !== 'UNCLASSIFIED' && (!Array.isArray(missing) || missing.length > 0);
+    return {count: (partial ? '≥' : '') + count,
+      qualifier: partial ? '已归类' : '',
+      empty: partial ? '已归类0只，另有未分类' : '0只（来源完整）'};
+  };
+  const api = {visualStatus, emotionComparison, num, fmt, compare, compareDisplayed, percentItems, sectorFacts, scale, stats, coverageState, chartDate, capacityValues, capacityChange, capacityColumn, calendarSource, institutionFlow, sectorBoardCounts, sectorCountLabel};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document === 'undefined') return;
   const doc = document.querySelector('.report-document');
@@ -424,6 +436,7 @@
     const box=el('div','rv-sector-limits'); box.dataset.visualStatus=sectorLimits.status==='partial'?'partial':'ready';
     box.append(el('p','rv-statline', sectorLimits.previous_date+' → '+date+' · 来源涨停样本 '+sectorLimits.totals.previous+' → '+sectorLimits.totals.current+'只'));
     box.append(el('p','rv-note','空心：昨日；实心：今日板型。仅统计原始涨停名单。'));
+    if(sectorLimits.basis_note) box.append(el('p','rv-note',sectorLimits.basis_note));
     const boards=sectorBoardCounts(sectorLimits), boardKeys=['10','20','30','unknown'];
     const boardLabel=k=>k==='unknown'?'未知':k+'cm';
     const boardText=c=>boardKeys.filter(k=>k==='10'||k==='20'||c[k]>0).map(k=>boardLabel(k)+' '+c[k]+'只').join(' · ');
@@ -438,28 +451,30 @@
       const row=el('div','rv-sector-count-row'); row.dataset.sector=s.code;
       row.dataset.currentCount=s.current_count;row.dataset.previousCount=s.previous_count;
       row.dataset.boardStatus=currentOK?'verified':'unverified';
+      const oldLabel=sectorCountLabel(sectorLimits,'previous',s.previous_count,s.code), newLabel=sectorCountLabel(sectorLimits,'current',s.current_count,s.code);
       const name=el('div','rv-label',s.name);
-      name.append(el('span','rv-board-counts',currentOK?boardText(verified.current.counts):'板型未核验'));
-      name.append(el('small','','首板'+s.first_count+' / 连板'+s.consecutive_count));
+      name.append(el('span','rv-board-counts',currentOK?newLabel.qualifier+boardText(verified.current.counts):'板型未核验'));
+      name.append(el('small','',newLabel.qualifier+'首板'+s.first_count+' / 连板'+s.consecutive_count));
       const tracks=el('div','rv-count-tracks');
       const previous=el('div','rv-track');const old=el('i','rv-count-previous');old.style.width=100*s.previous_count/max+'%';previous.append(old);
-      previous.title='昨日 '+s.previous_count+'只 · '+(previousOK?boardText(verified.previous.counts):'板型未核验');
+      previous.title='昨日 '+oldLabel.count+'只 · '+(previousOK?oldLabel.qualifier+boardText(verified.previous.counts):'板型未核验');
       const current=el('div','rv-track');
-      if(currentOK){let offset=0;boardKeys.forEach(k=>{const n=verified.current.counts[k];if(n){const mark=el('i','rv-count-board rv-board-'+k);mark.dataset.board=k;mark.dataset.count=n;mark.style.left=100*offset/max+'%';mark.style.width=100*n/max+'%';mark.title=boardLabel(k)+' '+n+'只';current.append(mark);}offset+=n;});}
+      if(currentOK){let offset=0;boardKeys.forEach(k=>{const n=verified.current.counts[k];if(n){const mark=el('i','rv-count-board rv-board-'+k);mark.dataset.board=k;mark.dataset.count=n;mark.style.left=100*offset/max+'%';mark.style.width=100*n/max+'%';mark.title=newLabel.qualifier+boardLabel(k)+' '+n+'只';current.append(mark);}offset+=n;});}
       else current.append(el('span','rv-no-value','板型未核验'));
-      current.setAttribute('aria-label','今日 '+s.current_count+'只 · '+(currentOK?boardText(verified.current.counts):'板型未核验'));
-      tracks.append(previous,current);row.append(name,tracks,el('strong','rv-number',s.previous_count+' → '+s.current_count+'只'));box.append(row);
+      current.setAttribute('aria-label','今日 '+newLabel.count+'只 · '+(currentOK?newLabel.qualifier+boardText(verified.current.counts):'板型未核验'));
+      tracks.append(previous,current);row.append(name,tracks,el('strong','rv-number',oldLabel.count+' → '+newLabel.count+'只'));box.append(row);
     });
-    if(!selected.length) box.append(el('p','rv-empty','完整来源中没有可归类的当日涨停板块；未分类样本见下方。'));
+    if(!selected.length) box.append(el('p','rv-empty','现有来源中没有可归类的当日涨停板块；未分类样本见下方。'));
     const missing=sectorLimits.unclassified;
     box.append(el('p','rv-note','未分类/分类冲突：昨日'+missing.previous.length+'只、今日'+missing.current.length+'只；不重复分配到多个行业。'));
-    const all=el('details','rv-subdetail');all.append(el('summary','','展开全部板块统计与逐股名单（含昨日有、今日为0的板块）'));
-    all.append(el('p','rv-note','两日均按'+classificationDate+'申万二级成分快照归类，非历史成分回放；同数按名称排序。热门只表示涨停数量，不等于主线判断。10/20/30cm为常规板型，涨停由原始名单认定，不按涨幅阈值筛选；30cm为0仅指现有样本，不证明全市场无30cm涨停。'));
+    const all=el('details','rv-subdetail');all.append(el('summary','','展开全部板块统计与逐股名单（含昨日有、今日已归类为0的板块）'));
+    all.append(el('p','rv-note',(sectorLimits.basis_note || '两日均按'+classificationDate+'申万二级成分快照归类，非历史成分回放。')+'同数按名称排序。热门只表示涨停数量，不等于主线判断。10/20/30cm为常规板型，涨停由原始名单认定，不按涨幅阈值筛选；30cm为0仅指现有样本，不证明全市场无30cm涨停。'));
     for(const day of ['previous','current']) all.append(el('p','rv-note',(day==='current'?'今日':'昨日')+'名单：'+(boards[day].valid?boardKeys.map(k=>boardLabel(k)+' '+boards[day].counts[k]+'只').join(' · '):'板型未核验')));
     sectorLimits.sectors.forEach(s=>{
-      const d=el('details','rv-subdetail');d.append(el('summary','',s.name+' · '+s.previous_count+' → '+s.current_count+'只 · 今日首板'+s.first_count+'/连板'+s.consecutive_count));
-      d.append(el('p','rv-code-list','今日：'+(s.current.map(r=>r.name+' '+r.code+'（'+r.height+'板；'+(boardKeys.includes(r.board)?boardLabel(r.board):'板型未核验')+'）').join(' · ')||'0只（来源完整）')));
-      d.append(el('p','rv-code-list','昨日：'+(s.previous.map(r=>r.name+' '+r.code+'（'+r.height+'板；'+(boardKeys.includes(r.board)?boardLabel(r.board):'板型未核验')+'）').join(' · ')||'0只（来源完整）')));all.append(d);
+      const oldLabel=sectorCountLabel(sectorLimits,'previous',s.previous_count,s.code), newLabel=sectorCountLabel(sectorLimits,'current',s.current_count,s.code);
+      const d=el('details','rv-subdetail');d.append(el('summary','',s.name+' · '+oldLabel.count+' → '+newLabel.count+'只 · 今日'+newLabel.qualifier+'首板'+s.first_count+'/连板'+s.consecutive_count));
+      d.append(el('p','rv-code-list','今日：'+(s.current.map(r=>r.name+' '+r.code+'（'+r.height+'板；'+(boardKeys.includes(r.board)?boardLabel(r.board):'板型未核验')+'）').join(' · ')||newLabel.empty)));
+      d.append(el('p','rv-code-list','昨日：'+(s.previous.map(r=>r.name+' '+r.code+'（'+r.height+'板；'+(boardKeys.includes(r.board)?boardLabel(r.board):'板型未核验')+'）').join(' · ')||oldLabel.empty)));all.append(d);
     });box.append(all);sourceLink(box, all.querySelector('summary'));return box;
   });
   const heat = identity.sector_heatmap, themeHeat = identity.theme_heatmap;
@@ -474,7 +489,7 @@
       if(!data||!['complete','partial'].includes(data.status)){holder.append(unavailable(data));return;}
       if(data.date!==date||data.dates?.length!==5||(!isTheme&&data.classification_as_of!==classificationDate)){holder.append(unavailable({status:'source_failed',reason:'热力图日期或五日窗口不符'}));return;}
       holder.append(el('p','rv-statline',isTheme?'热门题材榜 · 今日原榜'+data.sectors.length+'项':'申万二级行业 · 固定今日涨停靠前板块'));
-      holder.append(el('p','rv-note',isTheme?'题材使用各日原榜的涨停家数，未重算非ST口径；原榜包含泛概念及少量行业，与申万行业图统计口径不同。点击格子查看股票名称与代码。当日成员快照确认的部分名单、涨停原因涉及的股票分别列示；原因标签不是完整题材归属，名单不能用于重算原榜总数。':'统一按'+classificationDate+'申万二级成分快照回看五日，不是逐日历史成分；默认固定今日涨停数前10板块。点击格子查看股票名称与代码。'));
+      holder.append(el('p','rv-note',isTheme?'题材使用各日原榜的涨停家数，未重算非ST口径；原榜包含泛概念及少量行业，与申万行业图统计口径不同。点击格子查看股票名称与代码。当日成员快照确认的部分名单、涨停原因涉及的股票分别列示；原因标签不是完整题材归属，名单不能用于重算原榜总数。':(data.basis_note || '统一按'+classificationDate+'申万二级成分快照回看五日，不是逐日历史成分；默认固定今日涨停数前10板块。')+'点击格子查看股票名称与代码。'));
       const maximum=Math.max(1,...data.days.flatMap(d=>Object.values(d.counts||{})));
       holder.append(el('p','rv-note','统一色阶 0–'+maximum+'只；颜色越深表示涨停数越多。'+(isTheme?'“未录”表示当日归档榜单未收录、数量未知；“缺”表示来源失败。':'灰色“缺”表示来源失败；“≥”表示存在未分类股票，只能确认已归类数量。')));
       const content=el('div'),detail=el('div','rv-picked-detail',isTheme?'点击格子查看原榜统计及有来源的股票名称。':'点击格子查看股票名称与代码。');
@@ -535,24 +550,28 @@
     box.append(choices([['industry','申万行业'],['theme','热门题材']], 'industry',drawKind),holder);drawKind('industry');return box;
   });
   const breadthBySector=identity.sector_breadth;
-  panel('s2','sector-breadth','板块内部：上涨、平盘与下跌','[事实] 涨跌方向由当日收盘相对昨收计算；比例分母仅为价格、成交量和成交额有效的交易样本。无有效行情单列，不算平盘。',null,()=>{
+  const breadthEvidence=el('details','evidence');
+  breadthEvidence.dataset.reviewEvidence='sector-breadth';
+  breadthEvidence.dataset.asOf=date || reportDate;
+  breadthEvidence.dataset.items=String(breadthBySector?.sectors?.length || 1);
+  breadthEvidence.append(el('summary','','板块涨跌明细与覆盖（'+breadthEvidence.dataset.items+'项）'));
+  breadthEvidence.append(el('p','rv-note','[事实] 行情日 '+(date || '待核')+'；成分快照日 '+(classificationDate || '待核')+'。仅为当日分布，不能据此判断较前日增强或减弱；上涨占比以有效交易样本为分母，无有效行情单列。'));
+  if(classificationDate && classificationDate!==date) breadthEvidence.append(el('p','rv-note','[事实] 使用 '+classificationDate+' 成分快照回看，非历史成分回放；分类时点差异标记 partial。'));
+  const breadthContent=(()=>{
+    try {
     const data=breadthBySector;
     if(!data||!['complete','partial'].includes(data.status))return unavailable(data);
     if(data.date!==date||data.classification_as_of!==classificationDate)return unavailable({status:'source_failed',reason:'板块分布日期不符'});
     const box=el('div');box.dataset.visualStatus=data.status==='complete'?'ready':'partial';const content=el('div');
-    box.append(el('p','rv-note','青＝上涨 · 灰＝平盘 · 红＝下跌；仅有效交易样本。'));
     const missing=data.sectors.reduce((n,s)=>n+s.unknown,0);
     if(missing) box.append(el('p','rv-note',missing+'只无有效行情，未计入比例。'));
     function draw(mode){
       content.replaceChildren();
       data.sectors.filter(s=>mode==='all'?(s.sample>0):data.selected.includes(s.code)).forEach(s=>{
         const d=el('details','rv-subdetail rv-breadth-detail');d.dataset.sector=s.code;
-        const summary=el('summary');const row=el('div','rv-breadth-row');
-        row.append(el('span','rv-label',s.name+' · 有效n='+s.valid));const track=el('div','rv-breadth-track');
-        if(s.valid) ['up','flat','down'].forEach(k=>{const seg=el('span','rv-breadth-'+k);seg.style.width=100*s[k]/s.valid+'%';track.append(seg);});
-        else track.append(el('span','rv-no-value','无有效样本'));
-        row.append(track,el('strong','rv-number',s.valid?'上涨 '+(100*s.up/s.valid).toFixed(1)+'%':'比例未计算'));summary.append(row);
-        summary.append(el('small','rv-note','涨停 '+s.limit_up+'只'+(s.unknown?' · 无行情 '+s.unknown+'只':'')));
+        const summary=el('summary','',s.name+' · 上涨 '+s.up+'/'+s.valid+
+          (s.valid?'（'+(100*s.up/s.valid).toFixed(1)+'%）':'（比例未计算）')+
+          ' · 涨停 '+s.limit_up+'只'+(s.unknown?' · 无行情 '+s.unknown+'只':''));
         const counts=el('p','rv-note','上涨'+s.up+' / 平盘'+s.flat+' / 下跌'+s.down+' · 有效样本'+s.valid+'只');
         d.append(summary,counts,el('p','rv-note','快照符合过滤口径的成员'+s.sample+'只；其中有效交易'+s.valid+'只。展开名单按股票代码排列，不代表优先级。'));
         const states={up:'上涨',flat:'平盘',down:'下跌',unknown:'无有效行情，原因未核实'};
@@ -561,13 +580,19 @@
     }
     box.append(choices([['top','今日涨停前10板块'],['all','全部有成员板块']], 'top',draw),content);draw('top');
     const receipt=el('details','rv-subdetail'), summary=el('summary','','查看过滤口径与覆盖缺口');receipt.append(summary);
-    receipt.append(el('p','rv-note','剔除事实日ST名单、成员名称含ST/退市标识及B股；成员快照日 '+classificationDate+'，行情日 '+date+'，不能据无行情断定停牌或退市。青＝上涨、灰＝平盘、红＝下跌；涨停数是独立计数，不另叠加到比例。'));
+    receipt.append(el('p','rv-note','剔除事实日ST名单、成员名称含ST/退市标识及B股；成员快照日 '+classificationDate+'，行情日 '+date+'，不能据无行情断定停牌或退市。涨停数是独立计数，不另叠加到比例。'));
     receipt.append(el('p','rv-note','全量覆盖：有效交易'+data.sectors.reduce((n,s)=>n+s.valid,0)+'只；快照成员中无有效行情'+data.sectors.reduce((n,s)=>n+s.unknown,0)+'只；ST名单与名称标识差异'+(data.eligibility.st_list_only.length+data.eligibility.name_st_only.length)+'只，已按并集排除。'));
     const e=data.eligibility;
     receipt.append(el('p','rv-note','当日日线'+data.quote_count+'只；ST名单与名称标识取并集剔除'+e.st_union_count+'只，其中仅ST名单命中'+e.st_list_only.length+'只、仅名称ST命中'+e.name_st_only.length+'只；来源身份存在差异，采用并集保守排除。未成功归类行情'+data.unmapped_quotes.length+'只。'));
     receipt.append(el('p','rv-code-list','仅ST名单：'+(e.st_list_only.join(' · ')||'0只')+'；仅名称ST：'+(e.name_st_only.join(' · ')||'0只')+'；未归类：'+(data.unmapped_quotes.join(' · ')||'0只')));
     box.append(receipt);sourceLink(box,summary);return box;
-  });
+    } catch (_) {
+      return unavailable({status:'source_failed',reason:'板块涨跌明细字段不完整，未生成；其他图表继续展示'});
+    }
+  })();
+  breadthEvidence.dataset.sourceStatus=breadthContent.dataset.visualStatus==='ready'?'complete':breadthContent.dataset.visualStatus || 'missing-data';
+  breadthEvidence.append(breadthContent);
+  q('#s2')?.append(breadthEvidence);
   const feedback = q('table[data-board-break-feedback=v1]');
   panel('s3', 'break-distribution', '断板股：个股收益分布', '[事实] 每行一只股票，点位表示反馈涨跌幅；可切换开盘/收盘，固定同一横轴范围。均值与中位数仅统计有值样本。', feedback, () => {
     const archived = identity.board_feedback;
@@ -778,9 +803,15 @@
     }
     box.append(choices([['60','60日窗口'],['120','120日窗口'],['250','250日窗口']], '60', draw), content); draw('60'); return box;
   });
-  const events = q('table[data-event-window=v1]');
+  const primaryEvents = q('table[data-event-window=v1]');
+  const events = primaryEvents || q('table[data-event-window-supplement=v1]');
   panel('s6', 'calendar', '未来七日事件时间轴', '[事实] 沿用来源日历展示的每日最多3项；时间按原归档保留。计划与报道不代表已发生，发布后仍需核验。', events, () => {
-    if (!events || events.dataset.asOf !== reportDate || !['complete','partial','ok'].includes(events.dataset.sourceStatus)) return null;
+    const status = calendarSource(events?.dataset, reportDate, !primaryEvents);
+    if (status === 'missing-data') return unavailable({status,reason:text(q('[data-calendar-gap]')) || '没有可核验的事件日历或后补来源'});
+    const box = el('div'); box.dataset.visualStatus = status;
+    if (!primaryEvents) box.append(el('p','rv-note','后补日程参考 · 来源更新于 '+events.dataset.fetchedAt+'；不代表 '+reportDate+' 当时已知，也不证明事件已发布。'));
+    const gap = text(q('[data-calendar-gap]'));
+    if (gap) box.append(el('p','rv-note',gap));
     const list = el('ol', 'rv-timeline');
     rows(events).forEach(({node, cells}) => {
       const item = el('li', 'rv-event ' + (node.dataset.marketStatus === 'closed' ? 'rv-closed' : ''));
@@ -790,8 +821,8 @@
         const holder = document.createElement('div'); holder.innerHTML = fragment;
         content.append(el('p', '', text(holder).replace(/^\[事实\]\s*/, '')));
       });
-      item.append(content, el('small', '', '待发布 / 待核验')); list.append(item);
-    }); return list.children.length ? list : null;
+      item.append(content, el('small', '', primaryEvents ? '计划日程 / 发布情况待核验' : '后补参考 / 发布情况待核验')); list.append(item);
+    }); if (!list.children.length) return null; box.append(list); return box;
   });
   const plan = q('#s8');
   panel('s8', 'checks', '下一开放日：验证条件', '[判断] 沿用本节核对清单；尚未发生的结果统一保留待验证，不自动勾选或合成分数。', plan, () => {
@@ -807,16 +838,17 @@
       ['分钟结构', 'table[data-index-intraday-structure=v1]'], ['容量排名', 'table[data-capacity-health=v1]'],
       ['滚动新高', 'table[data-new-high-structure=v1]'], ['跨资产', 'table[data-cross-asset-context]'],
       ['增量资金', '[data-incremental-capital=verdict], [data-incremental-capital=missing-data]'],
-      ['低价股', '[data-style-low-price-effect]'], ['事件日历', 'table[data-event-window=v1]'],
+      ['低价股', '[data-style-low-price-effect]'], ['事件日历', 'table[data-event-window=v1], table[data-event-window-supplement=v1]'],
       ['板块风险', '[data-sector-adjustment-risk]']
     ];
     const states = {complete: '完整', ok: '完整', partial: '部分缺失', source_failed: '来源失败', 'missing-data': '未提供', skipped: '跳过'};
     const grid = el('div', 'rv-coverage');
     specs.forEach(([name, selector]) => {
-      const e = q(selector); const state = e?.dataset.sourceStatus || 'missing-data';
+      const e = q(selector); const supplement = e?.dataset.eventWindowSupplement === 'v1';
+      const state = supplement ? 'partial' : e?.dataset.sourceStatus || 'missing-data';
       const stale = e?.dataset.asOf && e.dataset.asOf !== reportDate;
       const card = el('div', 'rv-coverage-item ' + (['complete', 'ok'].includes(state) && !stale ? 'rv-above' : 'rv-missing'));
-      card.append(el('span', '', name), el('strong', '', stale ? '历史 · ' + e.dataset.asOf : states[state] || state));
+      card.append(el('span', '', name), el('strong', '', supplement ? '后补 · 部分覆盖' : stale ? '历史 · ' + e.dataset.asOf : states[state] || state));
       sourceLink(card, e); grid.append(card);
     });
     const funding = qa('#ops > p').find(e => /ETF/.test(text(e)) && /融资|两融/.test(text(e)));

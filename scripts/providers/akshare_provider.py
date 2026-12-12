@@ -9,9 +9,9 @@ A50 与商品仅在盘后显式传入目标日期时优先使用日期化历史�
 from __future__ import annotations
 
 from utils.hk_indices import hk_identity, hk_indices_view
-
-from utils.limit_identity import positive_streak
 from utils.sector_fund_flow import consistent_amount
+from utils.limit_identity import positive_streak
+from utils.etf_flow import etf_trade_date, latest_etf_share_pair
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal, InvalidOperation
@@ -2975,42 +2975,16 @@ class AkshareProvider(DataProvider):
             )
 
     def get_macro_calendar_range(self, from_date: str, to_date: str) -> DataResult:
+        """未来事件窗使用公开日历逐日收据，避免百度 Cookie 失败阻断同步。
+
+        data 为 events + receipt；单日 get_macro_calendar 的既有盘前接口不变。
         """
-        批量拉取 from_date ~ to_date 范围内的经济日历事件。
-        每天调用一次 news_economic_baidu，结果合并后返回。
-        每条记录附加 date 字段（YYYY-MM-DD）。
-        """
-        from datetime import date as _date, timedelta
+        from .macro_calendar_source import fetch_calendar_range, SOURCE, SOURCE_URL
         try:
-            start = _date.fromisoformat(from_date)
-            end = _date.fromisoformat(to_date)
-        except ValueError as e:
-            return DataResult(data=None, source=self.name, error=f"日期格式错误: {e}")
-
-        all_events: list[dict] = []
-        failed_dates: list[str] = []
-        d = start
-        while d <= end:
-            date_str = d.isoformat()
-            r = self.get_macro_calendar(date_str)
-            if not r.success:
-                failed_dates.append(date_str)
-            elif r.data:
-                for ev in r.data:
-                    all_events.append({"date": date_str, **ev})
-            d += timedelta(days=1)
-
-        if failed_dates:
-            return DataResult(
-                data=None,
-                source="akshare:news_economic_baidu_range",
-                error=(
-                    "经济日历区间存在失败日期: "
-                    + ",".join(failed_dates[:5])
-                    + ("..." if len(failed_dates) > 5 else "")
-                ),
-            )
-        return DataResult(data=all_events, source="akshare:news_economic_baidu_range")
+            payload = fetch_calendar_range(from_date, to_date)
+            return DataResult(data=payload, source=SOURCE, source_url=SOURCE_URL)
+        except (ValueError, TypeError) as exc:
+            return DataResult(data=None, source=SOURCE, error=str(exc))
 
     # ---- 宏观经济指标 ----
 
@@ -3214,12 +3188,10 @@ class AkshareProvider(DataProvider):
     }
 
     def get_etf_flow(self, date: str) -> DataResult:
-        """
-        获取重点 ETF 的日度净申购数据。
-
-        通过比较最近两个交易日的份额变化计算净申购量，
-        正值表示净申购（机构买入），负值表示净赎回。
-        """
+        """份额列有效时，返回请求日及之前最近两个披露日的份额差。"""
+        requested_date = etf_trade_date(date)
+        if requested_date is None:
+            return DataResult(data=None, source=self.name, error="ETF 请求日无效")
         results: list[dict] = []
         errors: list[str] = []
 
@@ -3239,43 +3211,28 @@ class AkshareProvider(DataProvider):
                     errors.append(f"{code} 无日期列")
                     continue
 
-                df = df.sort_values(date_col)
-                if len(df) < 2:
-                    errors.append(f"{code} 历史数据不足两行")
+                share_col = next((col for col in ("基金份额(万份)", "份额") if col in df), None)
+                if share_col is None:
+                    errors.append(f"{code} 无份额列")
                     continue
-
-                share_col = None
-                for col in ["累计净值", "份额", "基金份额(万份)"]:
-                    if col in df.columns:
-                        share_col = col
-                        break
-
-                size_col = None
-                for col in ["资产净值", "基金规模(亿元)"]:
-                    if col in df.columns:
-                        size_col = col
-                        break
-
-                last_row = df.iloc[-1]
-                prev_row = df.iloc[-2]
-
-                entry: dict = {"code": code, "name": name}
-
-                if share_col:
+                sizes = df.get("基金规模(亿元)", [None] * len(df))
+                (prev_date, prev_shares, _), (as_of_date, last_shares, size) = latest_etf_share_pair(
+                    zip(df[date_col], df[share_col], sizes), requested_date,
+                )
+                entry = {
+                    "code": code,
+                    "name": name,
+                    "as_of_date": as_of_date,
+                    "prev_date": prev_date,
+                    "is_lagged": as_of_date != requested_date,
+                    "total_shares_billion": round(last_shares / 1e4, 4),
+                    "shares_change_billion": round((last_shares - prev_shares) / 1e4, 4),
+                }
+                if size is not None:
                     try:
-                        last_shares = float(str(last_row[share_col]).replace(",", ""))
-                        prev_shares = float(str(prev_row[share_col]).replace(",", ""))
-                        entry["total_shares_billion"] = round(last_shares / 1e4, 4)
-                        entry["shares_change_billion"] = round(
-                            (last_shares - prev_shares) / 1e4, 4
-                        )
-                    except (ValueError, TypeError):
-                        pass
-
-                if size_col:
-                    try:
-                        size_val = str(last_row[size_col]).replace(",", "")
-                        entry["fund_size_billion"] = round(float(size_val), 2)
+                        size_value = float(str(size).replace(",", ""))
+                        if pd.notna(size_value) and abs(size_value) != float("inf"):
+                            entry["fund_size_billion"] = round(size_value, 2)
                     except (ValueError, TypeError):
                         pass
 

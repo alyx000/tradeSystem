@@ -96,10 +96,22 @@ class TestScore:
         assert ev["reduce"]["score"] == 0.0
         assert ev["reduce"]["status"] == "no_event"
 
-    @pytest.mark.parametrize("g,expect", [(24.99, 0.0), (25.0, C.W_GAIN_MID), (40.0, C.W_GAIN_HIGH)])
+    @pytest.mark.parametrize("g,expect", [
+        (24.99, 0.0), (25.0, 1.0), (39.99, 1.0), (40.0, 2.0),
+    ])
     def test_gain_bands(self, g, expect):
         ev = {e["dimension"]: e for e in scorer.score_candidate(_card(gain10=g))["evidences"]}
         assert ev["gain10"]["score"] == expect
+
+    def test_high_gain_is_positive_recognition_not_penalty(self):
+        result = scorer.score_candidate(_card(
+            in_main_sector=False,
+            gain10=64.7,
+            dif=4.35,
+        ))
+        ev = {e["dimension"]: e for e in result["evidences"]}
+        assert ev["gain10"]["score"] == 2.0
+        assert result["total"] == 3.0
 
     def test_gain_missing(self):
         card = _card(gain10=None, gain10_status="missing")
@@ -430,7 +442,7 @@ class TestScoreAll:
     def test_sorted_desc_with_rank(self):
         cards = [_card(code="600001", gain10=0.0), _card(code="600002", gain10=45.0)]
         ranked = scorer.score_all(cards)
-        assert ranked[0]["code"] == "600001"  # 无涨幅过高扣分，总分更高
+        assert ranked[0]["code"] == "600002"  # 高涨幅按辨识度正向加分
         assert ranked[0]["rank_score"] == 1
         assert ranked[1]["rank_score"] == 2
         assert ranked[0]["total"] >= ranked[1]["total"]
@@ -603,7 +615,7 @@ class TestBuildFactCardsWindowParams:
         from datetime import date, timedelta
 
         day = date(2026, 12, 1)
-        bars = [dict(trade_date=(day - timedelta(days=offset)).isoformat(), close=10)
+        bars = [dict(trade_date=(day - timedelta(days=offset)).isoformat(), close=10, low=9, high=11)
                 for offset in range(15, -1, -1)]
         factors = [dict(trade_date=bar["trade_date"], adj_factor=1 if i < 10 else 2)
                    for i, bar in enumerate(bars[5:])]
@@ -627,3 +639,65 @@ class TestBuildFactCardsWindowParams:
         assert card["gain10"] == (None if missing_recent_factor else 100.0)
         assert card["gain10_status"] == ("missing" if missing_recent_factor else "ok")
         assert card["dif_status"] == card["position_state"] == "missing"
+
+
+class TestMaPosition:
+    """5/144/233 日均线位置（前复权口径，展示项不计分）。"""
+
+    def _bars(self, n, close=10.0, last=None):
+        bars = [{"trade_date": f"2026{(i // 28) + 1:02d}{(i % 28) + 1:02d}",
+                 "close": close, "low": close - 0.2, "high": close + 0.2} for i in range(n)]
+        if last is not None:
+            bars[-1] = {**bars[-1], "close": last, "high": last + 0.2}
+        return bars
+
+    def _card(self, bars):
+        return scorer.build_fact_card(
+            {"code": "600002", "name": "x", "limit_times": 2, "industry": "计算机",
+             "close": 10.0, "pct_chg": 3.0, "bars": bars, "date": bars[-1]["trade_date"]},
+            main_sectors=set(), ann_result=None, holder_result=None, earnings_rows=[],
+            adj_factors=[{"trade_date": b["trade_date"], "adj_factor": 1.0} for b in bars])
+
+    def test_above_all_three_lines(self):
+        card = self._card(self._bars(250, close=10.0, last=13.0))
+        assert card["ma_position"]["ma233"]["above"] is True
+        assert card["ma_position_label"] == "5↑ 144↑ 233↑"
+
+    def test_insufficient_history_marks_dot_not_false(self):
+        """样本不足须标 · 而非伪装成"在均线下方"。"""
+        card = self._card(self._bars(150, close=10.0, last=13.0))
+        assert card["ma_position"]["ma233"]["above"] is None
+        assert card["ma_position_label"] == "5↑ 144↑ 233·"
+
+    def test_adj_factor_failure_yields_all_unknown(self):
+        card = scorer.build_fact_card(
+            {"code": "600002", "name": "x", "limit_times": 2, "industry": "计算机",
+             "close": 10.0, "pct_chg": 3.0, "bars": self._bars(250)},
+            main_sectors=set(), ann_result=None, holder_result=None,
+            earnings_rows=[], adj_factors=None)
+        assert card["ma_position_label"] == "—"
+
+    def test_not_in_pk_fact_fields(self):
+        """展示项不得进 PK 输入契约（方法二 prompt 保持不变）。"""
+        from services.board_break import pk
+        fields = getattr(pk, "_FACT_FIELDS", ())
+        assert "ma_position" not in fields and "ma_position_label" not in fields
+
+
+class TestMaPositionCoverageGuards:
+    """门1 补漏：末根非 T 日时均线位置须跟随降级，且不得进 PK 输入契约。"""
+
+    def _bars(self, n, close=10.0):
+        return [{"trade_date": f"2026{(i // 28) + 1:02d}{(i % 28) + 1:02d}",
+                 "close": close, "low": close - 0.2, "high": close + 0.2} for i in range(n)]
+
+    def test_last_bar_not_T_marks_ma_position_missing(self):
+        """乖离/MACD 已因「末根非T日」置 missing，均线位置不能还给确定结论。"""
+        bars = self._bars(250)
+        card = scorer.build_fact_card(
+            {"code": "600002", "name": "x", "limit_times": 2, "industry": "计算机",
+             "close": 10.0, "pct_chg": 3.0, "bars": bars, "date": "2026-12-31"},  # T 日与末根不符
+            main_sectors=set(), ann_result=None, holder_result=None, earnings_rows=[],
+            adj_factors=[{"trade_date": b["trade_date"], "adj_factor": 1.0} for b in bars])
+        assert card["dif_status"] == "missing"
+        assert card["ma_position_label"] == "—"      # 与乖离同步降级，不半边确定

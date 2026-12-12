@@ -16,17 +16,36 @@ def check_window(date, now=None):
 
 
 def run_when_ready(attempt, date, *, wait=False, now=now_shanghai, sleep=time.sleep):
+    last_issue = None
+    attempts = 0
     while True:
         if wait:
-            check_window(date, now())
+            try:
+                check_window(date, now())
+            except TimeoutError as exc:
+                if last_issue is not None:
+                    exc.last_issue, exc.attempts = last_issue, attempts
+                raise
         try:
+            attempts += 1
             return attempt()
+        except TimeoutError as exc:
+            if getattr(exc, "last_issue", None) is not None or last_issue is not None:
+                exc.last_issue = getattr(exc, "last_issue", None) or last_issue
+                exc.attempts = attempts
+            raise
         except DataNotReady as exc:
-            print(f'[daily-leaders] 未就绪：{exc}；本次不生成、不推送', file=sys.stderr)
+            last_issue = exc
+            reason = getattr(exc, 'recovery_reason', '')
+            print(f'[daily-leaders] 未就绪：{exc} {reason}；本次不生成、不推送', file=sys.stderr)
             if not wait:
                 raise
             current = now()
-            check_window(date, current)
+            try:
+                check_window(date, current)
+            except TimeoutError as closed:
+                closed.last_issue, closed.attempts = last_issue, attempts
+                raise
             deadline = current.replace(hour=23, minute=0, second=0, microsecond=0)
             seconds = min(RETRY_SECONDS, (deadline - current).total_seconds())
             print(f'[daily-leaders] {int(seconds)}秒后重新检查，截止当晚23:00', file=sys.stderr)

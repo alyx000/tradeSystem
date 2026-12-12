@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import date as calendar_date, timedelta
 
 from providers.akshare_provider import _us_eastern_now
 
@@ -54,24 +54,18 @@ def _cn_signals(org_count: int, rating_changes: list[str]) -> list[str]:
 
 
 def _pick_viewpoint(reports: list[dict], date: str) -> dict | None:
-    """从个股研报列表选一条作"简要观点"=报告标题：优先发布日=date 当日，否则最新一条（em 默认倒序）。
-
-    返回 {title, institution, date} 或 None（无可用标题）。
-    """
-    if not reports:
-        return None
-    # 不依赖上游 em 默认倒序：显式按发布日降序排，再优先取当日、否则最新一条（稳健，不被源排序改动影响）
-    ordered = sorted(reports, key=lambda r: str(r.get("date") or ""), reverse=True)
-    same_day = [r for r in ordered if str(r.get("date") or "")[:10] == date]
-    pick = (same_day or ordered)[0]
-    title = str(pick.get("title") or "").strip()
-    if not title:
-        return None
-    return {
-        "title": title,
-        "institution": str(pick.get("institution") or "").strip(),
-        "date": str(pick.get("date") or "")[:10],
-    }
+    """取截至报告日有标题的最新观点。有日期的来源优先，缺日期只作待核背景。"""
+    available = []
+    for report in reports or []:
+        title = str(report.get("title") or "").strip()
+        try:
+            source_date = calendar_date.fromisoformat(str(report.get("date") or "")[:10]).isoformat()
+        except ValueError:
+            source_date = ""
+        if title and source_date <= date:
+            available.append({"title": title, "date": source_date,
+                              "institution": str(report.get("institution") or "").strip()})
+    return max(available, key=lambda item: item["date"], default=None)
 
 
 def _enrich_cn_viewpoints(registry, items: list[dict], date: str) -> None:
@@ -100,7 +94,7 @@ def _enrich_cn_viewpoints(registry, items: list[dict], date: str) -> None:
             # 让鞠磊 #1 信号「首次覆盖」更全、在报告里更显著（仅补展示信号，不改 score/排序）。
             # 必须匹配完整术语"首次覆盖"，不能只判"首次"——否则"首次盈利/首次进入指数/首次实现正现金流"
             # 等业绩/事件描述会被误判为研报覆盖动作（false-positive，subagent 审查指出）。
-            if "首次覆盖" in vp["title"] and "首次覆盖" not in it["signals"]:
+            if vp["date"] == date and "首次覆盖" in vp["title"] and "首次覆盖" not in it["signals"]:
                 it["signals"].insert(0, "首次覆盖")
 
 

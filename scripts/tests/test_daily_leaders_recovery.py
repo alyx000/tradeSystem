@@ -182,7 +182,7 @@ def test_cli_only_scheduled_attempt_recovers_and_rebuilds_prefill(monkeypatch, w
     monkeypatch.setattr(cli, 'is_open_day', lambda *a: True)
     monkeypatch.setattr(cli, 'get_connection', lambda: conn)
     monkeypatch.setattr(deps, 'get_provider_registry', lambda: registry)
-    monkeypatch.setattr(review, 'get_prefill', prefill)
+    monkeypatch.setattr(review, 'build_daily_leaders_prefill', prefill)
     monkeypatch.setattr(cli.service, 'propose', propose)
     monkeypatch.setattr(recovery, 'recover_source', repair)
     monkeypatch.setattr(cli.renderer, 'render_markdown', Mock(return_value='稿'))

@@ -1,6 +1,25 @@
 # 市场任务：市场统计与联动观察
 
-命中 `volume-watch`、`new-high`、`sector-correlation`、`sector-crowding`、`market-timing`、`margin-index-correlation` 或 `value-watch` 时只读本文件。
+2026-12-05 工作日 09:15、09:20、09:21、09:24 采竞价；常规盘中采样留存重点股封开板与题材扩散，20:00 按前夜点名名单回放分钟。见[技术课三项盘面采集](../../../../docs/course-market-collection.md)。
+
+命中 `volume-watch`、`new-high`、`sector-correlation`、`sector-crowding`、`market-timing`、`margin-index-correlation`、`value-watch` 或 `dram-price` 时只读本文件。
+
+## CFM DRAM 公开报价监控（dram-price）
+
+只读抓取 CFM 闪存市场公开的 DDR 颗粒报价页与首页 DRAM 综合指数；不登录、不绕过访问控制、不保存原始 HTML，也不批量复制历史数据。公开页注明 DDR 报价通常每周二 11:00（GMT+8）更新，法定节假日除外，因此自动化应在周二更新后低频运行，不做分钟级轮询。
+
+```bash
+python3 main.py dram-price run --dry-run --json   # 真实源预览，零写入零推送
+python3 main.py dram-price run --json             # 建立/更新本地可信基线与 Markdown 报告
+python3 main.py dram-price run --push --json      # 仅变化或数据失败时显式推钉钉
+python3 main.py dram-price show --json             # 只读最近完整可信快照
+```
+
+- 结构化快照仅保存来源更新时间、抓取时间、DDR 品种价格字段和 DRAM 指数；可信快照位于 `data/runs/dram-price/latest.json`，报告位于 `data/reports/dram-price/YYYY-MM-DD.md`。每次完整报告同时生成且只生成一张 `YYYY-MM-DD-trend.png`，在同图的三个分区展示最近最多 12 期 DRAM 综合指数、DDR4 与 DDR5 公开报价；只读取 `complete` 历史快照，当前品种在历史缺失处断线，不补零、不插值。JSON 收据同时返回 `chart_path`、`artifact_status` 与 `artifact_error`。
+- 首次完整运行建立基线；之后按产品 ID 比较价格、品种新增/删除及综合指数变化。无变化不推送，钉钉必须显式 `--push`。
+- DDR 核心表不可达或字段漂移为 `source_failed`；指数缺失、单行解析失败或来源过旧为 `partial`。二者都不得推进可信基线，也不得解释为价格为零或品种为空。
+- 本地图、报告或快照发布失败时 `event=artifact_failed`、退出码 5，返回结构化 JSON 失败收据并回滚已发布文件，不推进可信基线；`partial/source_failed` 不生成可信趋势图。
+- 不写 SQLite、持仓、关注池、TradeDraft 或 TradePlan；报价与指数变化只作 `[事实]` 行业观察，不单独推出股票价格方向或买卖结论。
 
 ## 成交额板块集中度监控（volume-watch）
 
@@ -146,7 +165,7 @@ python3 main.py margin-index-correlation signals --json                         
 
 ## 大盘择时观察（market-timing）
 
-用于 6 指数斐波那契时间周期、底分型生命周期与市场级客观上下文的只读观察；所有结论标为 `[判断]`，不预判方向、不出价位、不给买卖建议。
+用于 6 指数斐波那契时间周期、**日线**底分型生命周期、**周/月均线状态与事件**及市场级客观上下文的只读观察；所有结论标为 `[判断]`，不预判方向、不出价位、不给买卖建议。这里不采集 60 分钟 K 线，不能替代老师盘中所说的 60 分钟底分型。
 
 ```bash
 python3 main.py market-timing daily --date YYYY-MM-DD
@@ -159,10 +178,18 @@ python3 main.py market-timing signals --date YYYY-MM-DD --index 000001.SH --limi
 - `daily` 三档：裸命令=落库+推送；`--no-push`=落库+打印；`--dry-run`=内存计算、不落库不推送。
 - 手工 pivot 必须同时给 `--pivot-index` 与 `--pivot-date`；未知指数、非法日期或日期不在窗口时 fail-fast。
 - 时间周期从双向 swing 拐点起算，命中 `5/8/13/21/34/55/89`；多指数同日命中只增强“共振”观察，不推断方向。
-- 底分型从 bars 无状态推导，生命周期固定为 `none/forming/confirmed/invalid`，避免漏跑造成状态漂移。
+- 日线底分型从 bars 无状态推导，生命周期固定为 `none/forming/confirmed/invalid`，避免漏跑造成状态漂移。右沿 K 自身若满足放量中阳、MA5 拐头并收盘突破左侧 K 高点，可在三 K 结构完成当日确认；若当日未确认，后续日须收盘突破左右两侧 K 的较高点。当日及前 5 日成交量任一缺失时确认 fail-closed。
 - 信号落 `market_timing_signal`；同日同指数重跑刷新。`signals` 支持 `--date`、`--index`、`--limit` 与 `--json`。工作日与周日 21:40 的 per-task launchd 运行，不进入 `schedule` / APScheduler。
 - 指数范围：上证、深成、创业板、科创50、通达信微盘股880823与平均股价；报告同时呈现成交额近20日地量分位、跌停家数和涨跌家数。
 - 通达信专路：日线 `880823.TDX`（微盘股）/`avg_price`（平均股价）固定调用 tdx，要求完整800根有效且日期唯一的日线并覆盖请求窗口起点，再按日期截取；浅历史节点继续尝试下一节点，全部不足返回 `insufficient_depth`；节点按目标代码有效K线选择，失败不换指数、不补零。历史中证2000保留原名与代码；不重写归档。微盘股日线成交量仅作同源相对比较，绝对单位未核实。
+- **周/月均线状态（课程第一课方向判断体系）**：出处老师《交易系统》课程第一课。逐指数给出「收盘 vs 5 周线 / 5 月线的位置」与「5 周线 / 5 月线方向」，并检测当日新触发的事件：
+  - `站上5周线`（带放量 qualifier：当日量 ≥ 前 5 日均量 × `FRACTAL_VOLUME_RATIO`，与底分型确认同口径）
+  - `跌破5周线（第一次警戒）`
+  - `5周线拐头向下且收于线下（第二次警戒）`——课程原框架的两阶段序列，实测 2026-07-13 科创50 先触发第一次、7-20 再触发第二次
+  - `月线阴线打穿5/10/20月线`——当月阴线且开盘在三线之上、收盘打穿三线全部
+  - 周线 / 月线**反包 K 线**（阴包阳 / 阳包阴，实体反包口径）
+  - **口径要点**：① 周/月聚合**含当前未完成期**（同看盘软件；与 `value-watch` 的「只认完成周」相反——那边为事件账本去重，这边为盘后逐日即时观察）；② 方向 = 含当前期的均线值 vs 截至上一完成期的均线值；③ 事件 = 今日视角 vs 昨日视角的条件翻转，**同条件持续为真不重复报**；④ 全部无状态从 bars 推导（`MA_STATE_LOOKBACK_DAYS` = 740 自然日，供 20 月均线及其方向判定），历史不足的字段落 `None` 不硬算；⑤ 落 `market_timing_signal.ma_state_json` / `ma_events_json`（老库经版本无关兜底 ALTER 补列）。
+  - **守红线**：报告显式声明「不构成买卖建议」。2026-07-25 用户裁定**删除「不给仓位建议」红线**，课程的仓位档位语义（五成以下 / 七成 / 动态满仓）不再被禁止输出；但当前实现**只呈现结构状态与事件**，尚未实现「结构状态 → 档位」的映射，需要时另行实现。
 
 ## 价值投资条件监控（value-watch）
 
@@ -178,10 +205,15 @@ make value-watch-report       # = value-watch report（只读已落库快照）
 ```
 
 - **三层口径**：
-  - ① **红利买入触发**：银行指数 `801780.SI`（10/15% 两档）与长江电力 `600900.SH`（仅 10% 档）自 120 交易日滚动高点的回撤 episode——进入须回撤 ≥ 档位、退出须回撤 < 档位-2pp（迟滞防贴线抖动把同一轮回撤拆成多次事件）。
+  - ① **红利买入触发**：银行指数 `801780.SI`（10/15% 两档）与长江电力 `600900.SH`（仅 10% 档）自 120 交易日滚动高点的回撤 episode——进入须回撤 ≥ 档位；退出须**两道门同时成立**：回撤 < 档位-2pp（迟滞挡贴线抖动）**且**滚动高点已刷新（`basis_date` ≠ 进入时的 `entry_basis_date`，挡「分母锁死时反弹让读数变浅但这轮回撤未结束」）。两门正交：迟滞治抖动、基准刷新治假修复。实证（v2，2026-07-25）：银行指数 2025-11-11 判离开、22 个交易日后 2025-12-10 又进入，中间最浅仅 7.14%、基准全程锁在 2025-07-10——同一轮回撤被拆成两个 episode；加门后 5 年 12→8 次、≤45 天的再进入 6→3 次。门有界不会让 episode 永挂：`entry_basis_date` 最多在窗口内停留 `BASIS_WINDOW` 个交易日，滚出后基准必然换人。
   - ② **卖出阶梯**：active 持仓 ∩ 四大行（工/建/农/中）+ 长电，按 `entry_price` 计算**价格涨幅**（raw close，未含分红），10/15/20% 各档首触与 20 档后回落事件；事件身份键 `canonical:entry_date:holding_id`。
   - ③ **稀缺价值**：片仔癀 `600436.SH` 周线 MA5/10/20 粘合 ≤3% **且 MA5 高于上一完成周**（「粘合再向上」，仅约束 MA5）+ 周 MACD(12/26/9) 上零轴**同周成立**；signaled 后连续 2 个完成周不满足才失效（去抖）。
 - **运行语义**：落 `value_watch_daily` 快照（一天一行，同日重跑 UPSERT）；**事件账本 `sent_events` 去重**——同一事件键只推一次，enter 类补推需当前仍成立、exit 类迟到必补；**strict 日历闸门**——目标日 = 最新已收盘交易日才推送，日历 blocked 时一律不推（落库照常）；**陈旧守卫** `stale_source`——源数据停在上一交易日时该标的本日不评估（与 `source_failed` 分开呈现）；单标的失败隔离不中断整批；非交易日守卫（`--dry-run` 豁免）。三档 = 裸 `daily`[落库+推] / `--no-push`[落库+打印候选] / `--dry-run`[全内存不落库不推送不写账本]；历史 `--date` 落库但绝不推；`report` 只读已落库快照。
 - **调度**：工作日 21:45 per-task launchd `com.alyx.tradesystem.value-watch`（接 market-timing 21:40 之后），不进 `schedule`/APScheduler；错过可接受——次日运行按事件账本自动补齐。
+- **事件键版本按族独立**（`config.KEY_VERSIONS`：`drawdown`/`ladder`/`scarcity`）：改一族口径只 bump 该族，另两族键逐字不变，历史 `sent_events` 账本继续压住它们。全局单一版本会让未改口径族被重推（ladder enter 永久 active、scarcity signal 在 signaled 期 active）。`LOGIC_VERSION` 另计，只标快照 payload 版本、不进事件键。
 - **守红线**：数字标 `[事实]`、解读标 `[判断]` 并注出处 `#391`；非操作指令、不构成投资建议、不写计划层、不入关注池。
 - 依赖 env：`TUSHARE_TOKEN`（`pro.sw_daily` 直连）+ 钉钉凭据 `DINGTALK_WEBHOOK_TOKEN/SECRET`（推送时）。
+
+### 涨停回撤证据（2026-11-03）
+
+既有 `trend-leader daily` 附加单板回撤、低开、日线一价和MA穿线事实，候选范围为通过主线门的当日涨停股，含原检测器拒绝入池者。复用已取行情与因子，只读20开放日历史涨停归档，不增请求、池规则、调度或计划写入。随原日报及按日review快照展示，缺口独立降级；合成预览不代表真实市场结果。详见 `docs/limit-pullback-evidence.md`。

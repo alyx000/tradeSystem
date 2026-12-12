@@ -20,8 +20,9 @@ providers:
 
   eastmoney:
     enabled: true
-    priority: 3
-    note: "东方财富网页数据，作为补充"
+    priority: 7
+    min_interval: 0.35
+    note: "东财数据中心事件驱动（get_institution_surveys），内置串行限流防封，仅用于东财独有数据"
 
   sina:
     enabled: true
@@ -37,6 +38,11 @@ providers:
     enabled: true
     priority: 5
     note: "同花顺开放平台（扶摇 fuyao.aicubes.cn），凭据优先取 HITHINK_FINANCE_API_KEY 或用户级 credentials.env，无 Key 时自动跳过"
+
+  tencent:
+    enabled: true
+    priority: 6
+    note: "腾讯分笔成交（get_stock_ticks），仅最近交易日约3秒Level-1分笔，免费无 token"
 
 # 数据采集调度
 schedule:

@@ -37,6 +37,7 @@ def test_evidence_block_rendered_including_zero_score():
     scored = _scored_one()
     md = renderer.render_daily(_result(scored), scored, None)
     assert "打分依据明细" in md and "计算机」∈ 当日主线" in md
+    assert "近期涨幅辨识度" in md
     # ann/holder/earnings 全 mock 为不可用 → macd 维度因复权因子缺失整体降级 missing
     assert "维度缺失：前复权失败/样本不足120根/末根非T日" in md
 

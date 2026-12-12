@@ -342,6 +342,24 @@ export default function StepMarket({ data, onChange, prefill }: StepProps) {
 
       <MarginIndexCorrelation date={prefill?.date} />
 
+      {Array.isArray(m?.etf_flow) && m.etf_flow.length > 0 && (
+        <PrefillBanner>
+          <div className="text-xs font-medium text-gray-600 mb-2">重点 ETF 份额变动</div>
+          <ul className="space-y-1 text-xs text-gray-600">
+            {m.etf_flow.map((row, index) => (
+              <li key={row.code ?? index}>
+                {row.name || row.code || 'ETF'}
+                {' · '}{row.shares_change_billion == null
+                  ? '份额缺失'
+                  : `${row.shares_change_billion > 0 ? '+' : ''}${row.shares_change_billion.toFixed(2)} 亿份`}
+                {' · '}{row.date_label}
+                {row.prev_date && ` · 对比数据日 ${row.prev_date}`}
+              </li>
+            ))}
+          </ul>
+        </PrefillBanner>
+      )}
+
       <Section title="成交量对比">
         {m && (
           <p className="text-xs text-amber-600 mb-2">

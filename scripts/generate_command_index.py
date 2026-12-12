@@ -20,6 +20,7 @@ HELP_LINE_RE = re.compile(r'^\s*@echo\s+"  make ([^ ]+)\s+-\s+(.+)"$')
 CATEGORY_ORDER = [
     ("环境与检查", [
         "bootstrap",
+        "bootstrap-python",
         "doctor",
         "check",
         "check-web",

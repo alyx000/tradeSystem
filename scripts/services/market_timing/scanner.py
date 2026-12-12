@@ -1,6 +1,6 @@
 """market-timing 盘后扫描编排（EOD 只读派生信号）。
 
-run_daily：逐指数拉日线 → 时间周期(swing+斐波那契变盘点) + 底分型生命周期推进
+run_daily：逐指数拉日线 → 时间周期(swing+斐波那契变盘点) + 日线底分型生命周期推进
 → 叠加市场级客观上下文(共振数/成交额地量分位/跌停家数/涨跌家数) → upsert 落库。
 全标 [判断] 由渲染层负责；本层只算事实与状态，不出方向/价位。
 """
@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from . import constants as C
 from . import detectors as D
+from . import ma_state as MS
 from . import repo
 from .fetch import fetch_index_daily
 from . import index_repair, limit_down
@@ -21,9 +22,9 @@ def _date_minus_days(date: str, days: int) -> str:
     return (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
 
 
-def _bars_through(registry, code: str, date: str):
+def _bars_through(registry, code: str, date: str, lookback: int = C.RANGE_LOOKBACK_DAYS):
     """拉该指数 [date-lookback, date] 升序日线（≤date）。返回 (bars, source)。"""
-    start = _date_minus_days(date, C.RANGE_LOOKBACK_DAYS)
+    start = _date_minus_days(date, lookback)
     res = fetch_index_daily(registry, code, start, date)
     if not res.success or not res.data:
         return [], (res.source if res else None)
@@ -145,9 +146,25 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *, dry_run: bool = 
     per_index: list[dict] = []
     turning_points: list[dict] = []
 
+    # 检测器（swing/斐波那契/底分型/量能）的短窗起点——名字跟着它的用途，
+    # 别读成「均线用的 cutoff」：均线状态吃的是未切片的 bars_full。
+    detector_cutoff = _date_minus_days(date, C.RANGE_LOOKBACK_DAYS)
     for idx in index_list:
         code, name = idx["code"], idx.get("name", idx["code"])
-        bars, source = _bars_through(registry, code, date)
+        # 均线状态需要月线级历史（20月均线方向≈21个月）→ 一次拉长窗口；
+        # 旧检测器(swing/斐波那契/底分型/量能)仍只吃 RANGE_LOOKBACK_DAYS 切片，行为不变。
+        #
+        # 长窗是 **opportunistic**：失败/为空/末根不是目标日必须退回短窗，否则一个只服务于「周/月均线展示」
+        # 的新依赖会把原本算得出的 swing/斐波那契/底分型/收盘涨跌幅整行打掉（门2 codex high）。
+        # bars_by_code 同理不能留空——000001.SH/399106.SZ 是两市成交额脊柱指数，
+        # 留空会让后续量能补拉误判为「已取过」，两市成交额跟着变 None。
+        bars_full, source = _bars_through(registry, code, date, lookback=C.MA_STATE_LOOKBACK_DAYS)
+        # 非空但陈旧的部分响应也不算可用：它既不能代表目标日均线状态，也不能阻断
+        # 短窗对核心信号（含日线底分型）的补采。
+        long_window_ok = bool(bars_full and bars_full[-1].get("trade_date") == date)
+        if not long_window_ok:
+            bars_full, source = _bars_through(registry, code, date)  # 短窗重试：核心信号优先
+        bars = [b for b in bars_full if b["trade_date"] >= detector_cutoff]
         bars_by_code[code] = bars
         # 当日无数据（数据未就绪/指数无该日）→ 跳过，不写空行
         if not bars or bars[-1].get("trade_date") != date:
@@ -161,10 +178,16 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *, dry_run: bool = 
         turning_points.append(tp)
         fractal = D.evaluate_fractal_status(bars)  # 无状态：从 bars 直接推导，不依赖历史行
         close, change_pct = _today_quote(bars)
+        ma_state = MS.evaluate_ma_state(bars_full) if long_window_ok else MS.evaluate_ma_state([])
         per_index.append({"code": code, "name": name, "skipped": False, "source": source,
                           "pivot": pivot, "tp": tp, "fractal": fractal,
                           "close": close, "change_pct": change_pct,
-                          index_repair.KEY: index_repair.capture(conn, bars, date, code, source)})
+                          # 周/月均线状态与事件（无状态从长窗口 bars 推导，历史不足落 None）。
+                          # 长窗降级时不拿短窗硬算：180 天算不出 20 月均线，且会让「方向」
+                          # 基于残缺历史给出确定结论——宁可整块标未知。
+                          index_repair.KEY: index_repair.capture(conn, bars_full, date, code, source),
+                          "ma_state": ma_state,
+                          "ma_events": MS.evaluate_ma_events(bars_full) if long_window_ok else []})
 
     resonance = D.count_resonance(turning_points)
     # 量能脊柱指数不必在扫描清单内（399106 深证综指只供两市成交额口径、不产信号行），
@@ -181,6 +204,9 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *, dry_run: bool = 
         if item.get("skipped"):
             continue
         pivot, tp, fr = item["pivot"], item["tp"], item["fractal"]
+        # fractal_json 维持既有契约：scanner 自己序列化、repo 不参与往返
+        # （避免改动既有 CLI `--json` 的字段类型，见 repo._JSON_COLUMNS 注释）。
+        # 新增的 ma_state_json / ma_events_json 才走 repo 结构化往返。
         fractal_evidence = ({k: fr[k] for k in ("low_date", "low_price", "left_high", "right_high", "right_date")}
                             if fr["status"] != "none" else {})
         # Keep the legacy JSON-string type and fractal fields; presence is not a fractal signal.
@@ -199,6 +225,12 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *, dry_run: bool = 
             "fractal_json": fractal_json,
             "resonance_count": resonance, "market_amount_yi": amount_yi, "amount_pctile_20d": amount_pctile,
             "limit_down_count": down_fact["count"], "advance": advance, "decline": decline,
+            # 两列的空态策略**故意不对称**（曾被 review 提为「不一致」，此处说明为何不改）：
+            # state 是「每日快照」语义——即使字段全 None（历史不足的指数）也该有行，
+            # 它记录的是「当日算过、结论是未知」；events 是「稀疏事件」语义——无事件即无行，
+            # 落 NULL 让 `WHERE ma_events_json IS NOT NULL` 直接就是事件日查询。
+            "ma_state_json": item["ma_state"],
+            "ma_events_json": item["ma_events"] or None,
             "data_source": item["source"],
         }
         written.append(row)

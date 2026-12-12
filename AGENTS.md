@@ -1,4 +1,40 @@
 
+### 运行入口与推送设置（2026-12-12）
+
+使用 `scripts/project-python`。盘后主报告、涨停溢价回填、严重异动反馈、关注池日报、两融与指数联动、板块相关性、宏观快讯、盘前简报均暂停钉钉自动推送，继续原有采集和本地归档。观察池异动提醒暂停，核心关注的到价提醒保留。手动补跑遵守相同偏好。两日及每周交易复盘仅在本地交付，账本明细不外发。相关配置优先于下方历史说明。
+
+工作日 09:15、09:20、09:21、09:24 的竞价采样与正常交易时段分开。十分钟时槽保留封开板与题材扩散证据，盘后按事实日核对。盘中指数监控沿用各自的行情源、时段和回执。手动回验不补发历史。
+
+2026-12-12 新增三项只读分析与可选本地归档能力（均不改 20:00 盘后主任务、不写 SQLite 业务表/关注池/计划层、不推送）：
+- **ETF 期权情绪**：`SinaProvider.get_etf_option_chain`（覆盖 50/300/500/科创50 ETF 期权近/次近月全链 T 型报价 + 希腊字母/IV + 标的现货）+ `services/etf_option_sentiment.py` + `scripts/project-python scripts/tools/etf_options.py snapshot|show`（计算 ATM IV、期限结构、25D 偏度、成交/持仓 PCR 与 Max Pain；`--save` 须显式 `--input-by`，原子落 `data/reports/etf-options/YYYY-MM-DD/snapshot.{json,md}`）。
+- **机构扎堆调研**：`EastmoneyProvider`（`scripts/providers/eastmoney_provider.py`，注册于 `setup_providers`，`priority=7`，内置串行限流，声明 `get_institution_surveys`）+ `services/institution_survey.py` + `scripts/project-python scripts/tools/institution_survey.py scan|detail|show`（默认过滤纯业绩说明会/路演，按个股与申万二级行业聚合及前后窗口环比升温；`--save` 须显式 `--input-by`，原子落 `data/reports/institution-survey/YYYY-MM-DD/scan-<days>d.{json,md}`）。
+- **本地筹码分布（CYQ）**：纯函数 `scripts/utils/cyq.py` + `services/chip_distribution.py` + `scripts/project-python scripts/tools/chip_distribution.py calc|show`（复用 `TushareProvider` 日线 + 复权因子 + `daily_basic` 自由流通换手率，强制 `utils.qfq.apply_qfq` 前复权、缺因子 fail-closed；输出获利比例、平均成本、70%/90% 成本区间与集中度、筹码峰与字符分布图；`--save` 须显式 `--input-by`，原子落 `data/reports/chip-distribution/YYYY-MM-DD/<ts_code>.{json,md}`）。
+
+2026-12-12 腾讯 3 秒分笔成交接入：`scripts/providers/tencent_provider.py` 实现 `TencentProvider`（注册于 `setup_providers`，`priority=6`，声明 `get_stock_ticks` capability，仅支持沪深 A 股与 ETF，不支持北交所/指数，仅保留最近一个交易日、无历史回补）；保留整秒分界接头拼接与前/后双快照连续竞价及盘后成交额对账校验。独立只读与可选本地归档 CLI 为 `scripts/project-python scripts/tools/stock_ticks.py fetch|show`（输出全 `[事实]` 分档/时段/精确分价表/最大单笔汇总；`--save` 原子落 `data/reports/stock-ticks/YYYY-MM-DD/<ts_code>.json/.md` 且强制要求 `--input-by`，含 `ticks_sha256` 校验）。不改动 20:00 盘后主任务，不写 SQLite 业务表/关注池/计划层，不新增定时调度或推送。
+
+2026-12-11 推送偏好：暂停「两融 × 指数联动」的钉钉自动推送。20:00 盘后任务继续采集、计算与入库，复盘仍可查看。Agent 手工补采使用 `margin-index-correlation daily --no-push`，仅经用户明确授权才可发送。此条优先于下文旧推送说明。
+
+2026-12-10 同花顺账号自选由独立 CLI `scripts/project-python scripts/tools/ths_watchlist.py` 管理。用户在本机终端 `login --input-by USER` 扫码，`list [--json]` 按需读取远端全局自选和各分组成员。单票移出分组与全局删除分别预览，核对后附确认值执行并回读。联调只使用不在任何名单内的测试标的和临时分组。会话保存在本机，交易系统关注池独立。见 [同花顺自选](README.md#同花顺自选)。
+
+2026-12-09 Codex 工作日 22:30 交易复盘：原「每日四交易日交易复盘」的标准脚本 `scripts/automations/four_trading_day_review.py` 现以最近 2 个开放日为本期、紧邻的前 2 个开放日为上期，日表保留无流水的开放日。旧任务标题、脚本名及归档后缀可能仍有「四交易日」，只用于兼容既有入口与去重；机械验收按 2 日执行，不重跑旧归档、不补发钉钉。FIFO 历史配对回看保持不变。
+
+2026-12-09 每周交易复盘和最近 2 交易日复盘，通过本机 Codex 已授权的 TZZB 只读查询区间总盈亏。两日脚本用 `--tzzb --input-by codex_automation` 查询本期和上期，周报用 `scripts/automations/tzzb_trade_review.py` 将最近 7 个自然日的汇总写入同日 Markdown 和 HTML。账本汇总及覆盖仅在本地报告展示，账户标识和明细留在本机，取数异常显式留缺。券商流水、FIFO 与原定时继续沿用。两项任务关闭钉钉和外部发送，Codex 定时任务结果仅交付日期、状态和本地报告入口。
+
+2026-12-09 两日复盘的文字分析和 HTML 布局由 Antigravity CLI 生成，入口 `scripts/automations/antigravity_trade_review.py`。程序仅发送由券商事实表生成的去标识化相对方向，本机回填标准复盘和 TZZB 区间账本数据。Codex 完成通知仍只给日期、状态和本地报告入口。
+
+2026-12-06 后端手工与定时命令统一通过仓库的 `scripts/project-python` 启动。文中已有的 `python3` 示例可在激活项目环境后执行。Python 版本由 `.python-version` 指定，安装用 `make bootstrap-python`，环境核验用 `make doctor`，完整验证用 `make check-scripts`。现行 runner 的解释器以此条为准。见 [安装依赖](README.md#1-安装依赖)。
+
+2026-12-05 现行盘中任务新增工作日 09:15、09:20、09:21、09:24 竞价采样。常规十分钟槽保存逐次封开板来源和前夜题材扩散，20:00 核对当日事件并回放点名股票的分钟量价。见[技术课三项盘面采集](docs/course-market-collection.md)。
+
+2026-11-29 创业板指（399006）归档国证月度权重、当日成分及已披露权重。20:00 盘后复用原有 runner，历史按 Tushare 月份回补。回查入口为 `python3 scripts/tools/chinext_weights.py show --as-of YYYY-MM-DD`，实际披露覆盖和按取得时点回看见[创业板指历史成分与权重](docs/chinext-weights.md)。
+
+2026-11-08 推送偏好：关闭20:00盘后／晚间任务的「关注池日报」钉钉自动推送，`cmd_evening` 对该报告排除 `dingtalk`。关注池采集、到价提醒与其他渠道保持原行为；独立手工 `watchlist` 入口保留。Agent 不得借手工入口恢复发送，除非用户明确要求。
+
+2026-11-08 用户手写复盘独立归档：`python3 scripts/tools/handwritten_review.py import --date YYYY-MM-DD --source-file SOURCE.txt --supplement-file SUPPLEMENT.md --input-by USER`，随后 `build --input-by USER`。入口 `data/handwritten-review/index.html`；原文与事后整理分离、同内容幂等、拒绝覆盖不同旧档。每次daily-review按 `.agents/skills/daily-review/references/handwritten-review.md` 在⓪回收前日锚点、②／③／⑤持续交代固定对象、⑧写具体次日条件；未定义/缺源保留待核，不冒充自动评分。不写老师库、池、计划，不改历史正式报告或增加调度推送。
+
+2026-09-15 推送偏好：关闭「盘后数据报告」「涨停板次日溢价率回填」「严重异动反馈观察」「宏观快讯速读」四类钉钉自动推送，采集、计算与本地归档照常。`cmd_post` 主报告及 `cmd_evening` 溢价回填仅排除 dingtalk 渠道；`shock_feedback.run_for_post` 固定 `push=False`（含失败报告）；宏观快讯定时 runner 固定带 `--no-push`。其他报告、告警与其他渠道不变；手工 CLI 的显式推送能力保留，但 Agent 补跑上述报告须使用不推送模式，除非用户重新明确要求发送。此条优先于下文旧的自动推送说明。
+
+2026-11-28 盘中异动采样采用本机 `com.alyx.tradesystem.intraday-events` 单一定时入口。每个 SSE 开放日 09:32—11:22、13:02—14:52 每 10 分钟采样。同批多股的钉钉标题列出上冲和回落各几只。同股紧邻上一批已接收的提醒反向时，正文并列两段区间涨跌及现价相对第一段起点的位置。区间方向与当日涨跌相反时写明距昨收的幅度。重报保留入选原因，并在可核验时列出上次已接收的同向提醒时间及两次提醒价的变化。关键位按股票／指数及点位合并，当日 `key-levels-summary.md` 留存确认时间、方向、个股首次穿越区间成交额及相对前五个交易日同时段的倍数，并按已接收的个股提醒回看下一批表现。见[盘中异动说明](docs/intraday-events.md)。
 
 2026-12-09 同花顺投资账本（TZZB）成交流水自动同步与每日交易复盘提醒：`executions import` 支持 `tzzb-json`（`tzzb-money-history-v1`）快照，统一取 `feeTotal`、按同日同桶分配确定性去重键、支持单笔唯一成交 T+0→T+1 受控补写清算费用、双向跨源 1:1 匹配与跨批次 `broker_code='tzzb:<fund_key>'` 账户绑定防串账。后台 `launchd`（`com.alyx.tradesystem.tzzb-executions-sync`）调用 `scripts/automations/tzzb_executions_sync.py` 于工作日 08:35 / 21:35 / 22:20 静默同步（关闭钉钉外发），本地待办写入 `tmp/tzzb-inbox/daily-review-todo-<account>-YYYY-MM-DD.md/.json`（`0600` 权限）；提醒改由 Antigravity 工作日 21:40 定时自动化「每日交易复盘提醒」在会话内弹出，配合 `portfolio-manager` 对话录入主观思路。
 
@@ -309,7 +345,7 @@ CLI / API 依赖对照见 `.agents/skills/INDEX.md`（唯一真源）。Codex CL
 
 2026-11-02 强势股反馈历史分组：来源日首板/连板与常规10/20/30cm独立分组，未知单列；只读完整SSE日历锁定近5/10/20日，complete/empty按股票日合并，缺日不凑窗、不补零。日报摘要与正式复盘20日明细/图表共享口径，历史不补采不补写。见 docs/strong-stock-feedback.md。
 
-- 板块核心联动观察：只读前5开放日最新已保存复盘最票身份、同日容量趋势与昨日涨停反馈，区分多角色同日弱项、已见弱项待核验及新增涨停样本；未知身份/缺行情不补位，不认定接力或退潮。随既有盘后报告与正式复盘②展示，不新增采集/业务写入/调度。见 [口径](docs/sector-core-linkage.md)。
+2026-11-05 已停用板块核心联动展示，历史分析器与归档来源核验保留。新复盘 HTML 和盘后报告均不再生成该模块。见 `docs/sector-core-linkage.md`。
 
 2026-11-02平均股价临近26元监控：`avg-price-near-26-20261102-27` 使用通达信独立身份 `880003.TDX`，固定26元±1%（25.74～26.26元，含边界），不是均线或同花顺全A；有效期2026-11-02～11-27首尾包含，共20个开放日，11月28日起停用。沿用盘中每3分钟、首次已在区间内提醒、持续在区间内去重、离开后再进入可重推及钉钉。`TdxProvider.get_realtime_quotes` 仅接受该身份，显式请求 `get_index_bars(8,1,'880003',0,2)`，验证两根升序唯一、交易时段原始日期时间及有限正数OHLC；采用最新1分钟K线close而非逐笔价，pytdx已还原价格、不再缩放，不将分钟量额冒充当日累计量额，不伪造昨收或以抓取时间代替行情时间。保留原日/周线能力与有限节点fallback；服务仍严格执行当日/10分钟新鲜度与未来时间守卫，缺源为source_failed（其他来源正常时partial）、不产生该规则基线或告警，不把失败解释为未临近。不改现有其他规则与两份状态账本，不写业务库、持仓、关注池或计划，不发送真实测试消息；模拟测试不代表真实源或钉钉送达已验证。
 

@@ -176,6 +176,7 @@ def test_review_open_day_missing_does_not_fallback(tmp_path):
     assert result["status"] == "source_failed"
     assert "No such file" not in str(result)
 
+
 def test_cross_day_halts_require_dated_receipts():
     today, previous, identities, industry = inputs()
     for i in range(1, 100):

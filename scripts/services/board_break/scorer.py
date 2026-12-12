@@ -19,8 +19,8 @@ import os
 
 from services.board_break import constants as C
 from services.board_break.indicators import apply_qfq, gain_10d, ma_bias, macd_dif, position_250d
-from utils.qfq import apply_qfq as adjust_prices
 from services.board_break.scanner import bare_code, window_start
+from utils.ma_position import ma_position, ma_position_label
 from services.earnings_digest.normalize import (
     NEGATIVE_TYPES,
     POSITIVE_TYPES,
@@ -220,6 +220,7 @@ def build_fact_card(
         dif, dif_status = None, "missing"
         bias60 = bias120 = None
         position = {"value": None, "state": "missing", "bar_count": len(bars)}
+        ma_pos = ma_position([])
     else:
         closes = [b.get("close") for b in adjusted]
         gain10 = gain_10d(closes)
@@ -228,11 +229,16 @@ def build_fact_card(
         if t_date and adjusted[-1].get("trade_date") != t_date:
             dif, dif_status = None, "missing"  # 末根非 T 日：口径不可信，不硬算
             bias60 = bias120 = None            # 乖离与 dif 同依赖"末根=T日"的现价口径，一并缺失
+            ma_pos = ma_position([])           # 均线位置同为现价口径，跟随缺失（勿只降级一半）
         else:
             dif = macd_dif(closes)
             dif_status = "missing" if dif is None else "ok"
             bias60 = ma_bias(closes, C.BIAS_MA_SHORT)
             bias120 = ma_bias(closes, C.BIAS_MA_LONG)
+
+            # 5/144/233 日均线位置（课程第一课：同题材优先站上三线的票）。前复权口径，
+            # 展示项不计分、不进 pk._FACT_FIELDS（方法二输入契约不变）。
+            ma_pos = ma_position(closes)
 
         position = position_250d(adjusted)
 
@@ -269,6 +275,8 @@ def build_fact_card(
         "position_value": position["value"],
         "position_state": position["state"],
         "position_bar_count": position["bar_count"],
+        "ma_position": ma_pos,
+        "ma_position_label": ma_position_label(ma_pos),
     }
 
 
@@ -339,11 +347,11 @@ def build_fact_cards(conn, registry, result: dict) -> list[dict]:
         if card["gain10_status"] == "missing" and len(bars) >= 11 and bars[-1]["trade_date"] == date:
             # 近10日涨幅只依赖最后11根。较早日期的因子冲突不影响这个独立窗口。
             recent = bars[-11:]
-            adjusted = adjust_prices(recent, adj_factors, keys=("close",))
+            adjusted = apply_qfq(recent, adj_factors, keys=("close",))
             if adjusted is None and recent[0]["trade_date"] != adj_window_start:
                 narrow = registry.call("get_stock_adj_factor_range", code, recent[0]["trade_date"], date)
                 if getattr(narrow, "success", False):
-                    adjusted = adjust_prices(recent, narrow.data, keys=("close",))
+                    adjusted = apply_qfq(recent, narrow.data, keys=("close",))
             gain = gain_10d([bar["close"] for bar in adjusted]) if adjusted else None
             if gain is not None:
                 card.update(gain10=gain, gain10_status="ok", gain10_recent_window=True)
@@ -393,7 +401,7 @@ def _simple_event_evidence(
 
 
 def score_candidate(fact_card: dict) -> dict:
-    """八维度加权打分：主线/增持/定增/减持(位置极性)/其他公告/业绩/涨幅过高/MACD。"""
+    """八维度加权打分：主线/增持/定增/减持(位置极性)/其他公告/业绩/涨幅辨识度/MACD。"""
     card = fact_card
     evidences = []
 
@@ -528,7 +536,7 @@ def score_candidate(fact_card: dict) -> dict:
             "earnings", 0.0, "neutral", "earnings_digest", earn_window,
             earnings_type, f"业绩：{earnings_type}（方向中性/未知）"))
 
-    # —— 近10日涨幅过高 ——
+    # —— 近10日涨幅辨识度 ——
     gain10 = card.get("gain10")
     gain10_status = card.get("gain10_status", "missing")
     # 防御性双查：score_candidate 是纯函数容错契约，不得假设输入必经 build_fact_card

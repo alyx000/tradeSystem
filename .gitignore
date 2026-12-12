@@ -99,3 +99,10 @@ web/dist/
 # 独立版本库由各自的站点管理
 /sites/daily-review/
 /sites/review-2026-07-26/
+!docs/fund-subscription-collection.md
+!docs/daily-leaders-evidence.md
+!docs/qq-archive-workflow.md
+!docs/local-model.md
+!docs/theme-launch.md
+!docs/market-followup.md
+!docs/chinext-weights.md

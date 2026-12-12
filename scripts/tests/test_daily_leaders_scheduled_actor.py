@@ -36,7 +36,7 @@ def test_cli_forwards_actor_from_scheduled_command(monkeypatch):
     connection.execute("CREATE TABLE trade_calendar(date TEXT, exchange TEXT, is_open INTEGER)")
     connection.execute("INSERT INTO trade_calendar VALUES ('2026-11-10','SSE',1)")
     monkeypatch.setattr(daily_leaders, "get_connection", lambda: connection)
-    monkeypatch.setattr(review, "get_prefill", lambda *a, **kw: {})
+    monkeypatch.setattr(review, "build_daily_leaders_prefill", lambda *a, **kw: {})
     monkeypatch.setattr(deps, "get_provider_registry", lambda: object())
     captured = {}
     def propose(*a, **kwargs):

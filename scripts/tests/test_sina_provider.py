@@ -87,7 +87,12 @@ def test_unsupported_codes_rejected_into_note(prov, monkeypatch):
 # --- capability 声明 / 基类默认桩 ---
 
 def test_capabilities_declared(prov):
-    assert set(prov.get_capabilities()) == {"get_realtime_quotes", "get_stock_minutes", "get_post_asset_quotes"}
+    assert set(prov.get_capabilities()) == {
+        "get_realtime_quotes",
+        "get_stock_minutes",
+        "get_post_asset_quotes",
+        "get_etf_option_chain",
+    }
     assert prov.supports("get_realtime_quotes")
 
 

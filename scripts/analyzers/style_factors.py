@@ -199,7 +199,10 @@ class StyleAnalyzer:
 
     @staticmethod
     def _build_board_break_feedback(raw_data: dict) -> dict:
-        """投影断板反馈聚合事实，排除逐股明细和错误文本。"""
+        """投影断板反馈聚合事实，排除逐股明细和错误文本。
+
+        状态语义原样保留；source_failed/partial 不会被改写成 0 或完整态。
+        """
         raw = raw_data.get("board_break_feedback")
         if not isinstance(raw, Mapping):
             return {}

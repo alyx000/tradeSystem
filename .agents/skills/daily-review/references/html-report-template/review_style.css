@@ -243,13 +243,16 @@ a{color:inherit}
 .report-document .fx-grid{stroke:#8b949933;stroke-width:1}
 .report-document .fx-line{fill:none;stroke-width:3;stroke-linejoin:round;stroke-linecap:round}
 .report-document .fx-dot{fill:var(--surface);stroke-width:2.2}
-.report-document .fx-spot{stroke:#3182bd}.report-document .fx-forward{stroke:#e5863b}
+.report-document .fx-spot,.report-document .fx-change-spot{stroke:#3182bd}
+.report-document .fx-forward,.report-document .fx-change-forward{stroke:#e5863b}
 .report-document .fx-swap{stroke:#38a169}
 .report-document .fx-panel-title{fill:currentColor;font-size:17px;font-weight:700}
 .report-document .fx-axis-label{fill:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .report-document .fx-legend{stroke-width:4}.report-document .fx-legend-text{fill:currentColor;font-size:12px}
 .report-document .fx-latest{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
-.report-document .fx-spot-text{fill:#2472aa}.report-document .fx-forward-text{fill:#c96824}
+.report-document .fx-spot-text,.report-document .fx-change-spot-text{fill:#2472aa}
+.report-document .fx-forward-text,.report-document .fx-change-forward-text{fill:#c96824}
+.report-document .fx-gap-label{fill:#9a6b16;font-size:11px;font-weight:700}
 .report-document .fx-swap-text{fill:#2b8a55}
 .report-document .fx-chart .chart-data{margin:10px 0 0}
 .report-document .feedback-trend{margin:20px 0;padding:16px;border:1px solid var(--line);border-radius:12px;min-width:0}
@@ -293,18 +296,21 @@ a{color:inherit}
 }
 @media (prefers-color-scheme:dark){
   .report-document .fx-chart{background:#161a1d;border-color:#394248;color:#edf2f3}
+  .report-document .fx-chart svg{color:inherit}
   .report-document .fx-chart .fx-dot{fill:#161a1d}
   .report-document .fx-chart .fx-grid{stroke:#d9e0e226}
   .report-document .fx-chart .fx-axis-label,
   .report-document .fx-chart figcaption span,
   .report-document .fx-chart>p{color:#aeb9bd;fill:#aeb9bd}
-  .report-document .fx-chart .fx-spot{stroke:#74b9f2}
-  .report-document .fx-chart .fx-forward{stroke:#ff9d52}
+  .report-document .fx-chart .fx-spot,.report-document .fx-chart .fx-change-spot{stroke:#74b9f2}
+  .report-document .fx-chart .fx-forward,.report-document .fx-chart .fx-change-forward{stroke:#ff9d52}
   .report-document .fx-chart .fx-swap{stroke:#72d491}
-  .report-document .fx-chart .fx-spot-text{fill:#74b9f2}
-  .report-document .fx-chart .fx-forward-text{fill:#ff9d52}
+  .report-document .fx-chart .fx-spot-text,.report-document .fx-chart .fx-change-spot-text{fill:#74b9f2}
+  .report-document .fx-chart .fx-forward-text,.report-document .fx-chart .fx-change-forward-text{fill:#ff9d52}
+  .report-document .fx-chart .fx-gap-label{fill:#f6c36b}
   .report-document .fx-chart .fx-swap-text{fill:#72d491}
   .report-document .emotion-height-chart{background:#161a1d;border-color:#394248;color:#edf2f3}
+  .report-document .emotion-height-chart svg{color:inherit}
   .report-document .emotion-height-chart .emotion-height-dot{fill:#161a1d;stroke:#ff8178}
   .report-document .emotion-height-chart .emotion-height-grid{stroke:#d9e0e226}
   .report-document .emotion-height-chart .emotion-height-line{stroke:#ff8178}
@@ -314,6 +320,8 @@ a{color:inherit}
   .report-document .emotion-height-chart .emotion-height-value{fill:#ff9f98}
   .report-document .emotion-height-chart .emotion-height-gap{fill:#f6c36b}
 }
+.report-document [data-top20-feedback-trend] .feedback-panel{overflow-x:auto}
+.report-document [data-top20-feedback-trend] svg{min-width:920px;width:100%}
 
 /* 用户教学模板：只读分析、原文与可滚动思维导图。 */
 .review-template { margin-top: 1.5rem; border-top: 1px solid var(--line, #d9d4c7); padding-top: 1rem; }

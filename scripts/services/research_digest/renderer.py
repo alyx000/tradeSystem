@@ -153,7 +153,22 @@ def _narration(item: dict) -> str:
     return f"〔{theme}〕" if theme else ""
 
 
-def _cn_line(it: dict) -> str:
+def _cn_viewpoint(it: dict, report_date: str) -> str:
+    vp = it.get("viewpoint") or {}
+    title = _safe_text(vp.get("title"), "A股观点标题")
+    if not title:
+        return ""
+    source = _safe_text(vp.get("institution"), "A股观点机构")
+    day = _safe_text(vp.get("date"), "A股观点日期")
+    if day and day > report_date:
+        return ""
+    date_label = _date_label("观点发布日期", day) if day else "观点日期未核验"
+    label = "历史观点" if day and day < report_date else "观点"
+    meta = "，".join(part for part in (source, date_label) if part)
+    return f"{label}：「{_emphasize_hints(title)}」（{meta}）"
+
+
+def _cn_line(it: dict, report_date: str) -> str:
     name = it.get("stock_name") or it.get("stock_code")
     direction = "/".join(sorted({c for c in it.get("rating_changes", []) if c})) or "—"
     date_seg = _date_label("发布日期", it.get("report_dates") or it.get("date"))
@@ -162,14 +177,9 @@ def _cn_line(it: dict) -> str:
     parts = []
     # 简要观点 = 真实研报标题（事实层，出处=机构报告名）。采集层照取，渲染出口过一道红线兜底：
     # 命中（目标价/买入等）即整条丢，不 surface、不中性化（保留报告原名）；实测真实标题基本不命中。
-    vp = it.get("viewpoint") or {}
-    vp_title = _safe_text(vp.get("title"), "A股观点标题")
-    if vp_title:
-        vp_title = _emphasize_hints(vp_title)  # 强提示词就地加粗（重点推荐/重点关注…，鞠磊②）
-        src = _safe_text(vp.get("institution"), "A股观点机构")
-        vp_date = _date_label("观点发布日期", vp.get("date"))
-        meta = "，".join(part for part in (src, vp_date) if part)
-        parts.append(f"观点：「{vp_title}」" + (f"（{meta}）" if meta else ""))
+    viewpoint = _cn_viewpoint(it, report_date)
+    if viewpoint:
+        parts.append(viewpoint)
     extra = _narration(it)  # Antigravity 叙事（A股默认关，通常空；若开则已扫红线）
     if extra:
         parts.append(extra)
@@ -192,10 +202,13 @@ def _us_line(it: dict) -> str:
     return f"- **{it.get('ticker')}**{badge_seg}：{tmpl}{tail}"
 
 
-def _top_line(rank: int, it: dict) -> str:
+def _top_line(rank: int, it: dict, report_date: str) -> str:
     if it.get("market") == "US":
         who = f"[美股] {it.get('ticker')} · {it.get('firm', '')}"
         base = f"{ {'up':'上调','down':'下调','init':'首次覆盖','reinit':'重启覆盖'}.get(str(it.get('action','')).lower(),'调整') }评级"
+        grade_date = _date_label("评级日期", it.get("grade_date"))
+        if grade_date:
+            base += f"，{grade_date}"
     else:
         who = f"[A股] {it.get('stock_name') or it.get('stock_code')}"
         date_seg = _date_label("发布日期", it.get("report_dates") or it.get("date"))
@@ -206,8 +219,8 @@ def _top_line(rank: int, it: dict) -> str:
     if it.get("market") == "US":
         extra = _safe_text(it.get("theme"), "LLM theme")
     else:
-        extra = _emphasize_hints(_safe_text((it.get("viewpoint") or {}).get("title"), "A股观点标题"))
-    tail = f"：{extra}" if extra else ""
+        extra = _cn_viewpoint(it, report_date)
+    tail = f" ｜ {extra}" if extra else ""
     return f"{rank}. **{who}** {sig_tag} — {base}{tail}"
 
 
@@ -433,14 +446,16 @@ def render_md(date: str, cn_items: list[dict], us_items: list[dict], top3: list[
     title = f"研报速读 · {date}"
     L = [f"# {title}", ""]
     L.append(
-        f"> 窗口 {date}（最近交易日）｜A股 {len(cn_items)} 标的覆盖 ｜ 美股 {len(us_items)} 条评级变动"
+        f"> 报告日期 {date}｜A股 {len(cn_items)} 标的覆盖 ｜ 美股 {len(us_items)} 条评级变动"
         "｜时间口径：A股=发布日期，慧博=列表时间，PDF日期=研报内页日期"
     )
 
-    L.append("\n## 🏆 Top3 最值得读")
+    L.extend(_huibo_lines(huibo_digest))
+
+    L.append("\n## 🏆 Top3 机构评级")
     if top3:
         for i, it in enumerate(top3, 1):
-            L.append(_top_line(i, it))
+            L.append(_top_line(i, it, date))
     else:
         L.append("- 今日两市均无符合条件的评级变动")
 
@@ -448,12 +463,10 @@ def render_md(date: str, cn_items: list[dict], us_items: list[dict], top3: list[
         L.append("\n## 📊 行业覆盖热度")
         L.append(_industry_line(cn_industry))
 
-    L.extend(_huibo_lines(huibo_digest))
-
     L.append("\n## 🇨🇳 A股机构评级")
     if cn_items:
         for it in cn_items[:CN_DISPLAY_CAP]:
-            L.append(_cn_line(it))
+            L.append(_cn_line(it, date))
     else:
         L.append("- 今日 A股无研报评级数据")
 

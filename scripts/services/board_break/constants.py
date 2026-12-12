@@ -23,8 +23,8 @@ W_ANN_GOOD = 1.0
 W_ANN_BAD = -1.0
 W_EARN_GOOD = 1.5
 W_EARN_BAD = -1.5
-W_GAIN_HIGH = -2.0             # 近10日累计 >= 40%
-W_GAIN_MID = -1.0              # 25% ~ 40%
+W_GAIN_HIGH = 2.0              # 近10日累计 >= 40%：高辨识度
+W_GAIN_MID = 1.0               # 25% ~ 40%：中等辨识度
 W_MACD_UP = 1.0                # DIF > 0
 GAIN10_HIGH = 40.0
 GAIN10_MID = 25.0

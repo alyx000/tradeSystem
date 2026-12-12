@@ -1,7 +1,31 @@
 ---
 description: 当修改 CLI 或 API 文件时，提醒同步更新 skills 文档
-globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/main.py, scripts/cli/low_price_effect.py, scripts/analyzers/ipo_effect.py, scripts/analyzers/low_price_effect.py, scripts/cli/emotion_leader.py, scripts/cli/wechat_teacher_feed.py, scripts/cli/review_factors.py, scripts/cli/tail_scan.py, scripts/cli/daily_leaders.py, scripts/cli/value_watch.py, scripts/cli/sector_crowding.py, scripts/cli/monthly_pattern.py, scripts/services/trinity_factor/*.py, scripts/services/tail_scan/*.py, scripts/services/daily_leaders/*.py, scripts/services/value_watch/*.py, scripts/services/sector_crowding/*.py, scripts/services/monthly_pattern/*.py, scripts/services/low_price_effect_history.py, scripts/services/emotion_leader/*.py, scripts/providers/base.py, scripts/providers/tushare_provider.py, scripts/api/routes/*.py, .agents/skills/**/*.md, .cursor/skills/**/*.md"
+globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/main.py, scripts/cli/low_price_effect.py, scripts/analyzers/ipo_effect.py, scripts/analyzers/low_price_effect.py, scripts/cli/emotion_leader.py, scripts/cli/wechat_teacher_feed.py, scripts/cli/review_factors.py, scripts/cli/tail_scan.py, scripts/cli/daily_leaders.py, scripts/cli/value_watch.py, scripts/cli/sector_crowding.py, scripts/cli/monthly_pattern.py, scripts/services/trinity_factor/*.py, scripts/services/tail_scan/*.py, scripts/services/daily_leaders/*.py, scripts/services/value_watch/*.py, scripts/services/sector_crowding/*.py, scripts/services/monthly_pattern/*.py, scripts/services/low_price_effect_history.py, scripts/services/emotion_leader/*.py, scripts/providers/base.py, scripts/providers/tushare_provider.py, scripts/api/routes/*.py, .agents/skills/**/*.md, .cursor/skills/**/*.md, scripts/cli/bottom_rebreak.py, scripts/cli/dram_price.py, scripts/analyzers/sector_increment.py, scripts/services/trend_leader/observations.py, scripts/services/trend_leader/review_evidence.py, scripts/services/trend_leader/research_evidence.py, scripts/collectors/market.py, scripts/generators/report.py, scripts/services/bottom_rebreak/*.py, scripts/services/dram_price/*.py, scripts/services/board_break/*.py, .agents/skills/daily-review/references/html-report-template/*.py"
 ---
+
+2026-12-12 盘后健康核验使用 `make ingest-health`，区分未执行、空回包、待披露与来源失败。复盘使用事实日回执。每日最票先按市场证据评选，老师观点单独对照。统一入口保留 `bottom-rebreak`、`shock-feedback`、`dram-price`，盘中监控保留规则管理与逐时段证据。东财数据源同时支持指数行情、指数分钟线和机构调研。
+
+2026-12-12 [盘面跟踪](../../docs/market-followup.md)的采集和展示口径需同步 `market-tasks`、`daily-review`、`INDEX.md` 与 `scripts/tests/test_market_followup.py`。历史基准和回验窗口、披露日、公开及私人数据边界变更需同步 `scripts/tests/test_market_studies.py`。
+
+慧博生产自动化的下载、审计、发布与配图契约在[研报速读附录](../skills/market-tasks/references/research-and-digests.md)。调整这些要求时一并核对市场任务正文、索引与应用内同一条自动化。
+
+2026-12-12 三项只读能力接入：扩展 `providers/base.py` 与 `sina_provider.py`（`get_etf_option_chain`），新增 `providers/eastmoney_provider.py`（`get_institution_surveys`，于 `main.py` 与 `config.yaml` 注册）、`utils/cyq.py`、三个服务（`etf_option_sentiment.py` / `institution_survey.py` / `chip_distribution.py`）、三个独立 CLI（`tools/etf_options.py` / `tools/institution_survey.py` / `tools/chip_distribution.py`）与 `tests/test_option_survey_cyq.py`，同步 `AGENTS.md` 与 `INDEX.md`。不改 20:00 盘后任务、不写业务表、无调度/推送变更。
+
+2026-12-12 腾讯 3 秒分笔成交：扩展 `providers/base.py` 新增 `get_stock_ticks`、新增 `providers/tencent_provider.py`、`services/stock_ticks.py`、`tools/stock_ticks.py` 与 `tests/test_tencent_ticks.py`，在 `main.py` (`setup_providers`) 与 `config.yaml` 注册 `TencentProvider`，同步 `AGENTS.md` 与 `INDEX.md`。仅独立 CLI + Provider 只读/可选本地归档，不改 20:00 盘后任务、不写业务表、无调度/推送变更。
+
+2026-12-05 工作日 09:15、09:20、09:21、09:24 采竞价；常规盘中采样留存重点股封开板与题材扩散，20:00 按前夜点名名单回放分钟。见[技术课三项盘面采集](../../docs/course-market-collection.md)。
+
+2026-12-06 周度综合复盘纳入手动复盘回验：新增只读预聚合服务 `scripts/services/weekly_handwritten_audit.py`、CLI `scripts/tools/weekly_handwritten_audit.py`、专项测试 `scripts/tests/test_weekly_handwritten_audit.py` 与周复盘规范 `.agents/skills/daily-review/references/weekly-review.md`，并同步 `.agents/skills/INDEX.md`。严格只读 `trade.db` 与 `data/handwritten-review/`，按完整 SSE 日历与 09:30 事前截断核验，不改 `main.py`/API/schema/调度或推送。
+
+2026-11-08 推送偏好：关闭20:00盘后／晚间任务的「关注池日报」钉钉自动推送，`cmd_evening` 对该报告排除 `dingtalk`。关注池采集、到价提醒与其他渠道保持原行为；独立手工 `watchlist` 入口保留。Agent 不得借手工入口恢复发送，除非用户明确要求。
+
+2026-11-08 手写整理修订：独立工具增加`amend --date --supplement-file --expected-sha256 --reason --input-by`，只追加整理稿及审计，保留原文与旧稿；版本比较及来源链核验，损坏日期项显式失败。同步reference/INDEX/AGENTS/README与专项测试，不变更业务schema或正式复盘归档。
+
+2026-11-08 手写复盘：同步独立档案CLI `scripts/tools/handwritten_review.py`、service、`test_handwritten_review.py`、daily-review入口/跨日闭环reference、多Agent流程及INDEX。原文与事后整理分离、原子入档、摘要校验、拒绝覆盖；⓪前日条件、②／③／⑤固定对象、⑧次日具体条件为Agent生成和交付要求，尚非组装器自动行情回验。无main.py/API/schema/调度/推送或池/计划变更；历史正式报告保持原档。
+
+2026-09-15 推送偏好：关闭「盘后数据报告」「涨停板次日溢价率回填」「严重异动反馈观察」「宏观快讯速读」四类钉钉自动推送，采集、计算与本地归档照常。`cmd_post` 主报告及 `cmd_evening` 溢价回填仅排除 dingtalk 渠道；`shock_feedback.run_for_post` 固定 `push=False`（含失败报告）；宏观快讯定时 runner 固定带 `--no-push`。其他报告、告警与其他渠道不变；手工 CLI 的显式推送能力保留，但 Agent 补跑上述报告须使用不推送模式，除非用户重新明确要求发送。此条优先于下文旧的自动推送说明。
+
+2026-11-28 盘中异动采样变更需核对本机唯一调度、每槽计划与实采回执、重报原因、历史入选名单及消息数。多股标题按区间方向核对只数，同股紧邻反向的两段涨跌按上一批已接收正文与三批报价核对。关键位合并摘要只落本地。同步 INDEX、协作入口与 docs/intraday-events.md。
 
 2026-12-09 同花顺投资账本（TZZB）成交流水自动同步与每日交易复盘提醒：扩展 `services/broker_executions`（`parser.py`/`normalizer.py`/`importer.py`/`models.py`/`repair.py`）、`db/queries.py` 与 `cli/executions.py` 支持 `tzzb-json` 导入与 T+0→T+1 清算费用受控补写；新增 `scripts/automations/tzzb_executions_sync.py`、`deploy/launchd/tzzb-executions-sync-runner.sh`、`deploy/launchd/com.alyx.tradesystem.tzzb-executions-sync.plist` 与 `test_tzzb_executions_sync.py`，同步 `portfolio-manager/SKILL.md`、`INDEX.md` 与 `AGENTS.md`。`launchd` 仅静默同步并写本地 `0600` 待办（关闭钉钉外发），提醒由 Antigravity 工作日 21:40 定时自动化触发，写入统一经 `executions import` 标准 CLI，无 schema 变更。
 
@@ -405,7 +429,7 @@ sector-correlation 同步核对：同日同值涨跌幅重复行折叠且审计�
 
 2026-11-02 强势股反馈历史分组：来源日首板/连板与常规10/20/30cm独立分组，未知单列；只读完整SSE日历锁定近5/10/20日，complete/empty按股票日合并，缺日不凑窗、不补零。日报摘要与正式复盘20日明细/图表共享口径，历史不补采不补写。见 docs/strong-stock-feedback.md。
 
-- 2026-11-02：正式复盘②接入板块核心联动，只读既有复盘身份与同日容量/涨停反馈，日期、身份缺口及来源签名独立校验；盘后Markdown同源摘要，无新CLI/API或写入入口。详见 `docs/sector-core-linkage.md`。
+2026-11-05 已停用板块核心联动展示，历史分析器与归档来源核验保留。新复盘 HTML 和盘后报告均不再生成该模块。见 `docs/sector-core-linkage.md`。
 
 2026-11-02平均股价临近26元监控：`avg-price-near-26-20261102-27` 使用通达信独立身份 `880003.TDX`，固定26元±1%（25.74～26.26元，含边界），不是均线或同花顺全A；有效期2026-11-02～11-27首尾包含，共20个开放日，11月28日起停用。沿用盘中每3分钟、首次已在区间内提醒、持续在区间内去重、离开后再进入可重推及钉钉。`TdxProvider.get_realtime_quotes` 仅接受该身份，显式请求 `get_index_bars(8,1,'880003',0,2)`，验证两根升序唯一、交易时段原始日期时间及有限正数OHLC；采用最新1分钟K线close而非逐笔价，pytdx已还原价格、不再缩放，不将分钟量额冒充当日累计量额，不伪造昨收或以抓取时间代替行情时间。保留原日/周线能力与有限节点fallback；服务仍严格执行当日/10分钟新鲜度与未来时间守卫，缺源为source_failed（其他来源正常时partial）、不产生该规则基线或告警，不把失败解释为未临近。不改现有其他规则与两份状态账本，不写业务库、持仓、关注池或计划，不发送真实测试消息；模拟测试不代表真实源或钉钉送达已验证。
 

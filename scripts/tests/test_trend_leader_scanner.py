@@ -403,3 +403,65 @@ def test_research_cards_attach_to_new_pool_signals_without_losing_entry(conn):
     assert row["last_signal"]["research_evidence"]["status"] == "source_failed"
     assert "first_limit" in row["last_signal"]
     assert row["days_in_pool"] == 1
+
+
+class _DateAwareRegistry:
+    """记录 provider 收到的日期区间，并真的按区间过滤——用于锁死扩窗/切片契约。"""
+
+    def __init__(self, bars, fail_long=False):
+        self.bars = bars
+        self.fail_long = fail_long
+        self.range_calls = []
+
+    def call(self, cap, *a):
+        from providers.base import DataResult
+        if cap == "get_stock_daily_range":
+            code, start, end = a[0], a[1], a[2]
+            self.range_calls.append(start)
+            # 只让长窗失败：长窗起点约 2025-05（400天前），短窗约 2026-03（90天前）
+            if self.fail_long and start < "2026-01-01":
+                return DataResult(data=None, source="fake", error="long window failed")
+            data = [b for b in self.bars if start <= b["trade_date"] <= end]
+            return DataResult(data=data, source="fake")
+        if cap == "get_stock_adj_factor_range":
+            return DataResult(data=[{"trade_date": b["trade_date"], "adj_factor": 1.0}
+                                    for b in self.bars], source="fake")
+        return DataResult(data=None, source="fake", error="unsupported")
+
+
+def _daily_bars(n=300, end="2026-06-12"):
+    import datetime as _dt
+    d = _dt.date.fromisoformat(end)
+    return [{"trade_date": (d - _dt.timedelta(days=n - 1 - i)).isoformat(),
+             "open": 10.0, "high": 10.2, "low": 9.8, "close": 10.0, "vol": 100.0,
+             "pct_chg": 0.0, "amount": 1e5} for i in range(n)]
+
+
+def test_bars_requests_long_window_and_slices_short():
+    """provider 必须收到 400 天起点；检测器拿到的短窗仍是 90 天口径。"""
+    from datetime import datetime, timedelta
+    from services.trend_leader import constants as C
+    from services.trend_leader.scanner import _bars, _lookback_start
+    bars = _daily_bars()
+    reg = _DateAwareRegistry(bars)
+    date = "2026-06-12"
+    short_start = _lookback_start(date)
+    history = {}
+    short = _bars(reg, "600000", short_start, date, cluster_cache=history)
+    full = history["600000"]["bars"]
+    assert reg.range_calls[0] == (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=C.MA_POSITION_LOOKBACK_DAYS)).date().isoformat()
+    assert all(b["trade_date"] >= short_start for b in short)      # 短窗未越界
+    assert len(full) > len(short)                                   # 长窗确实更长
+    assert min(b["trade_date"] for b in full) < short_start         # 长窗覆盖更早数据
+
+
+def test_long_window_failure_falls_back_to_short_window():
+    """长窗失败不得连带打掉核心信号：退回短窗取数，均线位置标缺失。"""
+    from services.trend_leader.scanner import _bars, _lookback_start
+    reg = _DateAwareRegistry(_daily_bars(), fail_long=True)
+    date = "2026-06-12"
+    history = {}
+    short = _bars(reg, "600000", _lookback_start(date), date, cluster_cache=history)
+    full = history["600000"].get("bars", [])
+    assert short, "长窗失败时短窗仍须有数据供检测器使用"
+    assert full == []        # 均线位置降级

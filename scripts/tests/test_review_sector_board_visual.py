@@ -67,3 +67,16 @@ def test_explicit_zero_day_is_verified():
     data=fixture();s=data['sectors'][0];s['previous']=[];s['previous_count']=0;s['previous_board_counts']=counts()
     data['totals']['previous']=0;data['board_totals']['previous']=counts()
     assert project(data)['previous']=={'valid':True,'counts':counts()}
+
+
+@pytest.mark.parametrize('missing,sector,count,expected',[
+    (['920007.BJ'],'光伏',0,{'count':'≥0','qualifier':'已归类','empty':'已归类0只，另有未分类'}),
+    (['920007.BJ'],'光伏',10,{'count':'≥10','qualifier':'已归类','empty':'已归类0只，另有未分类'}),
+    ([],'光伏',0,{'count':'0','qualifier':'','empty':'0只（来源完整）'}),
+    (['920007.BJ'],'UNCLASSIFIED',1,{'count':'1','qualifier':'','empty':'0只（来源完整）'}),
+])
+def test_sector_count_labels_do_not_claim_complete_zero_with_unclassified(missing,sector,count,expected):
+    script=f'const v=require({json.dumps(str(SCRIPT))});process.stdout.write(JSON.stringify(v.sectorCountLabel(JSON.parse(process.argv[1]),"current",{count},{json.dumps(sector)})));'
+    data={'unclassified':{'current':missing,'previous':[]}}
+    result=json.loads(subprocess.run(['node','-e',script,json.dumps(data)],check=True,capture_output=True,text=True).stdout)
+    assert result==expected

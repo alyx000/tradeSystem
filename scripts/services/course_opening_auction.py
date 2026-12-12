@@ -98,6 +98,11 @@ def select(conn, day, cal):
         if datetime.fromisoformat(meta["recorded_at"]).astimezone(data.TZ).date().isoformat() < prior:
             raise data.EvidenceError("手写分组记录早于事实日")
         sources["manual_groups"] = {k:meta[k] for k in ("recorded_at", "source_sha256", "supplement_sha256")}
+        _, basis = tracked_theme_members._requests(entry) if tracked_theme_members.theme_table(entry) else ([], None)
+        if basis == "handwritten_theme_table":
+            from services.course_theme_roster import table_groups
+            for group in table_groups(conn, prior, cutoff, entry, sources["manual_groups"]).values():
+                add_group(group["name"], group["members"], "prior_handwritten_theme_table", explicit=True)
         for label, group_names in manual.items():
             group = {by_name[n][0]:n for n in group_names if len(by_name.get(n, [])) == 1}
             add_group(label, group, "prior_handwritten_named_group")
@@ -375,12 +380,14 @@ def _trades_consistent(fact, ht_trade):
 
 def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
             build_selection=select, query=None, query_code=None, load_references=_references,
-            scheduled_at=None, hithink_query=None):
+            scheduled_at=None, alternate=None, hithink_query=None):
     if date.fromisoformat(day).isoformat() != day or not input_by or not input_by.strip():
         raise ValueError("需有效日期和请求者")
     clock = (now or datetime.now(data.TZ)).astimezone(data.TZ)
     if query is None:
+        from services.course_auction_ticks import collect
         from providers.hithink_provider import load_hithink_api_key
+        alternate = alternate or collect
         if hithink_query is None and load_hithink_api_key():
             hithink_query = fetch_hithink
         query = fetch
@@ -400,9 +407,17 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
         with (nullcontext() if dry_run else store.lock(root, day)):
             old = _read(path, day) or {}
             same_slot = scheduled_at and old.get("latest_attempt", {}).get("scheduled_at") == scheduled_at
-            if same_slot or (old.get("status") == "complete" and not old.get("post_reference_pending")):
+            prior_process = old.get("auction_process", {})
+            process_ready = alternate is None or (old.get("process_complete") is True and old.get("process_version") == 2)
+            if same_slot or (old.get("status") == "complete" and not old.get("post_reference_pending") and process_ready):
                 return old
-            roster = old.get("selection") if old.get("selection", {}).get("members") else build_selection(conn, day, cal)
+            roster = old.get("selection") if old.get("selection", {}).get("members") else None
+            if not old and build_selection is select:
+                from services.intraday_events.limit_down_book import _read as read_signed
+                frozen = read_signed(root/'live'/day/'selection.json',day)
+                if frozen:
+                    roster = frozen['selection']
+            roster = roster or build_selection(conn, day, cal)
             members = roster["members"]
             codes = {r["code"] for r in members}
             cutoff = datetime.combine(date.fromisoformat(day), time(9,15), data.TZ)
@@ -412,7 +427,7 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                 raise data.EvidenceError("样本来源日期、摘要、截止或代码冲突")
             facts = dict(old.get("observations", {}))
             pending = {c for c in codes if c not in facts or facts[c].get("pre_close") is None}
-            if old and codes and not pending and not old.get("reference_conflicts") and not old.get("post_reference_pending"):
+            if process_ready and old and codes and not pending and not old.get("reference_conflicts") and not old.get("post_reference_pending"):
                 return old
             gaps = list(roster.get("gaps", []))
             refs = dict(old.get("independent_daily_reference", {}))
@@ -471,6 +486,47 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                 finished = clock if now is not None else datetime.now(data.TZ)
                 attempt.update(status="source_failed", reason=str(exc), finished_at=finished.isoformat())
                 gaps.append(str(exc))
+            process = dict(prior_process)
+            if alternate is not None:
+                retry = {c for c in codes if not process.get(c, {}).get("window_complete") or
+                         (c not in facts and not process.get(c, {}).get("amount_check"))}
+                for code, block in alternate(day, retry).items() if retry else ():
+                    if code not in retry or block.get("trade_date") != day or block.get("code") != code:
+                        raise data.EvidenceError("替代源日期或证券身份冲突")
+                    old_block = process.get(code, {})
+                    # 重试不能抹去已取得的价量、覆盖时点或成交量额旁证。
+                    old_points = {r["time"]:r for r in old_block.get("points", [])}
+                    new_points = {r["time"]:r for r in block.get("points", [])}
+                    if any(t in new_points and new_points[t] != r for t,r in old_points.items()):
+                        gaps.append(code+" 竞价序列重取冲突，保留上一版")
+                        continue
+                    if not old_points.keys() <= new_points.keys():
+                        block["points"] = old_block["points"]
+                    for field in ("trade", "amount_check"):
+                        if old_block.get(field):
+                            if block.get(field) and block[field] != old_block[field]:
+                                gaps.append(code+" 替代成交重取冲突，保留上一版")
+                            block[field] = old_block[field]
+                    minutes = {p["time"][:5] for p in block["points"]}
+                    block["window_complete"] = all(f"09:{m:02}" in minutes for m in range(15,25))
+                    process[code] = block
+                for code in pending - facts.keys() - problems.keys():
+                    block = process.get(code, {})
+                    trade = block.get("trade")
+                    check = block.get("amount_check")
+                    if not trade or not check or code in reference_conflicts:
+                        continue
+                    raw = dict(ts_code=code, trade_date=day.replace("-", ""), price=trade["price"],
+                               vol=check["volume_shares"], amount=check["amount_cny"])
+                    try:
+                        item = observation(raw, day, refs.get(code))
+                    except ERRORS as exc:
+                        problems[code] = str(exc)
+                        continue
+                    item.update(source=trade["source"], amount_basis=check["corroboration"],
+                                acquired_at=block["received_at"], source_timestamp_precision="minute",
+                                auction_session_end_at=attempt["auction_session_end_at"])
+                    facts[code] = item
             hithink_attempt = None
             hithink_conflicts = {}
             if hithink_query is not None and codes:
@@ -502,6 +558,7 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                                 if c in ht_by_code:
                                     dup_codes.add(c)
                                 ht_by_code[c] = raw_it
+                            # 1) 补齐尚未取得竞价成交的标的（典型：北交所 .BJ 或 TDX/腾讯旁证失败）
                             for code in sorted(pending - facts.keys() - problems.keys()):
                                 if code in dup_codes:
                                     problems[code] = "同花顺竞价同一证券记录重复"
@@ -522,6 +579,7 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                                     facts[code] = item
                                 except ERRORS as exc:
                                     problems[code] = str(exc)
+                            # 2) 为已由其他源取得的标的附加未匹配量及同花顺交叉核验结果
                             for code in sorted(facts.keys() & ht_by_code.keys()):
                                 if code in dup_codes or facts[code].get("source") == HITHINK_SOURCE:
                                     continue
@@ -574,6 +632,28 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                           path=str(path), selection=roster, observations=facts, independent_daily_reference=refs,
                           coverage=coverage, stock_gaps=problems, reference_conflicts=reference_conflicts,
                           gaps=gaps, latest_attempt=attempt)
+            if alternate is not None:
+                conflicting = {}
+                for code, block in process.items():
+                    main, tick = facts.get(code), block.get('trade')
+                    if not main or not tick or main.get('source') != SOURCE:
+                        continue
+                    check = block.get('amount_check')
+                    if (main['status'] != 'matched' or main['price'] != tick['price'] or
+                            (check and (main['volume_shares'] != check['volume_shares'] or
+                             abs(main['amount_cny']-check['amount_cny']) > 1))):
+                        conflicting[code] = '主源与替代源成交冲突，保留双方原值'
+                result['auction_source_conflicts'] = conflicting
+                if conflicting or (not facts and any(r.get('points') for r in process.values())):
+                    result['status'] = 'partial'
+                result["process_version"] = 2
+                result["auction_process"] = process
+                result["process_complete"] = bool(codes) and all(process.get(c, {}).get("window_complete") for c in codes)
+                coverage["process_stocks"] = sum(bool(r.get("points")) for r in process.values())
+                coverage["process_points"] = sum(len(r.get("points", [])) for r in process.values())
+                coverage["dated_0925_prints"] = sum(bool(r.get("trade")) for r in process.values())
+                if not result["process_complete"] and status == "complete":
+                    result["status"] = "partial"
             if hithink_attempt is not None:
                 result["hithink_attempt"] = hithink_attempt
                 coverage["hithink_observed"] = sum(v.get("source") == HITHINK_SOURCE for v in facts.values())
@@ -601,3 +681,53 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
             if not dry_run:
                 atomic_write(path, json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":"))+"\n")
             return result
+
+
+def live_process(day, slot, actor, *, root=ROOT, now=None, loader=None):
+    """按既有任务的四个竞价时槽保存当时真实收到的记录；晚到另列。"""
+    from services.course_auction_ticks import collect
+    from services.intraday_events.limit_down_book import _read as signed, _write as save
+    if slot not in ('09:15','09:20','09:21','09:24') or not actor.strip():
+        raise ValueError("无效竞价时槽或请求者")
+    clock = now or datetime.now(data.TZ)
+    start = datetime.fromisoformat(day+'T'+slot+':00+08:00')
+    if not 0 <= (clock-start).total_seconds() < 60:
+        return dict(status='skipped', trade_date=day, gaps=['非当前竞价分钟'])
+    with closing(get_readonly_connection()) as conn:
+        cal = data.calendar(conn,day)
+        if not cal['is_open']:
+            return dict(trade_date=day,status='skipped')
+        folder = Path(root)/'live'/day
+        roster_path = folder/'selection.json'
+        with store.lock(folder,'selection'):
+            stored = signed(roster_path,day)
+            roster = stored['selection'] if stored else select(conn,day,cal)
+            if not stored and roster['members']:
+                save(roster_path,dict(trade_date=day,input_by=actor,selection=roster))
+        path = folder/(slot.replace(':','')+'.json')
+        with store.lock(folder,slot):
+            existing = signed(path,day)
+            if existing and existing['status'] == 'complete':
+                return summary(existing)
+            codes = {m['code'] for m in roster['members']}
+            observations = dict(existing.get('observations',{}))
+            gaps = {}
+            for code, row in (loader or collect)(day,codes-observations.keys(),process_only=True).items():
+                if not row.get('received_at') or row.get('trade_date') != day or row.get('code') != code:
+                    gaps[code]='无同日回执'
+                    continue
+                received = datetime.fromisoformat(row['received_at']).astimezone(data.TZ)
+                if not 0 <= (received-start).total_seconds() < 60:
+                    gaps[code]='收到时已超过本分钟'
+                    continue
+                points = [p for p in row['points'] if p['time'][:5] == slot and p['time'] <= received.strftime('%H:%M:%S')]
+                if points:
+                    observations[code] = dict(points=points, received_at=row['received_at'], host=row['host'])
+                else:
+                    gaps[code]='未取得本分钟内可核验的竞价报价'
+            item = dict(schema='auction-process-live-v1',trade_date=day,slot=slot,input_by=actor,
+                        status='complete' if codes and len(observations)==len(codes) else 'partial' if observations else 'source_failed',
+                        selection_sha256=roster['sha256'], observations=observations, gaps=gaps,
+                        coverage=dict(expected=len(codes),observed=len(observations)))
+            save(path,item)
+            return summary(item)

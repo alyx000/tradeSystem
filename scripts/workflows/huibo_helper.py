@@ -83,7 +83,7 @@ def main() -> None:
     publish.add_argument("--no-push", action="store_true")
 
     cleanup = sub.add_parser("cleanup")
-    cleanup.add_argument("--raw-dir", required=True)
+    cleanup.add_argument("--raw-dir", help="待清理的原文缓存目录。未传时仅清理摘要缓存。")
     cleanup.add_argument("--summary-dir", required=True)
     cleanup.add_argument("--raw-retention-days", type=int, default=30)
     cleanup.add_argument("--summary-retention-days", type=int, default=180)
@@ -709,6 +709,7 @@ def _cmd_publish(args: argparse.Namespace) -> dict[str, Any]:
     output_md = out_root / f"{args.date}.md"
     published = {
         "status": "dry_run" if args.dry_run else "published",
+        "invocation_id": os.environ.get("HUIBO_WORKFLOW_INVOCATION_ID", ""),
         "date": args.date,
         "title": title,
         "markdown": str(markdown_path if args.dry_run else output_md),
@@ -753,38 +754,26 @@ def _merge_base_and_huibo_markdown(base_markdown: str, huibo_markdown: str) -> s
     huibo_body = _extract_huibo_markdown_body(huibo_markdown).strip()
     if not huibo_body:
         return base_markdown
-    marker = "\n---\n> 本报告"
-    idx = base_markdown.find(marker)
-    if idx != -1:
-        return base_markdown[:idx].rstrip() + "\n\n" + huibo_body + "\n" + base_markdown[idx:]
+    for marker in ("\n## ", "\n---\n> 本报告"):
+        idx = base_markdown.find(marker)
+        if idx != -1:
+            return base_markdown[:idx].rstrip() + "\n\n" + huibo_body + "\n" + base_markdown[idx:]
     return base_markdown.rstrip() + "\n\n" + huibo_body
 
 
 def _extract_huibo_markdown_body(markdown: str) -> str:
-    body = _strip_markdown_title(markdown)
-    lines = body.splitlines()
-    start = None
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("## ") and "慧博" in stripped:
-            start = idx
-            break
-    if start is None:
-        notices = [
-            line
-            for line in lines
-            if "ranker=fallback" in line or "Antigravity 不可用" in line
-        ]
-        return "\n".join(notices).strip()
-
+    in_huibo = False
     out: list[str] = []
-    for line in lines[start:]:
+    for line in _strip_markdown_title(markdown).splitlines():
         stripped = line.strip()
-        if stripped.startswith("## 🇨🇳 A股机构评级") or stripped.startswith("## 🇺🇸 美股评级变动"):
-            break
         if stripped == "---":
             break
-        out.append(line)
+        if stripped.startswith("## "):
+            in_huibo = "慧博" in stripped
+            if in_huibo and out and out[-1].strip():
+                out.append("")
+        if in_huibo or stripped.startswith(("> ranker=fallback", "> Antigravity 不可用")):
+            out.append(line)
     return "\n".join(out).strip()
 
 
@@ -863,6 +852,7 @@ def _cmd_cleanup(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "status": "ok",
         "raw_count": len(result.raw_files),
+        "raw_cleanup_skipped": args.raw_dir is None,
         "summary_count": len(result.summary_files),
         "dry_run": result.dry_run,
     }

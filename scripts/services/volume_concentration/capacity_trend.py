@@ -345,6 +345,14 @@ def render_markdown(block, *, history_budget=None, compact=False):
 
 def render_html(block):
     from .capacity_digest import observations, sector_observations
+    def detail(title, count):
+        # 折叠明细按正式复盘证据预算核算，缺数据时仍显示原缺口。
+        if not count:
+            return f'<details><summary>{escape(title)}</summary>'
+        day = escape(block["trade_date"], quote=True)
+        return (f'<details class="evidence" data-as-of="{day}" data-items="{count}" '
+                f'data-evidence-kind="capacity-trend"><summary>{escape(title)}（{count} 项）</summary>')
+
     summary = _summary(block, compact=True)
     html = [f'<div data-capacity-trend="v1" data-as-of="{escape(block["trade_date"], quote=True)}" data-source-status="{escape(block["status"], quote=True)}">',
             '<p><strong>成交榜容量股变化（MA20）</strong></p>',
@@ -353,12 +361,14 @@ def render_html(block):
         html += [f'<p>⚠ {escape(summary)}</p>']
     html += ['<ul>' + ''.join(f'<li>{escape(line)}</li>' for line in observations(block)) + '</ul>',
              '<p>仅成交榜样本、前复权口径；每类最多3只，新变化优先，其余按成交榜顺序。完整变化可展开。</p>']
+    sector_lines = list(sector_observations(block, limit=None))
+    stock_lines = list(observations(block, limit=None))
     html += ['<p><strong>板块容量变化（成交榜样本）</strong></p><ul>' +
              ''.join(f'<li>{escape(line)}</li>' for line in sector_observations(block)) + '</ul>',
-             '<details><summary>完整板块变化</summary><ul>' +
-             ''.join(f'<li>{escape(line)}</li>' for line in sector_observations(block, limit=None)) + '</ul></details>']
-    html += ['<details><summary>完整个股变化</summary><ul>' +
-             ''.join(f'<li>{escape(line)}</li>' for line in observations(block, limit=None)) + '</ul></details>']
+             detail('完整板块变化', len(sector_lines)) + '<ul>' +
+             ''.join(f'<li>{escape(line)}</li>' for line in sector_lines) + '</ul></details>']
+    html += [detail('完整个股变化', len(stock_lines)) + '<ul>' +
+             ''.join(f'<li>{escape(line)}</li>' for line in stock_lines) + '</ul></details>']
     history_gap = None
     history_warning = None
     if block.get('history_view'):
@@ -367,7 +377,7 @@ def render_html(block):
         history_gap = gaps(view)
         history_warning = gap_summary(view)
         for title, headers, rows in tables(view):
-            html += [f'<details><summary>{escape(title)}</summary>']
+            html += [detail(title, len(rows))]
             if rows:
                 html += ['<div style="overflow-x:auto;max-width:100%"><table><thead><tr>' +
                          ''.join(f'<th>{escape(h)}</th>' for h in headers) + '</tr></thead><tbody>']
@@ -377,7 +387,7 @@ def render_html(block):
                 html += ['<p>未计算／无可展示记录。</p>']
             html += ['</details>']
     if block.get("rows"):
-        html += [f'<details><summary>成交榜容量趋势明细（{len(block["rows"])}只）</summary>',
+        html += [detail("成交榜容量趋势明细", len(block["rows"])),
                  '<div style="overflow-x:auto;max-width:100%"><table><thead><tr>' + ''.join(f'<th>{x}</th>' for x in
                  ('股票', '申万二级', '收盘对MA20', 'MA20方向', '近5根涨跌', '末端连续／缺口')) + '</tr></thead><tbody>']
         html += ['<tr>' + ''.join(f'<td>{escape(str(x))}</td>' for x in _cells(row)) + '</tr>' for row in block['rows']]

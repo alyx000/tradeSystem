@@ -4,8 +4,8 @@ from __future__ import annotations
 from cli import margin_index_correlation as cli
 
 
-def test_run_for_post_persists_and_pushes(monkeypatch):
-    """cmd_post 折入路径：必须落库 + 推送（persist=True, push=True）。"""
+def test_run_for_post_persists_without_push(monkeypatch):
+    """盘后入口保留落库，暂停钉钉推送。"""
     seen = {}
 
     def _fake_execute(config, date, *, persist, push, **kw):
@@ -15,7 +15,7 @@ def test_run_for_post_persists_and_pushes(monkeypatch):
     monkeypatch.setattr(cli, "_execute", _fake_execute)
     out = cli.run_for_post({"x": 1}, "2026-06-19")
     assert out == "MD"
-    assert seen == {"date": "2026-06-19", "persist": True, "push": True}
+    assert seen == {"date": "2026-06-19", "persist": True, "push": False}
 
 
 def test_daily_dry_run_no_persist_no_push(monkeypatch):
@@ -46,13 +46,13 @@ def test_daily_no_push_persists_but_no_push(monkeypatch):
     assert seen == {"persist": True, "push": False}
 
 
-def test_post_pushes_summary_after_saving_record(monkeypatch):
+def test_post_saves_record_and_renders_without_sending(monkeypatch):
     from types import SimpleNamespace
 
     from utils import trade_date
 
     date = "2026-06-19"
-    record = {"date": date, "data_trade_date": "2026-06-18"}
+    record = {"date": date, "data_trade_date": "2026-06-18", "meta": {"stale": True}}
     events = []
     monkeypatch.setattr(cli, "get_connection", lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(cli, "_setup_tushare", lambda _: (object(), SimpleNamespace(pro=object())))
@@ -61,8 +61,8 @@ def test_post_pushes_summary_after_saving_record(monkeypatch):
     monkeypatch.setattr(cli.repo, "save", lambda conn, row: events.append(row))
     monkeypatch.setattr(cli, "_push_to_dingtalk", lambda title, md: events.append(md))
 
-    summary = cli.run_for_post({}, date)
+    report = cli.run_for_post({}, date)
 
-    assert events == [record, summary]
-    assert "2026-06-18（数据滞后）" in summary
-    assert "同步相关" not in summary
+    assert events == [record]
+    assert "2026-06-18" in report
+    assert "同步相关" in report

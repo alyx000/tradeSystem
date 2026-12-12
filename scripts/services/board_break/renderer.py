@@ -39,7 +39,7 @@ _DIMENSION_LABELS = {
     "reduce": "减持",
     "announce": "其他重大公告",
     "earnings": "业绩",
-    "gain10": "近期涨幅过高",
+    "gain10": "近期涨幅辨识度",
     "macd": "MACD零轴",
 }
 
@@ -263,6 +263,10 @@ def render_daily(result: dict, scored: list, pk_result: dict | None) -> str:
         # 长周期乖离：[事实] 展示行不计分（得分列恒 "—"）；文案由 scorer 拼好，
         # 与 evidences.detail 同"原样使用"契约
         lines.append(f"| 长周期乖离[事实] | — | {_cell(c.get('bias_detail', ''))} |")
+        # 5/144/233 日均线位置（前复权口径）：[事实] 展示行不计分，出处老师课程方向判断体系。
+        # 口径写进报告本体而非只写代码注释——读报告的人无从查看源码，
+        # 三个扫描共用同一个 `5↑ 144↑ 233↓` 字符串，不注明就无法判断可比性。
+        lines.append(f"| 均线位置5/144/233[事实]（前复权） | — | {_cell(c.get('ma_position_label', '—'))} |")
         lines.append("")
 
     # —— ④ PK 理由段 ——

@@ -1,4 +1,4 @@
-"""东方财富中证2000实时报价；只接受显式注册的指数，不替代股票行情源。"""
+"""东方财富指数行情和机构调研。报价只接受显式注册的指数。"""
 from __future__ import annotations
 
 import math
@@ -8,7 +8,17 @@ from datetime import date, datetime, time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from .base import DataProvider, DataResult, Timeliness
+from datetime import date as dt_date
+import logging
+import threading
+import time as clock
+from typing import Any
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from .base import Confidence, DataProvider, DataResult, DataType, Timeliness
 
 
 QUOTE_URL = "https://push2.eastmoney.com/api/qt/stock/get"
@@ -162,9 +172,146 @@ def _parse_quote(payload: object, code: str) -> dict:
     }
 
 
+logger = logging.getLogger(__name__)
+
+EASTMONEY_DATACENTER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+EASTMONEY_SURVEY_SOURCE = "eastmoney:RPT_ORG_SURVEYNEW"
+
+_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://data.eastmoney.com/",
+}
+
+_SURVEY_SUMMARY_COLUMNS = (
+    "SECURITY_CODE,SECURITY_NAME_ABBR,NOTICE_DATE,RECEIVE_START_DATE,"
+    "RECEIVE_END_DATE,SUM,RECEIVE_WAY_EXPLAIN,RECEIVE_PLACE,RECEPTIONIST"
+)
+_SURVEY_DETAIL_COLUMNS = (
+    f"{_SURVEY_SUMMARY_COLUMNS},RECEIVE_OBJECT,ORG_TYPE,INVESTIGATORS,NUMBERNEW"
+)
+
+_EM_LOCK = threading.Lock()
+_LAST_EM_TS = 0.0
+
+_SH_A_PREFIXES = ("600", "601", "603", "605", "688", "689")
+_SZ_A_PREFIXES = ("000", "001", "002", "003", "300", "301")
+_BJ_A_PREFIXES = ("43", "82", "83", "87", "88", "89", "92")
+
+
+def _infer_a_share_exchange(digits: str) -> str | None:
+    if digits.startswith(_BJ_A_PREFIXES):
+        return "BJ"
+    if digits.startswith(_SH_A_PREFIXES):
+        return "SH"
+    if digits.startswith(_SZ_A_PREFIXES):
+        return "SZ"
+    return None
+
+
+def _norm_iso_date(raw: str) -> str:
+    text = str(raw or "").strip()
+    if re.fullmatch(r"[0-9]{8}", text):
+        text = f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+    elif not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        raise ValueError(f"非法日期格式: {raw!r}（需要 YYYY-MM-DD 或 YYYYMMDD）")
+    dt_date.fromisoformat(text)
+    return text
+
+
+def _norm_a_code(raw: str) -> tuple[str, str]:
+    """将 A 股代码严格规范为 (6位纯数字, ts_code)，拦截跨所错配与非 A 股号段。"""
+    text = str(raw or "").strip().upper()
+    m_prefix = re.fullmatch(r"(SH|SZ|BJ)([0-9]{6})", text)
+    m_suffix = re.fullmatch(r"([0-9]{6})\.(SH|SZ|BJ|XSHG|XSHE)", text)
+    m_plain = re.fullmatch(r"([0-9]{6})", text)
+
+    explicit_exch: str | None = None
+    if m_prefix:
+        explicit_exch, digits = m_prefix.group(1), m_prefix.group(2)
+    elif m_suffix:
+        digits = m_suffix.group(1)
+        explicit_exch = {"SH": "SH", "XSHG": "SH", "SZ": "SZ", "XSHE": "SZ", "BJ": "BJ"}[m_suffix.group(2)]
+    elif m_plain:
+        digits = m_plain.group(1)
+    else:
+        raise ValueError(f"非法 6 位股票代码: {raw!r}")
+
+    inferred = _infer_a_share_exchange(digits)
+    if inferred is None:
+        raise ValueError(f"不支持的 A 股代码号段: {raw!r}")
+    if explicit_exch is not None and explicit_exch != inferred:
+        raise ValueError(f"交易所与代码号段冲突: {raw!r}（期望 {inferred}，实际 {explicit_exch}）")
+    return digits, f"{digits}.{inferred}"
+
+
+def _to_ts_code_from_digits(digits: str) -> str:
+    d = str(digits or "").strip()
+    if len(d) != 6 or not d.isdigit():
+        return d
+    exch = _infer_a_share_exchange(d)
+    return f"{d}.{exch}" if exch else d
+
+
+def _parse_em_day(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if len(text) < 10:
+        return ""
+    candidate = text[:10]
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", candidate):
+        return ""
+    try:
+        dt_date.fromisoformat(candidate)
+    except ValueError:
+        return ""
+    return candidate
+
+
+def _survey_count(raw: Any, field: str) -> int:
+    """机构数和分页计数只接受明确的非负整数。"""
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    if not re.fullmatch(r"[0-9]+", str(raw).strip()):
+        raise ValueError(f"调研{field}缺失或无效")
+    return int(raw)
+
+
+def _build_session() -> requests.Session:
+    session = requests.Session()
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        status=3,
+        status_forcelist=(429, 500, 502, 503, 504),
+        backoff_factor=0.5,
+        allowed_methods=frozenset({"GET"}),
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry, pool_connections=2, pool_maxsize=2)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    session.headers.update(_HEADERS)
+    return session
+
+
 class EastmoneyProvider(DataProvider):
     name = "eastmoney"
-    priority = 5
+    priority = 7
+
+    def __init__(self, config: dict | None = None):
+        super().__init__(config)
+        self.timeout: tuple[float, float] = (
+            float(self.config.get("connect_timeout", 5.0)),
+            float(self.config.get("read_timeout", 15.0)),
+        )
+        interval = float(self.config.get("min_interval", 0.35))
+        if not math.isfinite(interval) or interval < 0:
+            raise ValueError("min_interval 必须为非负有限数")
+        self.min_interval: float = interval
+        self.page_size: int = min(max(int(self.config.get("page_size", 500)), 50), 500)
 
     def initialize(self) -> bool:
         try:
@@ -176,7 +323,7 @@ class EastmoneyProvider(DataProvider):
         return True
 
     def get_capabilities(self) -> list[str]:
-        return ["get_realtime_quotes", "get_index_intraday_bars"]
+        return ["get_realtime_quotes", "get_index_intraday_bars", "get_institution_surveys"]
 
     def get_index_intraday_bars(self, index_code: str, start_date: str, end_date: str, *, period_minutes: int = 15,
                                 max_attempts: int = MAX_ATTEMPTS) -> DataResult:
@@ -282,3 +429,179 @@ class EastmoneyProvider(DataProvider):
                               error="全部东方财富指数无有效行情", note="; ".join(notes))
         return DataResult(data=quotes, source="eastmoney:quote", source_url=QUOTE_URL,
                           timeliness=Timeliness.REALTIME, note="; ".join(notes))
+
+    def _throttled_get(self, session: requests.Session, params: dict[str, Any]) -> dict[str, Any]:
+        global _LAST_EM_TS
+        with _EM_LOCK:
+            if self.min_interval > 0:
+                wait = self.min_interval - (clock.monotonic() - _LAST_EM_TS)
+                if wait > 0:
+                    clock.sleep(wait)
+            try:
+                resp = session.get(EASTMONEY_DATACENTER_URL, params=params, timeout=self.timeout)
+            finally:
+                _LAST_EM_TS = clock.monotonic()
+        if resp.status_code != 200:
+            raise RuntimeError(f"东财数据中心返回 HTTP {resp.status_code}")
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise RuntimeError("东财数据中心返回非 JSON 响应") from exc
+        if not isinstance(body, dict):
+            raise RuntimeError("东财数据中心响应格式异常")
+        # code == 9201 通常表示查询结果为空集，而非服务报错
+        if body.get("success") is False and body.get("code") != 9201:
+            raise RuntimeError(f"东财数据中心返回错误: {body.get('message') or body.get('code')}")
+        return body
+
+    def get_institution_surveys(
+        self,
+        start_date: str,
+        end_date: str,
+        *,
+        stock_code: str | None = None,
+        detail: bool = False,
+        limit: int = 2000,
+    ) -> DataResult:
+        """按公告日区间拉取机构调研记录（支持汇总模式与单票逐机构明细）。"""
+        try:
+            start_iso = _norm_iso_date(start_date)
+            end_iso = _norm_iso_date(end_date)
+            if start_iso > end_iso:
+                raise ValueError(f"start_date({start_iso}) 晚于 end_date({end_iso})")
+            if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 10000:
+                raise ValueError("limit 必须在 1..10000 之间")
+            code_digits = None
+            target_ts_code = None
+            if stock_code is not None and str(stock_code).strip():
+                code_digits, target_ts_code = _norm_a_code(stock_code)
+        except ValueError as exc:
+            return DataResult(data=None, source=EASTMONEY_SURVEY_SOURCE, error=str(exc))
+
+        filter_parts = ['(IS_SOURCE="1")']
+        if not detail:
+            filter_parts.append('(NUMBERNEW="1")')
+        if code_digits is not None:
+            filter_parts.append(f'(SECURITY_CODE="{code_digits}")')
+        filter_parts.append(f"(NOTICE_DATE>='{start_iso}')")
+        filter_parts.append(f"(NOTICE_DATE<='{end_iso}')")
+        filter_str = "".join(filter_parts)
+
+        sort_cols = (
+            "NOTICE_DATE,SECURITY_CODE,RECEIVE_START_DATE,NUMBERNEW"
+            if detail
+            else "NOTICE_DATE,SECURITY_CODE,RECEIVE_START_DATE"
+        )
+        sort_types = "-1,1,-1,1" if detail else "-1,1,-1"
+        columns = _SURVEY_DETAIL_COLUMNS if detail else _SURVEY_SUMMARY_COLUMNS
+        source_url = f"{EASTMONEY_DATACENTER_URL}?reportName=RPT_ORG_SURVEYNEW"
+
+        # 整次查询固定 pageSize，禁止动态缩小 pageSize 导致后端 (page-1)*pageSize 偏移错位
+        fixed_page_size = min(self.page_size, limit)
+
+        session = _build_session()
+        try:
+            collected: list[dict[str, Any]] = []
+            seen_raw_rows = 0
+            total_count = 0
+            pages = 1
+            page = 1
+            hit_limit = False
+
+            while page <= pages:
+                body = self._throttled_get(
+                    session,
+                    {
+                        "reportName": "RPT_ORG_SURVEYNEW",
+                        "columns": columns,
+                        "filter": filter_str,
+                        "sortColumns": sort_cols,
+                        "sortTypes": sort_types,
+                        "pageNumber": page,
+                        "pageSize": fixed_page_size,
+                    },
+                )
+                result = body.get("result")
+                if page == 1 and body.get("code") == 9201 and result is None:
+                    break
+                if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+                    raise ValueError("调研分页缺少有效数据列表")
+                batch = result["data"]
+                count = _survey_count(result.get("count"), "总数")
+                if page == 1 and count == 0 and not batch:
+                    break
+                page_count = _survey_count(result.get("pages"), "页数")
+                if not page_count or not batch or seen_raw_rows + len(batch) > count:
+                    raise ValueError("调研分页与总数不一致")
+                if page == 1:
+                    total_count, pages = count, page_count
+                elif (count, page_count) != (total_count, pages):
+                    raise ValueError("调研分页期间总数或页数变化")
+
+                for r in batch:
+                    if len(collected) >= limit:
+                        hit_limit = True
+                        break
+                    if not isinstance(r, dict):
+                        raise ValueError("调研行格式异常")
+                    seen_raw_rows += 1
+                    sec_code = str(r.get("SECURITY_CODE") or "").strip()
+                    if code_digits is not None and sec_code != code_digits:
+                        raise ValueError("调研证券与请求不符")
+                    notice_day = _parse_em_day(r.get("NOTICE_DATE"))
+                    if not notice_day or not (start_iso <= notice_day <= end_iso):
+                        raise ValueError("调研披露日期与请求不符")
+                    row: dict[str, Any] = {
+                        "code": sec_code,
+                        "ts_code": _to_ts_code_from_digits(sec_code),
+                        "name": str(r.get("SECURITY_NAME_ABBR") or "").strip(),
+                        "notice_date": notice_day,
+                        "survey_date": _parse_em_day(r.get("RECEIVE_START_DATE")),
+                        "survey_end": _parse_em_day(r.get("RECEIVE_END_DATE")),
+                        "org_count": _survey_count(r.get("SUM"), "机构数"),
+                        "survey_way": str(r.get("RECEIVE_WAY_EXPLAIN") or "").strip(),
+                        "place": str(r.get("RECEIVE_PLACE") or "").strip(),
+                        "receptionist": str(r.get("RECEPTIONIST") or "").strip(),
+                    }
+                    if detail:
+                        row["org_name"] = str(r.get("RECEIVE_OBJECT") or "").strip()
+                        row["org_type"] = str(r.get("ORG_TYPE") or "").strip()
+                        row["investigators"] = str(r.get("INVESTIGATORS") or "").strip()
+                    collected.append(row)
+
+                if hit_limit or len(collected) >= limit:
+                    break
+                if len(batch) < fixed_page_size:
+                    break
+                page += 1
+
+            truncated = total_count > seen_raw_rows
+            payload = {
+                "start_date": start_iso,
+                "end_date": end_iso,
+                "stock_code": target_ts_code,
+                "detail": detail,
+                "total_count": total_count,
+                "seen_raw_rows": seen_raw_rows,
+                "returned_count": len(collected),
+                "truncated": truncated,
+                "records": collected,
+            }
+            return DataResult(
+                data=payload,
+                source=EASTMONEY_SURVEY_SOURCE,
+                source_url=source_url,
+                data_type=DataType.FACT,
+                confidence=Confidence.HIGH,
+                timeliness=Timeliness.RECENT,
+                note="truncated=True 表示超过 limit 截断" if truncated else "",
+            )
+        except (ValueError, RuntimeError, requests.RequestException) as exc:
+            return DataResult(
+                data=None,
+                source=EASTMONEY_SURVEY_SOURCE,
+                source_url=source_url,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        finally:
+            session.close()

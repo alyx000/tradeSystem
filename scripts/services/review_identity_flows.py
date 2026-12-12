@@ -277,6 +277,15 @@ def build_identity_flows(manifest, raw, report_date, *, visual_context=None, mar
     from services.review_theme_visuals import theme_heatmap
     visuals = build_sector_visuals(raw, manifest, day, classification_date=classification) if high['status'] == 'complete' else {
         key: dict(gap) for key in ('sector_heatmap', 'sector_breadth', 'limit_timeline')}
+    if high['status'] == 'complete' and classification == day and (
+            sectors['status'] not in ('complete', 'partial') or
+            visuals['sector_heatmap']['status'] not in ('complete', 'partial')):
+        from services.review_archived_sector_visuals import recover_archived_sector_charts
+        recovered = recover_archived_sector_charts(market_snapshot, raw, manifest, day)
+        if sectors['status'] not in ('complete', 'partial') and recovered['sector_limits']['status'] in ('complete', 'partial'):
+            sectors = dict(recovered['sector_limits'], primary_failure=sectors.get('reason'))
+        if visuals['sector_heatmap']['status'] not in ('complete', 'partial') and recovered['sector_heatmap']['status'] in ('complete', 'partial'):
+            visuals['sector_heatmap'] = dict(recovered['sector_heatmap'], primary_failure=visuals['sector_heatmap'].get('reason'))
     themes = theme_heatmap(raw, manifest, day) if high['status'] == 'complete' else dict(gap)
     from services.review_chart_market import build_chart_market
     market = build_chart_market(market_snapshot, manifest, day)

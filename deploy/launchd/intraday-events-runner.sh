@@ -4,6 +4,17 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 read -r day weekday hour minute <<< "$(TZ=Asia/Shanghai /bin/date '+%F %u %H %M')"
+case "$weekday:$hour:$minute" in
+    [1-5]:09:15|[1-5]:09:20|[1-5]:09:21|[1-5]:09:24)
+        if [ "$minute" = "15" ]; then
+            ./scripts/project-python scripts/tools/theme_intraday_breadth.py --date "$day" --freeze --save --input-by launchd &
+            freeze_pid=$!
+            ./scripts/project-python scripts/tools/course_opening_auction.py --date "$day" --process-slot "09:$minute" --input-by launchd || auction_status=$?
+            wait "$freeze_pid" || echo "[intraday-events] 竞价前名单待补"
+            exit "${auction_status:-0}"
+        fi
+        exec ./scripts/project-python scripts/tools/course_opening_auction.py --date "$day" --process-slot "09:$minute" --input-by launchd ;;
+esac
 slot_minute=$((10#$minute / 10 * 10 + 2))
 # 唤醒合并时仅接受本槽前三分钟，不把旧任务补成历史采样。
 case "$weekday:$hour:$minute" in
@@ -16,10 +27,13 @@ if [ -f "$HOME/.config/tradeSystem.env" ]; then
     source "$HOME/.config/tradeSystem.env"
 fi
 set +a
-echo "[intraday-events] 计划 ${planned}；DingTalk token=${DINGTALK_WEBHOOK_TOKEN:+set} secret=${DINGTALK_WEBHOOK_SECRET:+set}"
+echo "[intraday-events] 计划 $planned；DingTalk token=${DINGTALK_WEBHOOK_TOKEN:+set} secret=${DINGTALK_WEBHOOK_SECRET:+set}"
 # 同槽采样并行发起，各自记录实际收到行情的时间。
 ./scripts/project-python scripts/tools/intraday_events.py --interval-minutes 10 --push --input-by launchd --scheduled-at "$planned" &
 market_pid=$!
+printf -v course_slot '%s:%02d' "$hour" "$slot_minute"
+./scripts/project-python scripts/tools/course_board_events.py --date "$day" --live-slot "$course_slot" --input-by launchd &
+board_pid=$!
 ./scripts/project-python scripts/tools/theme_catalysts.py --scheduled-at "$planned" --input-by launchd &
 catalyst_pid=$!
 ./scripts/project-python scripts/tools/course_cross_market.py --scheduled-at "$planned" --input-by launchd &
@@ -42,6 +56,10 @@ catalyst_exit=0
 cross_market_exit=0
 etf_exit=0
 wait "$market_pid" || market_exit=$?
+./scripts/project-python scripts/tools/theme_intraday_breadth.py --date "$day" --live-slot "$course_slot" --input-by launchd --save &
+breadth_pid=$!
+wait "$board_pid" || echo "[intraday-events] 封板事件来源缺失"
+wait "$breadth_pid" || echo "[intraday-events] 时槽题材扩散缺失"
 wait "$catalyst_pid" || catalyst_exit=$?
 wait "$cross_market_pid" || cross_market_exit=$?
 wait "$etf_pid" || etf_exit=$?

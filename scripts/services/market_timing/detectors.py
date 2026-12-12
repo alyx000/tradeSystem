@@ -5,11 +5,13 @@ closes[-1] = 今日）；每根含 {trade_date, open, high, low, close, vol, ...
 
 两组检测：
   ① 时间周期：find_swing_pivot → fib_day_count → fib_turning_point → count_resonance
-  ② 底分型：is_bottom_fractal（成型）+ is_breakout_confirm（放量中阳确认）
+  ② 日线底分型：is_bottom_fractal（成型）+ is_breakout_confirm（放量中阳确认）
 
 全部返回结构化 dict（含判断依据），方便渲染层标 [判断] 并解释，守红线不出价位/不给方向。
 """
 from __future__ import annotations
+
+import math
 
 from . import constants as C
 
@@ -19,6 +21,26 @@ def ma(values: list[float], n: int) -> float | None:
     if n <= 0 or len(values) < n:
         return None
     return sum(values[-n:]) / n
+
+
+def is_volume_up(bars: list[dict]) -> bool:
+    """当日放量：当日量 ≥ 前 5 日均量 × FRACTAL_VOLUME_RATIO。
+
+    底分型确认（is_breakout_confirm）与周/月均线事件（ma_state）共用此口径——
+    单点定义，避免倍数/窗口调整时漏改其中一处。
+    """
+    if len(bars) < 6:
+        return False
+    try:
+        vols = [float(b.get("vol")) for b in bars[-6:]]
+    except (TypeError, ValueError):
+        return False
+    # 指数交易日成交量应为正数；缺失/NaN/0 不得按 0 参与均值，否则会压低基线并
+    # 把普通量能误判为「放量确认」。数据不完整时宁可不给 qualifier。
+    if any(not math.isfinite(v) or v <= 0 for v in vols):
+        return False
+    prev_avg = ma(vols[:-1], 5)
+    return bool(prev_avg and vols[-1] >= prev_avg * C.FRACTAL_VOLUME_RATIO)
 
 
 def _body_pct(bar: dict) -> float | None:
@@ -110,7 +132,7 @@ def is_bottom_fractal(bars: list[dict]) -> tuple[bool, dict]:
         "low_price": mid["low"],
         "left_high": left["high"],
         "right_high": right["high"],
-        "right_date": right["trade_date"],   # 底分型右沿日：确认必须晚于此日（时序门）
+        "right_date": right["trade_date"],   # 底分型右沿日：确认不得早于此日（右沿自身可确认）
     }
 
 
@@ -138,7 +160,8 @@ def evaluate_fractal_status(bars: list[dict]) -> dict:
     """从 bars **无状态**推导最近底分型的当前状态（none/forming/confirmed/invalid）。
 
     不依赖历史落库行 → 对漏跑/跳过/dry_run/重跑均健壮（同一 bars 必得同一状态，
-    数据缺口不会把一次确认永久漏记）。自底分型右沿之后按时间顺序推进：
+    数据缺口不会把一次确认永久漏记）。从底分型右沿起按时间顺序推进：
+      - 右沿 K 线自身满足确认条件时，可在三 K 结构完成当日确认
       - 先跌破结构低点 → invalid（终态）
       - 否则首次满足放量中阳突破前高 → confirmed
       - 都没有 → forming
@@ -149,7 +172,7 @@ def evaluate_fractal_status(bars: list[dict]) -> dict:
         return {"status": "none", "low_date": None, "low_price": None, "confirm_date": None,
                 "left_high": None, "right_high": None, "right_date": None}
     status, confirm_date = "forming", None
-    for j in range(f["right_index"] + 1, len(bars)):
+    for j in range(f["right_index"], len(bars)):
         if bars[j]["close"] < f["low_price"]:
             status = "invalid"
             break
@@ -175,23 +198,20 @@ def is_breakout_confirm(bars: list[dict]) -> tuple[bool, dict]:
         return False, {"reason": "insufficient_history"}
     today = bars[-1]
     closes = [b["close"] for b in bars]
-    vols = [b.get("vol") or 0.0 for b in bars]
     ma5_today = ma(closes, 5)
     ma5_prev = ma(closes[:-1], 5)
-    ma5_vol_prev = ma(vols[:-1], 5)
 
     body = _body_pct(today)
     is_mid_yang = body is not None and body >= C.MID_YANG_MIN_PCT
-    is_volume_up = bool(ma5_vol_prev and ma5_vol_prev > 0
-                        and (today.get("vol") or 0.0) >= ma5_vol_prev * C.FRACTAL_VOLUME_RATIO)
+    volume_up = is_volume_up(bars)
     above_ma5 = ma5_today is not None and today["close"] > ma5_today
     ma5_turning = ma5_today is not None and ma5_prev is not None and ma5_today > ma5_prev
 
-    ok = bool(is_mid_yang and is_volume_up and above_ma5 and ma5_turning)
+    ok = bool(is_mid_yang and volume_up and above_ma5 and ma5_turning)
     return ok, {
         "mid_yang": is_mid_yang,
         "body_pct": body,
-        "volume_up": is_volume_up,
+        "volume_up": volume_up,
         "above_ma5": above_ma5,
         "ma5": ma5_today,
         "ma5_turning": ma5_turning,
@@ -200,11 +220,9 @@ def is_breakout_confirm(bars: list[dict]) -> tuple[bool, dict]:
 
 def is_fractal_confirmed(bars: list[dict], fractal: dict) -> tuple[bool, dict]:
     """底分型确认：在已成型底分型(fractal)基础上，今日同时满足
-      ① 时序：今日(bars[-1])必须**晚于** fractal 右沿日（底分型在更早的窗口成型，
-         确认是其后某日的突破；用同一 bars 既成型又确认是误用——right_high=今日最高、
-         close≤high 会让突破前高永不可达，故显式判否而非静默漏报）
+      ① 时序：今日(bars[-1])不得早于 fractal 右沿日；右沿 K 线可直接完成确认
       ② 放量中阳突破 MA5 + MA5 拐头（is_breakout_confirm）
-      ③ 突破前高：收盘 > max(left_high, right_high)（消费 is_bottom_fractal 返回的前高）
+      ③ 突破前高：右沿当日突破左侧 K 高点；后续日则突破左右两侧 K 的较高点
       ④ 结构未破：收盘 > 底分型低点（跌破则 invalid 而非确认）
     返回 (bool, detail)。
     """
@@ -216,11 +234,15 @@ def is_fractal_confirmed(bars: list[dict], fractal: dict) -> tuple[bool, dict]:
         return False, {"reason": "missing_fractal_right_date"}
     if today_date is None:
         return False, {"reason": "missing_today_date"}
-    if today_date <= right_date:
-        return False, {"reason": "confirm_not_after_fractal", "today": today_date, "right_date": right_date}
+    if today_date < right_date:
+        return False, {"reason": "confirm_before_fractal_right", "today": today_date, "right_date": right_date}
     ok_breakout, det = is_breakout_confirm(bars)
     close = today.get("close")
-    highs = [h for h in (fractal.get("left_high"), fractal.get("right_high")) if h is not None]
+    # 右沿 K 自身就是确认候选时，不能拿它自己的 high 当「前高」要求 close 突破；
+    # 合法 OHLC 恒有 close<=high，会让同日确认永不可达。若右沿未确认，后续 K 才需
+    # 同时越过已经完成的左右两根 K 的较高点。
+    high_keys = ("left_high",) if today_date == right_date else ("left_high", "right_high")
+    highs = [fractal.get(key) for key in high_keys if fractal.get(key) is not None]
     prior_high = max(highs) if highs else None
     low = fractal.get("low_price")
     broke_prior_high = bool(prior_high is not None and close is not None and close > prior_high)

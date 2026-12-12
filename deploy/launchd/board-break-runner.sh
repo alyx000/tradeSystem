@@ -40,4 +40,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') board-break daily start ====="
 #    看到 =set 表示注入成功；=（空）表示对应 env 未 source 到该变量。
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} ANTIGRAVITY_BIN=${ANTIGRAVITY_BIN:+set} AGY_BIN=${AGY_BIN:+set} LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:+set}"
 
-exec ./scripts/project-python scripts/main.py board-break daily "$@"
+exec ./scripts/project-python scripts/main.py board-break daily --input-by launchd "$@"

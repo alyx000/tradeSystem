@@ -113,6 +113,7 @@ def test_calendar_loader_readonly_and_requires_every_natural_day():
 
 def test_service_expired_manual_archives_without_changing_confirmation(monkeypatch):
     monkeypatch.setattr(service,"load_history",lambda *a,**k: {"target_ok":True,"coverage":{},"missing_dates":[],"errors":[]})
+    monkeypatch.setattr(service,"load_current_height",lambda *a: {"source_status":"complete"})
     monkeypatch.setattr(service,"load_tracking_calendar",lambda *a: calendar())
     old=row(manual_confirmed=True,manual_last_seen_date="2026-09-01",last_limit_up_date=None)
     monkeypatch.setattr(service,"discover_lifecycles",lambda *a: {"promoted":[old],"height_breakthrough":{"status":"none"},"current_limit_up_codes":set(),"current_down_codes":set(),"candidates":[]})
@@ -140,6 +141,7 @@ def test_current_peak_not_archived_even_with_deep_intraday_drawdown():
 
 def test_service_today_single_limit_is_classified_before_archiving(monkeypatch):
     monkeypatch.setattr(service,"load_history",lambda *a,**k: {"target_ok":True,"coverage":{},"missing_dates":[],"errors":[]})
+    monkeypatch.setattr(service,"load_current_height",lambda *a: {"source_status":"complete"})
     monkeypatch.setattr(service,"load_tracking_calendar",lambda *a: calendar())
     old=row(last_limit_up_date="2026-09-01")
     monkeypatch.setattr(service,"discover_lifecycles",lambda *a: {"promoted":[old],"height_breakthrough":{"status":"none"},"current_limit_up_codes":{old["code"]},"current_down_codes":set(),"candidates":[]})

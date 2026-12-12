@@ -1,3 +1,4 @@
+import datetime
 import sqlite3
 
 import pytest
@@ -99,6 +100,7 @@ class _Reg:
         if cap in {
             "is_trade_day", "get_concept_moneyflow_ths",
             "get_stock_concept_memberships", "get_stock_sw_industry_map",
+            "get_stock_adj_factor_range",
         }:
             return _R(error="源失败")
         raise AssertionError(f"unexpected capability: {cap}")
@@ -112,10 +114,11 @@ def _mk_conn():
     return conn
 
 
-def _scan1():
+def _scan1(pre_close=10.0):
+    """pre_close 默认等于 _RegLongHistory 的 T-1 收盘(10.0) → 未除权。"""
     return {"candidates": [{"code": "600001.SH", "name": "测试股", "pct_chg": 8.0,
                             "price": 12.0, "amount_yi": 25.0, "is_limit_up": False,
-                            "close_pos": 0.8, "amplitude": 5.0}]}
+                            "close_pos": 0.8, "amplitude": 5.0, "pre_close": pre_close}]}
 
 
 def test_build_fact_cards_degrades_without_crash():
@@ -151,6 +154,8 @@ class _RegPos:
         if cap == "get_stock_daily_range":
             return _R([{"trade_date": "2026-07-10", "close": 10.0, "high": 10.2,
                         "amount": 1e5, "pct_chg": 3.0}])
+        if cap == "get_stock_adj_factor_range":
+            return _R([{"trade_date": "2026-07-10", "adj_factor": 1.0}])
         raise AssertionError(f"unexpected capability: {cap}")
 
 
@@ -821,3 +826,107 @@ def test_index_context_bounded_by_ref_date(monkeypatch):
     cards = scorer.build_fact_cards(conn, _Rreg(), _scan1(), params={"date": "2026-07-13"})
     assert "T1指数" in cards[0]["index_context"]    # 用了 ≤prev 的 07-10
     assert "未来指数" not in cards[0]["index_context"]  # 未来的 07-13 被排除
+
+
+# ── 5/144/233 均线位置（盘中：历史收盘 + 实时价）──
+
+class _RegLongHistory:
+    """提供 240 根历史日线，供 MA233 计算；其余维度降级。"""
+    def __init__(self, close=10.0, ex_div_on_scan_day=False):
+        self.close = close
+        self.requested_start = None
+        self.ex_div_on_scan_day = ex_div_on_scan_day
+
+    def call(self, cap, *a):
+        if cap == "get_stock_daily_range":
+            self.requested_start = a[1]
+            # 末根 = prev_date(2026-07-12) 往前逐日回溯 240 天，ISO 日期格式（与生产 provider 一致）
+            end = datetime.date.fromisoformat("2026-07-12")
+            return _R([{"trade_date": (end - datetime.timedelta(days=239 - i)).isoformat(),
+                        "close": self.close, "high": self.close + 0.2,
+                        "low": self.close - 0.2,   # apply_qfq 要求 close/high/low 齐全
+                        "amount": 1e5, "pct_chg": 1.0} for i in range(240)])
+        if cap == "get_stock_adj_factor_range":
+            end = datetime.date.fromisoformat("2026-07-12")
+            # 只到 T-1：真实盘中 14:40 时 T 日 adj_factor 尚未发布，桩必须复现这一点，
+            # 否则「生产恒降级」的缺陷会被测试掩盖（/code-review 抓到过一次）。
+            return _R([{"trade_date": (end - datetime.timedelta(days=239 - i)).isoformat(),
+                        "adj_factor": 1.0} for i in range(240)])
+        if cap in {"is_trade_day", "get_concept_moneyflow_ths",
+                   "get_stock_concept_memberships", "get_stock_sw_industry_map"}:
+            return _R(error="源失败")
+        raise AssertionError(f"unexpected capability: {cap}")
+
+
+def test_ma_position_labels_live_price_above_all_lines():
+    reg = _RegLongHistory(close=10.0)  # 候选实时价 12.0 > 所有均线
+    cards = scorer.build_fact_cards(_mk_conn(), reg, _scan1(), params={"date": "2026-07-13"})
+    assert cards[0]["ma_position_label"] == "5↑ 144↑ 233↑"
+    assert cards[0]["ma_position"]["ma233"]["above"] is True
+
+
+def test_ma_position_fetch_uses_long_window():
+    """扩窗必须真的落到 provider 请求上，否则 MA233 永远样本不足。"""
+    reg = _RegLongHistory()
+    scorer.build_fact_cards(_mk_conn(), reg, _scan1(), params={"date": "2026-07-13"})
+    assert reg.requested_start is not None
+    assert reg.requested_start < "2026-01-01"  # 340 自然日窗口必然跨年
+
+
+def test_ma_position_unknown_when_history_failed():
+    cards = scorer.build_fact_cards(_mk_conn(), _Reg(), _scan1(), params={"date": "2026-07-13"})
+    assert cards[0]["ma_position_label"] in {"—", "5↑ 144· 233·"}  # 单根历史 → 至多 ma5 未知
+
+
+def test_short_window_indicators_unchanged_by_long_fetch():
+    """扩窗后原有短窗指标（近5日涨幅）口径不变：240 根全 10.0 → 涨幅由实时价决定。"""
+    reg = _RegLongHistory(close=10.0)
+    cards = scorer.build_fact_cards(_mk_conn(), reg, _scan1(), params={"date": "2026-07-13"})
+    assert cards[0]["gain5"] == pytest.approx(20.0)  # 12.0 / 10.0 - 1
+
+
+def test_ma_position_not_in_pk_fact_fields():
+    """展示项不得进 LLM PK 输入契约（对齐 board-break 的同款锁）。"""
+    fields = getattr(tail_pk, "_FACT_FIELDS", ())
+    assert "ma_position" not in fields and "ma_position_label" not in fields
+
+
+def test_ma_position_missing_when_live_price_absent():
+    """实时价缺失 → 均线位置标缺失，不拿 T-1 收盘冒充 14:40 盘中位置。"""
+    reg = _RegLongHistory(close=10.0)
+    scan = {"candidates": [{"code": "600001.SH", "name": "测试股", "pct_chg": 8.0,
+                            "price": None, "amount_yi": 25.0, "is_limit_up": False,
+                            "close_pos": 0.8, "amplitude": 5.0}]}
+    cards = scorer.build_fact_cards(_mk_conn(), reg, scan, params={"date": "2026-07-13"})
+    assert cards[0]["ma_position_label"] == "—"
+    assert cards[0]["ma_above"] is None   # 既有降级列，两者须一致不矛盾
+
+
+def test_ma_position_missing_when_ex_dividend_on_scan_day():
+    """扫描日当天除权 → 历史均线在 T-1 坐标、实时价在 T 日坐标，不可比 → 标 —。
+
+    除权探针是实时快照的 pre_close（除权日=除权后参考价），**不是** T 日 adj_factor
+    ——后者盘中尚未发布，若以它为前提，生产环境会 100% 降级。
+    """
+    reg = _RegLongHistory(close=10.0)
+    scan = _scan1(pre_close=5.0)          # 昨收 5.0 != T-1 收盘 10.0 → 当日除权
+    cards = scorer.build_fact_cards(_mk_conn(), reg, scan, params={"date": "2026-07-13"})
+    assert cards[0]["ma_position_label"] == "—"
+
+
+def test_ma_position_works_without_scan_day_adj_factor():
+    """回归锁：T 日复权因子不可得（盘中真实情形）时仍须给出标注，不得恒降级。"""
+    reg = _RegLongHistory(close=10.0)     # 因子桩只到 T-1
+    cards = scorer.build_fact_cards(_mk_conn(), reg, _scan1(), params={"date": "2026-07-13"})
+    assert cards[0]["ma_position_label"] == "5↑ 144↑ 233↑"
+
+
+def test_ma_position_includes_live_price_in_window():
+    """MA 窗口含当日实时价（对齐看盘软件与 board-break/trend-leader 的含当日口径）。
+
+    历史 240 根全 10.0、实时价 12.0：若不含当日，MA5=10.0；含当日则 MA5=(10*4+12)/5=10.4。
+    两种口径都是 12>MA 故标 ↑，因此断言 value 而非箭头才能真正锁住窗口。
+    """
+    reg = _RegLongHistory(close=10.0)
+    cards = scorer.build_fact_cards(_mk_conn(), reg, _scan1(), params={"date": "2026-07-13"})
+    assert cards[0]["ma_position"]["ma5"]["value"] == pytest.approx(10.4)

@@ -21,8 +21,8 @@ from .config import (
     BASIS_WINDOW,
     HYSTERESIS_PP,
     INVALIDATE_WEEKS,
+    KEY_VERSIONS,
     LADDER_RUNGS,
-    LOGIC_VERSION,
     MA_SPREAD_MAX,
     WARMUP_WEEKS,
 )
@@ -40,8 +40,10 @@ class Event:
     facts: dict = field(default_factory=dict)
 
 
-def _v(suffix: str) -> str:
-    return f"v{LOGIC_VERSION}:{suffix}"
+def _v(family: str, suffix: str) -> str:
+    """事件键 = v{该族版本}:{suffix}。族版本独立(config.KEY_VERSIONS)——改一族口径
+    不得让另两族的旧账本键失效(否则 ladder/scarcity 的 active 事件会被重推)。"""
+    return f"v{KEY_VERSIONS[family]}:{suffix}"
 
 
 # ── ① 红利买入触发：回撤 episode ────────────────────────────────
@@ -51,8 +53,20 @@ def drawdown_events(code: str, closes: list[dict],
                     basis_window: int = BASIS_WINDOW) -> tuple[dict, list[Event]]:
     """closes：升序 [{"date","close"}]。返回 (状态快照, 事件列表)。
 
-    对每档 B：episode = 从穿越日（dd>=B 且前日 dd<B）到首个 **dd < B−HYSTERESIS_PP**
-    日的连续区间（退出迟滞：贴线抖动 [B−2,B) 不算修复，同一轮回撤不拆多次事件）。
+    对每档 B：episode = 从穿越日（dd>=B 且前日 dd<B）到首个同时满足
+    **dd < B−HYSTERESIS_PP** 且 **滚动高点已刷新**（basis_date 不再是进入时那个）
+    日的连续区间。两道退出门各治一类噪音：
+
+    - 迟滞（HYSTERESIS_PP）挡贴线抖动：dd 在 [B−2,B) 来回穿不算修复。
+    - 基准刷新门挡"读数变浅但这轮回撤没结束"：分母锁在同一个高点时，反弹只是让
+      dd 数字好看，价格并未做出新的参考高点。实证（用户 2026-07-25 提出）：银行指数
+      2025-11-11 判离开、22 个交易日后 2025-12-10 又进入，中间最浅仅 7.14%，
+      基准全程锁在 2025-07-10 的 4670.31——同一轮回撤被拆成两个 episode。
+      5 年回测：12 → 8 次，≤45 天的再进入 6 → 3 次。
+
+    门有界不会让 episode 永挂：进入时的 basis_date 最多在窗口内停留 basis_window
+    个交易日，滚出后基准必然换人。
+
     enter 键 = drawdown:{code}:{B}:{crossing_date}，active=episode 至序列末未关闭；
     exit 键 = drawdown_recovered:... 同 crossing_date，episode 至多一次。
     """
@@ -71,35 +85,45 @@ def drawdown_events(code: str, closes: list[dict],
     bucket_state: dict[str, dict] = {}   # str 键:json round-trip 后 int 键会变字符串,统一 str 消歧
     for b in sorted(buckets):
         open_enter: "Event | None" = None   # 持有对象引用,exit 时直接置位,免全量扫描
+        entry_basis_date = ""               # 进入时的滚动高点日,退出须已换人
         for i in range(n):
             above = dd[i] >= b
             prev_above = dd[i - 1] >= b if i > 0 else False
-            recovered = dd[i] < b - HYSTERESIS_PP   # 退出迟滞:贴线抖动不算修复
+            # 两道退出门:迟滞挡贴线抖动,基准刷新挡"读数变浅但这轮回撤未结束"
+            recovered = (dd[i] < b - HYSTERESIS_PP
+                         and basis_date[i] != entry_basis_date)
             if above and not prev_above and open_enter is None:
                 crossing = closes[i]["date"]
+                entry_basis_date = basis_date[i]
                 open_enter = Event(
-                    key=_v(f"drawdown:{code}:{b}:{crossing}"),
+                    key=_v("drawdown", f"drawdown:{code}:{b}:{crossing}"),
                     kind="enter", parent_key=None, occurred_date=crossing,
                     active=True,   # 先置 True，episode 关闭时改 False
                     title=f"{code} 回撤触及 {b}% 档",
-                    facts={"bucket": b, "crossing_date": crossing},
+                    facts={"bucket": b, "crossing_date": crossing,
+                           "entry_basis_date": entry_basis_date},
                 )
                 events.append(open_enter)
             elif recovered and open_enter is not None:
                 open_enter.active = False
                 crossing = open_enter.facts["crossing_date"]
                 events.append(Event(
-                    key=_v(f"drawdown_recovered:{code}:{b}:{crossing}"),
+                    key=_v("drawdown", f"drawdown_recovered:{code}:{b}:{crossing}"),
                     kind="exit", parent_key=open_enter.key,
                     occurred_date=closes[i]["date"], active=True,
-                    title=f"{code} 回撤收窄至 {b - HYSTERESIS_PP}% 内(本轮 {b}% 档结束)",
+                    title=f"{code} 回撤收窄至 {b - HYSTERESIS_PP}% 内且高点已刷新"
+                          f"(本轮 {b}% 档结束)",
                     facts={"bucket": b, "crossing_date": crossing,
-                           "recovered_date": closes[i]["date"]},
+                           "recovered_date": closes[i]["date"],
+                           "entry_basis_date": entry_basis_date,
+                           "recovered_basis_date": basis_date[i]},
                 ))
                 open_enter = None
+                entry_basis_date = ""
         bucket_state[str(b)] = {
             "in_episode": open_enter is not None,
             "crossing_date": open_enter.facts["crossing_date"] if open_enter else None,
+            "entry_basis_date": entry_basis_date or None,
         }
 
     snap = {
@@ -144,7 +168,7 @@ def ladder_events(position_key: str, name: str, entry_price: float,
             continue
         max_rung = max(max_rung, r)
         events.append(Event(
-            key=_v(f"ladder:{position_key}:{r}"),
+            key=_v("ladder", f"ladder:{position_key}:{r}"),
             kind="enter", parent_key=None, occurred_date=first_touch,
             active=True,
             title=f"{name} 价格涨幅触及 +{r}% 档",
@@ -166,8 +190,8 @@ def ladder_events(position_key: str, name: str, entry_price: float,
                 break
         if pull_date is not None:
             events.append(Event(
-                key=_v(f"ladder_pullback:{position_key}"),
-                kind="exit", parent_key=_v(f"ladder:{position_key}:{top}"),
+                key=_v("ladder", f"ladder_pullback:{position_key}"),
+                kind="exit", parent_key=_v("ladder", f"ladder:{position_key}:{top}"),
                 occurred_date=pull_date, active=True,
                 title=f"{name} 冲高回落至 +{top}% 档内",
                 facts={"top_rung": top, "pullback_date": pull_date,
@@ -219,7 +243,7 @@ def scarcity_replay(code: str, weeks: list[dict]) -> tuple[dict, list[Event]]:
             state = "signaled"
             fail_streak = 0
             open_signal = Event(
-                key=_v(f"scarcity_signal:{code}:{weeks[i]['week_end']}"),
+                key=_v("scarcity", f"scarcity_signal:{code}:{weeks[i]['week_end']}"),
                 kind="enter", parent_key=None,
                 occurred_date=weeks[i]["week_end"], active=True,
                 title=f"{code} 周线波段进入条件成立（粘合+MACD 上零轴）",
@@ -237,7 +261,7 @@ def scarcity_replay(code: str, weeks: list[dict]) -> tuple[dict, list[Event]]:
                     fail_streak = 0
                     open_signal.active = False
                     events.append(Event(
-                        key=_v(f"scarcity_invalidated:{code}:{weeks[i]['week_end']}"),
+                        key=_v("scarcity", f"scarcity_invalidated:{code}:{weeks[i]['week_end']}"),
                         kind="exit", parent_key=open_signal.key,
                         occurred_date=weeks[i]["week_end"], active=True,
                         title=f"{code} 周线条件失效（连续 {INVALIDATE_WEEKS} 周不满足）",

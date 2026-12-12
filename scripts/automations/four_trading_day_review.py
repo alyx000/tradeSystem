@@ -21,6 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUN_TZ = ZoneInfo("Asia/Shanghai")
 PUSH_STATUS_HEADING = "## 钉钉推送状态"
 DINGTALK_PUSH_PAUSED = True
+DEFAULT_WINDOW_DAYS = 2
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -40,6 +41,7 @@ def _run_json(cmd: list[str]) -> Any:
 
 
 def _report_path(run_date: date) -> Path:
+    # Keep the legacy path for archived reports and the same-day send lock.
     return PROJECT_ROOT / "tmp" / "daily-trade-reviews" / (
         f"{run_date.isoformat()}-four-trading-day-review.md"
     )
@@ -607,6 +609,7 @@ def _format_anomaly_line(thesis_anomaly_rows: list[dict[str, Any]]) -> str:
 
 def _review_question_lines(
     *,
+    window_days: int,
     realized_events_current: list[dict[str, Any]],
     thesis_anomaly_rows: list[dict[str, Any]],
     same_day_flip_n: int,
@@ -630,7 +633,7 @@ def _review_question_lines(
     if same_day_flip_n or next_trade_day_flip_n:
         questions.append(f"- 快进快出：同日{same_day_flip_n}/隔日{next_trade_day_flip_n}，核对是否由主线变化触发。")
     fallback_questions = [
-        "- 数据完整性：核对 4 个交易日的券商流水是否均已导入。",
+        f"- 数据完整性：核对 {window_days} 个交易日的券商流水是否均已导入。",
         "- 思路一致性：核对未闭环线索与 thesis 状态是否一致。",
         "- 交易节奏：核对净现金流变化与实际仓位变化是否一致。",
     ]
@@ -643,6 +646,7 @@ def _review_question_lines(
 
 def _build_dingtalk_summary(
     *,
+    window_days: int,
     current_start: str,
     current_end: str,
     current_raw_row_n: int,
@@ -684,7 +688,7 @@ def _build_dingtalk_summary(
             for name, delta in sorted(change_candidates, key=lambda x: abs(x[1]), reverse=True)[:3]
         ]
     if not change_lines:
-        change_lines = ["- 样本不足：缺少上一组 4 个交易日可比窗口。"]
+        change_lines = [f"- 样本不足：缺少上一组 {window_days} 个交易日可比窗口。"]
 
     day_lines = []
     for summary in current_day_summaries:
@@ -711,6 +715,7 @@ def _build_dingtalk_summary(
         str(c["stock_code"]) for c in sorted(unclosed_clues, key=lambda x: -float(x.get("shares") or 0.0))[:5]
     )
     review_lines = _review_question_lines(
+        window_days=window_days,
         realized_events_current=realized_events_current,
         thesis_anomaly_rows=thesis_anomaly_rows,
         same_day_flip_n=same_day_flip_n,
@@ -718,7 +723,7 @@ def _build_dingtalk_summary(
     )
 
     lines = [
-        f"### 4日复盘｜{current_start}~{current_end}",
+        f"### {window_days}日复盘｜{current_start}~{current_end}",
         "",
         "### 核心",
         (
@@ -1638,24 +1643,34 @@ class Lot:
     thesis_id: Optional[int]
 
 
-def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[str, Any]:
+def generate(
+    *, run_date: date, account: str, limit: int, push: bool,
+    window_days: int = DEFAULT_WINDOW_DAYS,
+    tzzb_input_by: str | None = None,
+) -> dict[str, Any]:
+    if window_days not in (2, 4):
+        raise ValueError("交易日窗口仅支持 2 或 4 天")
     run_date_str = run_date.isoformat()
 
-    last9 = _try_get_last_n_trade_days(9, run_date)
-    if last9 is None or len(last9) < 9:
-        raise RuntimeError("交易日历不可用或不足 9 个开放日，拒绝按有流水日期近似")
-    current4 = last9[-4:]
-    prev4 = last9[-8:-4]
+    # Two adjacent windows, plus one preceding session for day-to-day comparisons.
+    required_days = 2 * window_days + 1
+    calendar_days = _try_get_last_n_trade_days(required_days, run_date)
+    if calendar_days is None or len(calendar_days) < required_days:
+        raise RuntimeError(
+            f"交易日历不可用或不足 {required_days} 个开放日，拒绝按有流水日期近似"
+        )
+    current_days = calendar_days[-window_days:]
+    previous_days = calendar_days[-2 * window_days:-window_days]
 
-    current_start, current_end = current4[0], current4[-1]
-    prev_start, prev_end = (prev4[0], prev4[-1]) if prev4 else (None, None)
-    trade_day_idx = _trade_day_index(last9)
+    current_start, current_end = current_days[0], current_days[-1]
+    prev_start, prev_end = (previous_days[0], previous_days[-1]) if previous_days else (None, None)
+    trade_day_idx = _trade_day_index(calendar_days)
     prior_day_by_day = (
-        {last9[i]: last9[i - 1] for i in range(1, len(last9))}
+        {calendar_days[i]: calendar_days[i - 1] for i in range(1, len(calendar_days))}
     )
     weak_snapshot_days = {
         prior_day_by_day[trade_day]
-        for trade_day in current4
+        for trade_day in current_days
         if trade_day in prior_day_by_day
     }
     holding_snapshots = _load_holding_snapshots(weak_snapshot_days)
@@ -1671,7 +1686,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
 
     window_raw_rows = _run_json(
         [
-            "python3",
+            sys.executable,
             "scripts/main.py",
             "executions",
             "list",
@@ -1688,8 +1703,8 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     ) or []
     window_truncated = len(window_raw_rows) >= limit
     window_rows = _collapse_split_plus_summary_rows(window_raw_rows)
-    current_day_set = set(current4)
-    prev_day_set = set(prev4)
+    current_day_set = set(current_days)
+    prev_day_set = set(previous_days)
     current_raw_row_n = sum(
         1 for row in window_raw_rows if row.get("biz_date") in current_day_set
     )
@@ -1700,7 +1715,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     fifo_start = (run_date - timedelta(days=180)).isoformat()
     fifo_raw_rows = _run_json(
         [
-            "python3",
+            sys.executable,
             "scripts/main.py",
             "executions",
             "list",
@@ -1719,7 +1734,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     fifo_rows = _collapse_split_plus_summary_rows(fifo_raw_rows)
 
     theses = _run_json(
-        ["python3", "scripts/main.py", "db", "thesis-list", "--account", account, "--json"]
+        [sys.executable, "scripts/main.py", "db", "thesis-list", "--account", account, "--json"]
     ) or []
     thesis_by_id = {t.get("id"): t for t in theses if t.get("id") is not None}
 
@@ -1784,8 +1799,8 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
             "actions": actions,
         }
 
-    current_day_summaries = [compute_day_summary(d) for d in current4]
-    prev_day_summaries = [compute_day_summary(d) for d in prev4] if prev4 else []
+    current_day_summaries = [compute_day_summary(d) for d in current_days]
+    prev_day_summaries = [compute_day_summary(d) for d in previous_days] if previous_days else []
 
     def agg_summaries(summaries: list[dict[str, Any]]) -> dict[str, float]:
         return {
@@ -1883,7 +1898,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
                 buy_thesis_ids.add(lot.thesis_id)
 
         if remaining > 1e-9:
-            if r.get("biz_date") in current4:
+            if r.get("biz_date") in current_days:
                 unmatched_sells_current.append({"row": r, "unmatched_shares": remaining})
             continue
 
@@ -1898,9 +1913,9 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
             "buy_thesis_ids": sorted(buy_thesis_ids),
             "buy_dates": sorted(set(matched_buy_dates)),
         }
-        if ev["biz_date"] in current4:
+        if ev["biz_date"] in current_days:
             realized_events_current.append(ev)
-        if ev["biz_date"] in prev4:
+        if ev["biz_date"] in previous_days:
             realized_events_prev.append(ev)
 
     if positions_at_prev_end is None:
@@ -1909,7 +1924,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     realized_by_day: dict[str, float] = defaultdict(float)
     for e in realized_events_current:
         realized_by_day[e["biz_date"]] += float(e["realized_pnl"])
-    current_realized_total = sum(realized_by_day.get(d, 0.0) for d in current4)
+    current_realized_total = sum(realized_by_day.get(d, 0.0) for d in current_days)
     realized_prev_total = sum(float(e["realized_pnl"]) for e in realized_events_prev)
 
     def pnl_metrics(events: list[dict[str, Any]]) -> dict[str, float | None]:
@@ -1957,10 +1972,10 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     max_loss = current_pnl["max_loss"]
     loss_concentration = current_pnl["loss_concentration"]
 
-    rows_current = [r for r in window_rows if r.get("biz_date") in current4]
+    rows_current = [r for r in window_rows if r.get("biz_date") in current_days]
     weak_sell_checks = _analyze_weak_sell_order(
         rows=rows_current,
-        current_days=current4,
+        current_days=current_days,
         prior_day_by_day=prior_day_by_day,
         snapshots=holding_snapshots,
         history_complete=not window_truncated,
@@ -1970,7 +1985,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
         history_complete=not window_truncated,
     )
     raw_rows_current = [
-        r for r in window_raw_rows if r.get("biz_date") in current4
+        r for r in window_raw_rows if r.get("biz_date") in current_days
     ]
     thesis_nonnull = [
         r for r in raw_rows_current if r.get("thesis_id") is not None
@@ -1978,7 +1993,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     thesis_coverage = (
         len(thesis_nonnull) / len(raw_rows_current) if raw_rows_current else None
     )
-    raw_rows_prev = [r for r in window_raw_rows if r.get("biz_date") in prev4]
+    raw_rows_prev = [r for r in window_raw_rows if r.get("biz_date") in previous_days]
     thesis_nonnull_prev = [
         r for r in raw_rows_prev if r.get("thesis_id") is not None
     ]
@@ -2022,13 +2037,13 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     # unclosed clues: remaining lots that were bought in current window
     unclosed_clues = []
     for (acct, stock), lots in positions.items():
-        if any(l.buy_date in current4 for l in lots):
+        if any(l.buy_date in current_days for l in lots):
             unclosed_clues.append({"stock_code": stock, "shares": sum(l.shares for l in lots)})
     unclosed_clue_n = len(unclosed_clues)
     prev_unclosed_clue_n = sum(
         1
         for lots in positions_at_prev_end.values()
-        if any(lot.buy_date in prev4 for lot in lots)
+        if any(lot.buy_date in previous_days for lot in lots)
     )
 
     # same-day switch heuristic: both buy and sell happen, with different stock sets
@@ -2107,7 +2122,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
         ("卖出金额", current_agg["sell_amount"], prev_agg["sell_amount"] if prev_agg else None),
         ("净现金流(近似)", current_agg["net_cashflow"], prev_agg["net_cashflow"] if prev_agg else None),
         ("交易费用", current_agg["fees"], prev_agg["fees"] if prev_agg else None),
-        ("近似已实现净盈亏", current_realized_total, realized_prev_total if prev4 else None),
+        ("近似已实现净盈亏", current_realized_total, realized_prev_total if previous_days else None),
         ("胜率(按卖出笔)", win_rate, prev_pnl["win_rate"]),
         ("盈亏比(按卖出笔)", pl_ratio, prev_pnl["pl_ratio"]),
         ("Profit Factor(按卖出笔)", profit_factor, prev_pnl["profit_factor"]),
@@ -2147,7 +2162,10 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
             d = float(cur) - float(prev)
             direction = "上升" if d > 0 else ("下降" if d < 0 else "持平")
             cmp_rows.append([name, fmt(cur), fmt(prev), fmt(d), direction, ""])
-    compare_table = md_table(["指标", "本期(4日)", "上期(4日)", "变化量", "方向", "需要关注的解释"], cmp_rows)
+    compare_table = md_table([
+        "指标", f"本期({window_days}日)", f"上期({window_days}日)",
+        "变化量", "方向", "需要关注的解释",
+    ], cmp_rows)
 
     # thesis cross reference table
     thesis_refs: dict[int, dict[str, Any]] = defaultdict(
@@ -2212,13 +2230,13 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     existing_push_status = _existing_push_status_section(report_path)
 
     lines: list[str] = []
-    lines.append(f"# 最近 4 个交易日交易复盘（运行日 {run_date_str}，Asia/Shanghai）")
+    lines.append(f"# 最近 {window_days} 个交易日交易复盘（运行日 {run_date_str}，Asia/Shanghai）")
     lines.append("")
     lines.append("## 本次范围与数据来源")
-    lines.append(f"- [事实] 本期窗口（最近 4 个A股交易日）：{current_start} ~ {current_end}")
+    lines.append(f"- [事实] 本期窗口（最近 {window_days} 个A股交易日）：{current_start} ~ {current_end}")
     lines.append(
-        f"- [事实] 上期对照窗口（上一组 4 个A股交易日）：{prev_start} ~ {prev_end}"
-        if prev4
+        f"- [事实] 上期对照窗口（上一组 {window_days} 个A股交易日）：{prev_start} ~ {prev_end}"
+        if previous_days
         else "- [事实] 上期对照窗口：样本不足"
     )
     lines.append(
@@ -2295,7 +2313,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
     lines.append("")
 
     lines.append("## 核心指标变化趋势")
-    lines.append("### 当前 4 个交易日日度趋势表")
+    lines.append(f"### 当前 {window_days} 个交易日日度趋势表")
     lines.append(trend_table)
     lines.append("")
     lines.append("### 本期 vs 上期 环比表")
@@ -2500,6 +2518,17 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
         lines.append(f"- [事实] FIFO 匹配存在 {len(unmatched_sells_current)} 笔本期卖出无法在近 { (run_date - timedelta(days=180)).isoformat() } 起的历史中找到足够买入匹配，可能是更早历史或导入不全。")
     lines.append("- [判断] “需核查 thesis_review 的闭环交易数”为启发式提示：仅基于 thesis_id 是否缺失/状态是否已关闭，不能替代人工核查。")
 
+    tzzb_state = []
+    if tzzb_input_by:
+        from scripts.automations.tzzb_trade_review import Window, markdown_section, read_windows
+
+        ledger = read_windows([
+            Window("本期", date.fromisoformat(current_start), date.fromisoformat(current_end)),
+            Window("上期", date.fromisoformat(prev_start), date.fromisoformat(prev_end)),
+        ])
+        previous_markdown = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
+        section, tzzb_state = markdown_section(ledger, tzzb_input_by, previous=previous_markdown)
+        lines.extend(["", section])
     report_md = "\n".join(lines) + "\n"
     report_path.write_text(
         report_md + (existing_push_status if not push else ""),
@@ -2524,6 +2553,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
                 push_err = "DingTalk 未启用（缺少 DINGTALK_WEBHOOK_TOKEN/SECRET）"
             else:
                 summary = _build_dingtalk_summary(
+                    window_days=window_days,
                     current_start=current_start,
                     current_end=current_end,
                     current_raw_row_n=current_raw_row_n,
@@ -2550,7 +2580,7 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
                     weak_sell_summary=weak_sell_summary,
                     report_path=report_path,
                 )
-                push_ok = pusher.send_markdown("最近4个交易日交易复盘", summary)
+                push_ok = pusher.send_markdown(f"最近{window_days}个交易日交易复盘", summary)
                 if not push_ok:
                     push_err = "DingTalk 推送失败（见本地运行日志；已脱敏）"
         except Exception as e:
@@ -2565,25 +2595,41 @@ def generate(*, run_date: date, account: str, limit: int, push: bool) -> dict[st
         "report_path": str(report_path),
         "push_ok": push_ok,
         "push_err": push_err,
-        "current_days": current4,
+        "current_days": current_days,
         "current_window": [current_start, current_end],
-        "prev_window": [prev_start, prev_end] if prev4 else None,
+        "prev_window": [prev_start, prev_end] if previous_days else None,
         "weak_sell_summary": weak_sell_summary,
+        **({"tzzb_status": tzzb_state} if tzzb_state else {}),
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="生成最近4个交易日交易复盘（只读业务数据）")
+    parser = argparse.ArgumentParser(description="生成最近交易日交易复盘（只读业务数据）")
+    parser.add_argument(
+        "--days", type=int, choices=(2, 4), default=DEFAULT_WINDOW_DAYS,
+        help="本期与上期各自的交易日数（默认 2）",
+    )
     parser.add_argument("--account", default="default")
     parser.add_argument("--limit", type=int, default=10000)
     parser.add_argument("--date", dest="run_date", help="运行日(Asia/Shanghai) YYYY-MM-DD，默认取当前日期")
     parser.add_argument("--push", action="store_true", help="推送钉钉短摘要（需要环境变量凭据）")
+    parser.add_argument("--tzzb", action="store_true", help="在本地报告附上投资账本区间汇总")
+    parser.add_argument("--input-by", help="启用 --tzzb 时记录本地取数请求者")
     args = parser.parse_args()
 
     if args.run_date:
         run_date = datetime.strptime(args.run_date, "%Y-%m-%d").date()
     else:
         run_date = datetime.now(RUN_TZ).date()
+
+    ledger_options = {}
+    if args.tzzb:
+        from scripts.automations.tzzb_trade_review import validate_requester
+
+        try:
+            ledger_options["tzzb_input_by"] = validate_requester(args.input_by or "")
+        except ValueError:
+            parser.error("--tzzb 需要有效的 --input-by")
 
     push_paused = args.push and DINGTALK_PUSH_PAUSED
     report_path = _report_path(run_date)
@@ -2596,6 +2642,8 @@ def main() -> None:
             account=args.account,
             limit=args.limit,
             push=args.push and not push_paused,
+            window_days=args.days,
+            **ledger_options,
         )
     if push_paused:
         result["push_paused"] = True

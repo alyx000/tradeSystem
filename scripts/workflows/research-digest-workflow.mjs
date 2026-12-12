@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { openInputAudit } from "./huibo_input_audit.mjs";
 import {
   diagnoseAntigravityFailure,
   isGlobalLlmFailure,
@@ -15,6 +16,7 @@ const WORKFLOW_DIR = path.dirname(__filename);
 const SCRIPTS_DIR = path.dirname(WORKFLOW_DIR);
 const REPO_ROOT = path.dirname(SCRIPTS_DIR);
 const HELPER = path.join(WORKFLOW_DIR, "huibo_helper.py");
+const PROJECT_PYTHON = path.join(SCRIPTS_DIR, "project-python");
 const LLM_INPUT_MARKER = ".research-digest-workflow";
 let fatalCleanupDir = null;
 let helperEnvOverrides = {};
@@ -30,17 +32,35 @@ async function main() {
   const runRoot = abs(opts.runRoot || path.join(REPO_ROOT, "data/runs/research-digest"));
   const runDir = path.join(runRoot, date);
   const artifact = (name) => path.join(runDir, name);
-  const rawDir = abs(opts.rawDir || process.env.HUIBO_RAW_DIR || path.join(REPO_ROOT, "data/reports/huibo/raw"));
+  const audited = opts.downloadValidation !== undefined;
+  if (opts.allowPartialDownloads !== undefined && (opts.allowPartialDownloads !== true || !audited)) {
+    throw new Error("部分阅读必须显式指定开关及逐篇下载审计回执");
+  }
+  if (audited && (typeof opts.downloadValidation !== "string" || opts.resume || opts.retryFailed)) {
+    throw new Error("正式输入审计需要下载回执路径及全新运行");
+  }
+  lockRunDirectory(runDir);
+  const invocationStartedAt = nowIso();
+  const invocationId = newInvocationId(invocationStartedAt);
+  const pdfDir = audited ? path.join(REPO_ROOT, "data/reports/huibo/downloaded", date)
+    : abs(process.env.HUIBO_REPORT_PDF_DIR || path.join(os.homedir(), "Downloads"));
+  const rawDir = audited ? pdfDir : abs(opts.rawDir || process.env.HUIBO_RAW_DIR || path.join(REPO_ROOT, "data/reports/huibo/raw"));
   const summaryDir = abs(opts.summaryDir || process.env.HUIBO_SUMMARY_DIR || path.join(REPO_ROOT, "data/reports/huibo/summaries"));
   helperEnvOverrides = {
     HUIBO_RAW_DIR: rawDir,
     HUIBO_SUMMARY_DIR: summaryDir,
-    HUIBO_REPORT_PDF_DIR: abs(process.env.HUIBO_REPORT_PDF_DIR || path.join(os.homedir(), "Downloads")),
+    HUIBO_REPORT_PDF_DIR: pdfDir,
     HUIBO_REFRESH_URL_FROM_APP: process.env.HUIBO_REFRESH_URL_FROM_APP || "1",
     HUIBO_ALLOW_DIRECT_PDF_DOWNLOAD: process.env.HUIBO_ALLOW_DIRECT_PDF_DOWNLOAD || "0",
   };
+  if (audited) {
+    helperEnvOverrides.HUIBO_REFRESH_URL_FROM_APP = "0";
+    helperEnvOverrides.HUIBO_ALLOW_DIRECT_PDF_DOWNLOAD = "0";
+    helperEnvOverrides.HUIBO_HOT_REPORT_JSON = "";
+  }
   const llmInputBaseDir = abs(opts.llmInputDir || process.env.HUIBO_LLM_INPUT_DIR || path.join(os.tmpdir(), "huibo-llm-input"));
-  const llmInputDir = path.join(llmInputBaseDir, safeFileStem(date));
+  const llmInputDir = audited ? path.join(llmInputBaseDir, "audited", safeFileStem(date), invocationId)
+    : path.join(llmInputBaseDir, safeFileStem(date));
   fatalCleanupDir = llmInputDir;
   const statePath = artifact("state.json");
   const eventsPath = artifact("events.jsonl");
@@ -53,13 +73,11 @@ async function main() {
   const windowDays = intOpt(opts.windowDays, 5);
   const resume = Boolean(opts.resume || opts.retryFailed);
   const retryFailed = Boolean(opts.retryFailed);
-  const invocationStartedAt = nowIso();
-  const invocationId = newInvocationId(invocationStartedAt);
   currentInvocationId = invocationId;
   helperEnvOverrides.HUIBO_WORKFLOW_INVOCATION_ID = invocationId;
 
   fs.mkdirSync(readerDir, { recursive: true });
-  let state = readJsonIfExists(statePath) || {
+  let state = (!audited && readJsonIfExists(statePath)) || {
     date,
     runDir,
     stages: {},
@@ -92,10 +110,22 @@ async function main() {
     huiboReportPdfDir: helperEnvOverrides.HUIBO_REPORT_PDF_DIR,
     huiboRefreshUrlFromApp: helperEnvOverrides.HUIBO_REFRESH_URL_FROM_APP,
     huiboAllowDirectPdfDownload: helperEnvOverrides.HUIBO_ALLOW_DIRECT_PDF_DOWNLOAD,
+    ...(audited ? {downloadValidation: abs(opts.downloadValidation), partialDownloadsAllowed: opts.allowPartialDownloads === true} : {}),
   };
   saveState(statePath, state);
 
   const ctx = { date, runDir, statePath, eventsPath, state, resume, retryFailed, opts };
+  let inputAudit = null;
+  if (audited) {
+    await stage(ctx, "verify_downloads", null, async () => {
+      inputAudit = openInputAudit({
+        date, invocationId, validationFile: abs(opts.downloadValidation), archiveDir: pdfDir,
+        allowPartial: opts.allowPartialDownloads === true,
+        save: (report) => writeJsonAtomic(artifact("workflow_input_audit.json"), report),
+      });
+      return {status: "ok", missing_pdf_count: inputAudit.excluded.size};
+    });
+  }
   if (preflightEnabled(opts) && !isLlmUnavailable(state)) {
     await stage(ctx, "preflight", artifact("preflight.json"), async () => {
       const result = await runAntigravityPreflight({
@@ -126,13 +156,15 @@ async function main() {
   });
 
   await stage(ctx, "prescreen", artifact("prescreened.json"), async () => {
-    return runHelper([
+    const result = runHelper([
       "prescreen",
       "--candidates", artifact("candidates.json"),
       "--texts", artifact("texts.json"),
       "--reader-cap", String(readerCap),
       "--out", artifact("prescreened.json"),
     ]);
+    if (inputAudit) inputAudit.checkCandidates(readJson(artifact("prescreened.json")));
+    return result;
   });
 
   await stage(ctx, "download", artifact("downloaded.json"), async () => {
@@ -144,6 +176,19 @@ async function main() {
       "--events-path", eventsPath,
     ]);
     const items = readJson(artifact("downloaded.json"));
+    if (inputAudit?.excluded.size) {
+      inputAudit.checkCandidates(items);
+      for (const item of items) {
+        const reason = inputAudit.excluded.get(item.candidate.report_id);
+        if (reason) {
+          item.candidate.pdf_path = "";
+          item.pdf_download = { status: "missing", reason };
+        }
+      }
+      writeJsonAtomic(artifact("downloaded.json"), items);
+      result.missing_pdf_count = inputAudit.excluded.size;
+      result.downloaded_count = items.length - inputAudit.excluded.size;
+    }
     for (const item of items) {
       const c = item.candidate;
       state.reports[c.report_id] = {
@@ -160,6 +205,7 @@ async function main() {
 
   await stage(ctx, "read", null, async () => {
     const items = readJson(artifact("downloaded.json"));
+    const inputs = inputAudit?.prepareInputs(items, (candidate) => prepareLlmPdf(candidate, llmInputDir));
     const jobs = [];
     for (const item of items) {
       const c = item.candidate;
@@ -180,7 +226,8 @@ async function main() {
         });
         continue;
       }
-      if (!c.pdf_path || !fs.existsSync(c.pdf_path)) {
+      if (inputs ? !inputs.has(c.report_id) : !c.pdf_path || !fs.existsSync(c.pdf_path)) {
+        if (inputAudit) writeJsonAtomic(readerPath, {reader: {error: item.pdf_download?.reason || "pdf_missing"}});
         state.reports[c.report_id] = {
           ...reportState,
           reportId: c.report_id,
@@ -194,7 +241,7 @@ async function main() {
         markReportSkippedForLlmUnavailable(item, state, eventsPath, readerPath);
         continue;
       }
-      jobs.push({ item, readerPath });
+      jobs.push({ item, readerPath, verifiedPdf: inputs?.get(c.report_id) });
     }
     saveState(statePath, state);
     let pending = jobs;
@@ -202,7 +249,7 @@ async function main() {
     while (pending.length > 0) {
       const current = pending;
       pending = [];
-      await runPool(current, Math.max(1, readerConcurrency), async ({ item, readerPath }) => {
+      await runPool(current, Math.max(1, readerConcurrency), async ({ item, readerPath, verifiedPdf }) => {
         if (isLlmUnavailable(state)) {
           markReportSkippedForLlmUnavailable(item, state, eventsPath, readerPath);
           saveState(statePath, state);
@@ -215,6 +262,7 @@ async function main() {
           statePath,
           eventsPath,
           llmInputDir,
+          verifiedPdf,
           antigravityLogDir,
           timeoutSeconds: intOpt(opts.llmTimeoutSeconds || process.env.LLM_TIMEOUT_SECONDS, 240),
         });
@@ -298,7 +346,7 @@ async function main() {
     const llmCleanup = cleanupLlmInputDir(llmInputDir, Boolean(opts.cleanupDryRun));
     return runHelper([
       "cleanup",
-      "--raw-dir", rawDir,
+      ...(!audited ? ["--raw-dir", rawDir] : []),
       "--summary-dir", summaryDir,
       "--raw-retention-days", String(intOpt(opts.rawRetentionDays, 30)),
       "--summary-retention-days", String(intOpt(opts.summaryRetentionDays, 180)),
@@ -309,7 +357,7 @@ async function main() {
   const runReportPath = artifact("run_report.md");
   const summaryPayload = workflowSummary(state, opts);
   try {
-    writeRunReport(runReportPath, state, opts);
+    writeRunReport(runReportPath, state, opts, summaryPayload);
     event(eventsPath, "workflow_summary", { ...summaryPayload, run_report: runReportPath });
   } catch (err) {
     event(eventsPath, "run_report_error", { error: String(err.message || err), run_report: runReportPath });
@@ -350,7 +398,7 @@ function resolveWorkflowDate(rawDate) {
 }
 
 function resolveDefaultTradeDate(today) {
-  const result = spawnSync("python3", [HELPER, "resolve-date", "--date", today], {
+  const result = spawnSync(PROJECT_PYTHON, [HELPER, "resolve-date", "--date", today], {
     cwd: SCRIPTS_DIR,
     encoding: "utf-8",
     env: process.env,
@@ -465,7 +513,7 @@ function shouldRefreshStage(ctx, name, outputPath) {
 }
 
 function runHelper(args, extra = null) {
-  const result = spawnSync("python3", [HELPER, ...args], {
+  const result = spawnSync(PROJECT_PYTHON, [HELPER, ...args], {
     cwd: SCRIPTS_DIR,
     encoding: "utf-8",
     env: { ...process.env, ...helperEnvOverrides },
@@ -484,7 +532,7 @@ function runHelper(args, extra = null) {
   }
 }
 
-async function readOneReport({ item, readerPath, state, statePath, eventsPath, llmInputDir, antigravityLogDir, timeoutSeconds }) {
+async function readOneReport({ item, readerPath, state, statePath, eventsPath, llmInputDir, verifiedPdf, antigravityLogDir, timeoutSeconds }) {
   const c = item.candidate;
   const reportState = state.reports[c.report_id] || {};
   const attempts = Number(reportState.attempts || 0) + 1;
@@ -499,7 +547,7 @@ async function readOneReport({ item, readerPath, state, statePath, eventsPath, l
   saveState(statePath, state);
   event(eventsPath, "report_read_start", { report_id: c.report_id, title: c.title, attempts });
   try {
-    const llmPdfPath = prepareLlmPdf(c, llmInputDir);
+    const llmPdfPath = verifiedPdf || prepareLlmPdf(c, llmInputDir);
     state.reports[c.report_id] = {
       ...state.reports[c.report_id],
       llmPdfPath,
@@ -517,6 +565,9 @@ async function readOneReport({ item, readerPath, state, statePath, eventsPath, l
     event(eventsPath, "report_read_end", { report_id: c.report_id, title: c.title, reader_path: readerPath });
   } catch (err) {
     const diagnostics = sanitizeDiagnostics(err.diagnostics);
+    if (verifiedPdf) {
+      writeJsonAtomic(readerPath, {reader: {error: diagnostics.reason || "reader_failed"}});
+    }
     state.reports[c.report_id] = {
       ...state.reports[c.report_id],
       status: "failed",
@@ -666,9 +717,9 @@ function workflowSummary(state, opts) {
   return {
     invocation_id: state.currentInvocation?.id || currentInvocationId,
     llm_status: stats.llm_status,
-    reader_success_count: stats.reader_success_count,
-    reader_failed_count: stats.reader_failed_count,
-    reader_skipped_count: stats.reader_skipped_count,
+    reader_success_count: finalizeResult.reader_success_count ?? stats.reader_success_count,
+    reader_failed_count: finalizeResult.reader_failed_count ?? stats.reader_failed_count,
+    reader_skipped_count: finalizeResult.reader_skipped_count ?? stats.reader_skipped_count,
     ranker_status: finalizeResult.ranker_status || "",
     include_base_digest: Boolean(opts.includeBaseDigest),
     base_digest_included: Boolean(publishResult.base_digest_included),
@@ -723,8 +774,7 @@ async function runAntigravityPreflight({ timeoutSeconds, antigravityLogDir }) {
   return { status: "ok", reason: "ok", message: "ok", log_file: logFile };
 }
 
-function writeRunReport(file, state, opts) {
-  const stats = readerStats(state);
+function writeRunReport(file, state, opts, stats) {
   const lines = [
     `# Research Digest Workflow Run · ${state.date || ""}`,
     "",
@@ -1028,6 +1078,23 @@ function event(eventsPath, eventName, payload) {
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf-8"));
+}
+
+function lockRunDirectory(runDir) {
+  fs.mkdirSync(runDir, {recursive: true});
+  const fd = fs.openSync(path.join(runDir, ".workflow.lock"), "a", 0o600);
+  // BSD/Linux flock 绑定共享的打开文件描述，不随取得锁的短命子进程退出而释放。
+  // 父进程的 fd 持有锁直至整个任务退出，异常终止也由操作系统释放。
+  const lock = spawnSync(PROJECT_PYTHON, ["-c", [
+    "import fcntl, sys",
+    "try: fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+    "except BlockingIOError: sys.exit(75)",
+  ].join("\n")], {stdio: ["ignore", "ignore", "pipe", fd], encoding: "utf8"});
+  if (lock.status !== 0) {
+    fs.closeSync(fd);
+    throw new Error(lock.status === 75 ? "workflow_already_running" : "无法锁定本次运行目录");
+  }
+  process.once("exit", () => fs.closeSync(fd));
 }
 
 function readJsonIfExists(file) {

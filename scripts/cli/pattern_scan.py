@@ -41,6 +41,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
                        help="按串阳首阴报告顺序最多取 N 个入选概念（默认全取）")
     daily.add_argument("--dry-run", action="store_true", help="仅打印，不落报告、不推送")
     daily.add_argument("--no-push", action="store_true", help="落报告但不推送")
+    daily.add_argument("--input-by", default="manual", help="请求者（记录运行日志）")
 
 
 def handle_command(config: dict, args: argparse.Namespace) -> None:
@@ -62,6 +63,8 @@ def _run_daily(config: dict, args: argparse.Namespace) -> None:
     from utils.trade_date import is_non_trading_day
 
     date = args.date or _today()
+    logger.info("[pattern-scan daily] date=%s input_by=%s", date,
+                getattr(args, "input_by", "manual"))
     conn = get_connection()
     try:
         with without_standard_http_proxy():

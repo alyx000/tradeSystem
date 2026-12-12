@@ -62,6 +62,7 @@ def test_prefetch_merges_and_atomically_writes_yaml(tmp_path):
     assert result.events[0]["event"] == "美国GDP"
     raw = yaml.safe_load((tracking / "calendar_auto.yaml").read_text(encoding="utf-8"))
     assert [event["event"] for event in raw["events"]] == ["旧事件", "美国GDP"]
+    assert [event["event"] for event in raw["snapshot_events"]] == ["美国GDP"]
     assert not list(tracking.glob("*.tmp"))
 
 
@@ -108,6 +109,7 @@ def test_coverage_receipt_distinguishes_complete_and_partial():
         total_count=3,
         coverage_end="2026-08-06",
         events=(),
+        receipt={"status": "complete", "covered_dates": ["2026-07-29", "2026-07-30", "2026-07-31", "2026-08-01", "2026-08-02", "2026-08-03", "2026-08-04"]},
     )
     partial = CalendarPrefetchResult(
         from_date="2026-07-29",
@@ -158,3 +160,16 @@ def test_manual_duplicate_takes_precedence_over_older_auto_row():
         ("auto_prefetch", "旧自动值"),
         ("manual", "人工值"),
     ]
+
+
+def test_max_event_date_cannot_prove_missing_middle_day():
+    result = CalendarPrefetchResult("2026-09-08", "2026-09-14", 2, 2, "2026-09-14", (),
+        {"status": "partial", "covered_dates": ["2026-09-08", "2026-09-14"]})
+    assert coverage_receipt(result)["status"] == "partial"
+
+
+def test_short_requested_window_cannot_shrink_required_coverage():
+    result = CalendarPrefetchResult("2026-09-08", "2026-09-08", 1, 1, "2026-09-08", (),
+        {"status": "complete", "covered_dates": ["2026-09-08"]})
+    assert coverage_receipt(result)["status"] == "partial"
+    assert coverage_receipt(result)["required_through"] == "2026-09-14"

@@ -44,6 +44,22 @@ def _args(**overrides):
     return argparse.Namespace(**values)
 
 
+def test_parser_defaults_to_5_13_and_keeps_explicit_override():
+    parser = argparse.ArgumentParser()
+    ma_breakout.register_subparser(parser.add_subparsers())
+    args = parser.parse_args(["ma-breakout", "daily"])
+    assert args.windows == (5, 13)
+    override = parser.parse_args(["ma-breakout", "daily", "--windows", "5,10"])
+    assert override.windows == (5, 10)
+
+
+def test_renderer_default_and_recorded_windows_are_separate():
+    from services.ma_breakout import renderer
+
+    assert "MA5 / MA13" in renderer.render_daily({"status": "ok"})
+    assert "MA5 / MA10" in renderer.render_daily({"status": "ok", "windows": [5, 10]})
+
+
 @pytest.fixture(autouse=True)
 def _tail_now(monkeypatch):
     monkeypatch.setattr(

@@ -158,6 +158,26 @@ describe('StepMarket', () => {
     expect(screen.getByRole('link', { name: /查看完整市场数据/i })).toHaveAttribute('href', '/market/2026-04-03')
   })
 
+  it('shows the actual ETF share dates from the review prefill', () => {
+    renderStep({}, {
+      ...prefill,
+      market: {
+        ...prefill.market!,
+        etf_flow: [{
+          code: '510300',
+          name: '沪深300ETF',
+          as_of_date: '2026-04-02',
+          prev_date: '2026-04-01',
+          is_lagged: true,
+          date_label: '截至 2026-04-02（T-1滞后）',
+          shares_change_billion: 1.25,
+        }],
+      },
+    })
+    expect(screen.getByText(/沪深300ETF.*\+1\.25 亿份.*截至 2026-04-02（T-1滞后）.*对比数据日 2026-04-01/))
+      .toBeInTheDocument()
+  })
+
   it('shows 放量 badge next to 成交额 when today > yesterday', () => {
     renderStep({}, prefill)  // 今日 12000 vs 昨日 10000 = +20% → 放量
     // 徽章是带 bg-red 的 span，与 SelectField 的 <option>放量</option> 区分

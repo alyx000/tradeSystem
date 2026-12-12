@@ -92,6 +92,17 @@ def test_cn_viewpoint_absent_no_crash_no_tail():
     assert "中信证券" in md and "观点：" not in md
 
 
+def test_sunday_edition_labels_historical_viewpoint_in_top_and_detail():
+    cn = [_cn(report_dates=["2026-11-22"], viewpoint={
+        "title": "半年报点评", "institution": "民生证券", "date": "2019-07-31",
+    })]
+    _, md = renderer.render_md("2026-11-22", cn, [], cn)
+    assert "报告日期 2026-11-22" in md and "最近交易日" not in md
+    lines = [line for line in md.splitlines() if "半年报点评" in line]
+    assert len(lines) == 2
+    assert all("历史观点" in line and "2019-07-31" in line and "民生证券" in line for line in lines)
+
+
 def test_cn_viewpoint_redline_title_dropped():
     """出口兜底：标题含目标价/买入（极少数）→ 整条观点丢，不 surface（系统最硬红线）。"""
     cn = [_cn(viewpoint={"title": "首次覆盖，目标价 120 元，给予买入", "institution": "东吴", "date": "2026-05-29"})]

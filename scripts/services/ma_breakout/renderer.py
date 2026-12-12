@@ -1,6 +1,7 @@
 """MA 突破观察清单 Markdown 渲染。"""
 from __future__ import annotations
 
+from services.ma_breakout import constants as C
 
 _REDLINE = (
     "> 尾盘实时快照观察清单 · 全部为 [判断] · 尚未收盘确认 · "
@@ -24,7 +25,7 @@ def _pct(value) -> str:
 
 def render_daily(summary: dict) -> str:
     date = summary.get("date", "")
-    windows = summary.get("windows") or [5, 10]
+    windows = summary.get("windows") or C.DEFAULT_AMOUNT_WINDOWS
     lines = [f"# 4日均线尾盘观察池 · {date}  [判断]", "", _REDLINE, ""]
     if summary.get("status") == "source_failed":
         lines += [

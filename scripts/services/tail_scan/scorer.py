@@ -15,6 +15,8 @@ from services.tail_scan import indicators as ind
 from services.tail_scan import industry_logic
 from services.volume_concentration import repo as vc_repo
 from services.volume_concentration.aggregator import UNCLASSIFIED
+from utils.ma_position import ma_position, ma_position_label
+from utils.qfq import apply_qfq
 
 
 logger = logging.getLogger(__name__)
@@ -207,6 +209,34 @@ def _main_sectors(conn, date: str, top_k: int) -> tuple[set, bool]:
         return set(), True
 
 
+# 昨收与 T-1 收盘的相对差超过此比例即判为「当日除权」（正常日两者应完全相等，
+# 留出的余量只为吸收数据源两位小数舍入与不同源的精度差异）。
+_EX_DIV_PRE_CLOSE_TOLERANCE = 0.001
+
+
+def _same_price_frame(pre_close, prev_raw_close) -> bool:
+    """扫描日与 T-1 是否处在同一价格坐标系（当日未除权）。
+
+    盘中场景特有：历史 K 线只到 T-1、前复权归一到 T-1 坐标，而实时价已是 T 日价格。
+    若 T 日发生分红/送转，两者坐标不同，均线位置会出现与「用未复权价」同款方向翻转。
+
+    **为什么用实时行情的 `pre_close` 而不是 T 日 adj_factor**：复权因子随日线盘后发布，
+    14:40 盘中扫描时 T 日那行通常还不存在——若以「拿得到 T 日因子」为前提，生产环境会
+    100% 走降级、均线列恒为「—」，而单测桩里补了 T 日因子所以全绿（测试通过但功能从未
+    产出）。`pre_close` 是实时快照自带字段、盘中必有，且除权日它就是除权后参考价：
+    与 T-1 未复权收盘不等即说明当日除权。两者都缺才判未知。
+    """
+    if pre_close is None or prev_raw_close is None:
+        return False
+    try:
+        pre_close, prev_raw_close = float(pre_close), float(prev_raw_close)
+    except (TypeError, ValueError):
+        return False
+    if prev_raw_close <= 0:
+        return False
+    return abs(pre_close - prev_raw_close) / prev_raw_close <= _EX_DIV_PRE_CLOSE_TOLERANCE
+
+
 def _window_start(date: str, days: int) -> str:
     return (_dt.datetime.strptime(date, "%Y-%m-%d") - _dt.timedelta(days=days)).strftime("%Y-%m-%d")
 
@@ -393,7 +423,9 @@ def build_fact_cards(conn, registry, scan_result: dict, *, params: dict) -> list
 
     # 历史日线 end_date 绑 prev_date（codex 门2 round3）：用 date 会在盘后重跑/回放时把 T 日全日线
     # 当成盘中事实（vol_ratio/up_days/gain5/前高看未来）。prev_date 无法确立则跳过历史。
-    hist_start = _window_start(prev_date, C.LOOKBACK_NATURAL_DAYS) if prev_date else None
+    # 一次拉 MA233 所需的长窗口；原有指标用 short_cutoff 切回 40 自然日（行为不变）
+    hist_start = _window_start(prev_date, C.MA_POSITION_LOOKBACK_DAYS) if prev_date else None
+    short_cutoff = _window_start(prev_date, C.LOOKBACK_NATURAL_DAYS) if prev_date else None
 
     cards = []
     for cand in cands:
@@ -403,15 +435,41 @@ def build_fact_cards(conn, registry, scan_result: dict, *, params: dict) -> list
         if not isinstance(concept_row, dict):
             concept_row = default_concept_row()
         if prev_date is None:
-            history_ok, bars = False, []
+            history_ok, bars, bars_full = False, [], []
         else:
             r = registry.call("get_stock_daily_range", code, hist_start, prev_date)
             history_ok = getattr(r, "success", False) and isinstance(r.data, list)
             # 防御性再校验 max(trade_date)<=prev_date：即便 provider 越界返回 T 日也丢弃
-            bars = [b for b in r.data if (b.get("trade_date") or "") <= prev_date] if history_ok else []
+            bars_full = [b for b in r.data if (b.get("trade_date") or "") <= prev_date] if history_ok else []
+            if not bars_full:
+                # 长窗失败降级：原有四维指标只需短窗，不让新增的展示项打掉它们
+                rs = registry.call("get_stock_daily_range", code, short_cutoff, prev_date)
+                history_ok = getattr(rs, "success", False) and isinstance(rs.data, list)
+                bars_full = [b for b in rs.data if (b.get("trade_date") or "") <= prev_date] if history_ok else []
+            # 原有指标（MA20/近5日涨幅/前高/连涨/量比）仍只看短窗切片，扩窗不改其口径
+            bars = [b for b in bars_full if (b.get("trade_date") or "") >= short_cutoff]
         closes = [b.get("close") for b in bars if b.get("close") is not None]
         highs = [b.get("high") for b in bars if b.get("high") is not None]
         live = cand.get("price")
+        # 5/144/233 日均线位置：**前复权**历史收盘 + 实时价，实时价并入序列末位后算均线
+        # ——与看盘软件盘中口径一致，也与 board-break / trend-leader 的「MA 含当日」对齐；
+        # 否则同一个 `5↑` 字符串在三个报告里含义不同（那边 MA5 含今日、这边只到 T-1），
+        # 横向对比会得出「盘中站上、盘后跌破」的假结论。
+        # 三重 fail-closed（任一不满足就标 —，绝不硬算）：
+        #   ① live 缺失 → 不拿 T-1 收盘冒充 14:40 盘中位置（对齐 ma_above 的降级）
+        #   ② 复权因子取不到 → 未复权跨除权会把方向标反（见 utils/qfq）
+        #   ③ **扫描日当天除权** → 历史在 T-1 坐标、实时价在 T 日坐标，不可比
+        #      （用实时快照的 pre_close 探测，理由见 _same_price_frame）
+        ma_pos = ma_position([])
+        if live is not None and bars_full and prev_date is not None:
+            prev_raw_close = bars_full[-1].get("close") if bars_full else None
+            if _same_price_frame(cand.get("pre_close"), prev_raw_close):
+                fr = registry.call("get_stock_adj_factor_range", code, hist_start, prev_date)
+                adj = apply_qfq(bars_full, fr.data if getattr(fr, "success", False) else None)
+                if adj:
+                    adj_closes = [b.get("close") for b in adj if b.get("close") is not None]
+                    # 实时价并入末位：未除权已由 _same_price_frame 确认，故 T-1 坐标==T 日坐标
+                    ma_pos = ma_position(adj_closes + [live], price=live)
 
         # 申万二级行业（补映射后 main_sector 才真正生效）
         industry = industry_by_code[code]
@@ -460,6 +518,8 @@ def build_fact_cards(conn, registry, scan_result: dict, *, params: dict) -> list
             # —— 节奏 ——
             "gain5": ind.gain_nd(closes, live, gain_n),
             "ma_above": ind.above_all_ma(live, closes),
+            "ma_position": ma_pos,
+            "ma_position_label": ma_position_label(ma_pos),
             "up_days": ud,
             "history_status": "ok" if history_ok else "source_failed",
             # 首次放量加速代理：半日额已追平昨日全日节奏(vol_ratio>=FIRST_SURGE_VOL_RATIO_MIN)

@@ -293,6 +293,13 @@ def test_collection_and_report_entry_wired(tmp_path, monkeypatch):
         calls.append((registry,day,raw.get('date'),kwargs.get('suspended')))
         return sentinel
     monkeypatch.setattr(t,'collect',collect)
+    # 前夜重点题材复用先采的原始前十证据，独立归档；来源失败不应阻断后续板块。
+    from analyzers import tracked_theme_members
+    tracked = {'status': 'source_failed', 'trade_date': DAY, 'rows': []}
+    def collect_tracked(registry, day, raw, **kwargs):
+        assert registry is reg and day == DAY and raw[t.KEY] is sentinel
+        return tracked
+    monkeypatch.setattr(tracked_theme_members, 'collect', collect_tracked)
     collector=MarketCollector(reg)
     collector._rhythm_analyzer=MagicMock()
     collector._rhythm_analyzer.load_main_theme_names.return_value=[]
@@ -306,6 +313,7 @@ def test_collection_and_report_entry_wired(tmp_path, monkeypatch):
     assert '题材启动证据卡' in markdown and 'test_member_failure' in markdown
     saved=yaml.safe_load(Path(path).read_text())
     assert saved['raw_data'][t.KEY]==sentinel
+    assert saved['raw_data'][tracked_theme_members.KEY] == tracked
 
 
 @pytest.mark.parametrize('mutation',[

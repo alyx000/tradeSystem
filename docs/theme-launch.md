@@ -13,9 +13,7 @@
 
 验证：`python3 -m pytest scripts/tests/test_theme_continuity.py scripts/tests/test_theme_feedback.py scripts/tests/test_theme_launch.py scripts/tests/test_daily_review_html_report.py -q`，随后 `make check-scripts`、`make commands-check`、内部独立审查以及390px/1440px显示验证。覆盖量能四种组合、成员变化、掉榜、真假空样本、分母差异、部分市场覆盖、错日及来源篡改。回滚移除新增渲染对照和两处消费者传参即可，不涉及业务数据迁移。
 
-本次验证回执：初轮专项及正式HTML回归765项通过；独立审查发现Markdown相邻表格未隔行和空反馈缺口文案误导，均已修复并补测，第二轮复核通过（独立Markdown解析确认2张表及8列反馈完整）。修后反馈专项82项通过；最终`make check-scripts`为8014通过、1跳过、21条环境/依赖警告，575.67秒，这是共享工作区全量结果。命令索引与差异检查通过；390px/1440px折叠展开无页面横向溢出，完整表格可横向查看。真实归档预览保存为`data/reports/theme-launch/2026-11-03-continuity-preview.html`：昨日题材样本未取得（`not_computed`），当日题材块`partial`，未输出延续/加强结论；合成UI样例单独留在临时目录，不冒充市场结果。上述开发验证未补采、业务录入、消息推送或远端发布。
-
-独立发布验证：以远端`main`的`47aa6aa2`为基线，只迁移本次9个文件差异；`make check-scripts`为8787通过、1跳过、21条警告（283.06秒），`make commands-check`与差异检查通过。原共享工作区的暂存差异、未暂存差异和文件状态均保持原样。
+本次验证回执：初轮专项及正式HTML回归765项通过；独立审查发现Markdown相邻表格未隔行和空反馈缺口文案误导，均已修复并补测，第二轮复核通过（独立Markdown解析确认2张表及8列反馈完整）。修后反馈专项82项通过；最终`make check-scripts`为8014通过、1跳过、21条环境/依赖警告，575.67秒，这是共享工作区全量结果。命令索引与差异检查通过；390px/1440px折叠展开无页面横向溢出，完整表格可横向查看。真实归档预览保存为`data/reports/theme-launch/2026-11-03-continuity-preview.html`：昨日题材样本未取得（`not_computed`），当日题材块`partial`，未输出延续/加强结论；合成UI样例单独留在临时目录，不冒充市场结果。没有补采、业务录入、消息推送或远端发布。
 
 出处：用户提供《10月31正课1》15:40—27:11、47:23—48:15。课程阈值属于老师观点，未绑定已入库笔记，不写认知、关注池或计划。
 
@@ -140,10 +138,6 @@ flowchart LR
 - `make commands-check`、`git diff --check`通过。修后`make check-scripts`：7893通过、1跳过、21条环境/依赖警告，533.43秒；这是当前共享工作区全量结果，不是本功能新增测试数。
 - 390px/1440px页面检查通过；合成样例单独位于临时目录并醒目标注，不作为市场事实。真实只读预览：`data/reports/theme-launch/2026-11-03-feedback-preview.html`。检查时11月3日完整盘后数据尚未产生，状态为`skipped`；11月2日旧归档未保存`theme_launch`，不能补造历史成员，需随后续正常盘后任务积累有效证据。
 - 未新增业务采集、调度、推送或归档回补；本轮未提交或推送代码。第三期涨停挖坑形态证据尚未实施。
-
-## 三期发布验证（2026-11-03）
-
-以上是各研发阶段的历史回执。三期现已完成并在独立main发布副本验证：针对性208通过，完整回归8759通过、1跳过；迁移内部审查完成。第三期及main原取数流程的兼容边界见 `docs/limit-pullback-evidence.md`。原脏工作区与历史业务归档保持不动。
 
 ## 题材成交额份额的分母核验
 

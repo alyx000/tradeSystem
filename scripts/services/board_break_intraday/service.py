@@ -169,6 +169,11 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
                 parent_gaps.append('原尾盘批次与本次复核的规则版本不一致')
             if not parent.get('candidate_coverage') or parent.get('status') not in {'complete','partial'}:
                 parent_gaps.append('原尾盘批次失败或候选覆盖不完整')
+                if parent.get('unverified'):
+                    validation['unverified'] = [
+                        {key: row[key] for key in ('code', 'name', 'reason', 'source_attempts') if key in row}
+                        for row in parent['unverified']
+                    ]
             if parent_gaps:
                 result['gaps'].extend(parent_gaps)
                 return result

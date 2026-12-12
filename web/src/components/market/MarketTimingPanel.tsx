@@ -10,11 +10,11 @@ function fmtPctile(v: number | null): string {
   return `${Math.round(v * 100)}%`
 }
 
-// 「确认」底分型的高亮行（事实段按存在性拼接，整行作为单文本节点）。
+// 「确认」日线底分型的高亮行（事实段按存在性拼接，整行作为单文本节点）。
 // 仅用于 fractal_status==='confirmed' 的信号——文案写死「确认（放量中阳突破）」，
 // 故函数名锁死语义，禁止复用到 forming/invalid（否则会给非确认状态打绿标脏文案）。
 function confirmedFractalLine(s: MarketTimingSignal): string {
-  const parts = [`🟢 ${s.index_name} 底分型确认（放量中阳突破）`]
+  const parts = [`🟢 ${s.index_name} 日线底分型确认（放量中阳突破）`]
   if (s.fractal_confirm_date) parts.push(`确认日 ${s.fractal_confirm_date}`)
   if (s.fractal_low_date) {
     parts.push(`结构低点 ${s.fractal_low_date}${s.fractal_low_price != null ? `（${s.fractal_low_price}）` : ''}`)
@@ -30,7 +30,7 @@ function uniformLowDate(sigs: MarketTimingSignal[]): string | null {
 
 /**
  * 大盘择时「汇总条」：逐指数变盘窗口已上移到顶部指数卡片，这里只承载非单指数 /
- * 场外指数信息——共振、成交额分位、未上卡片的指数（cardCodes 之外）、底分型摘要、
+ * 场外指数信息——共振、成交额分位、未上卡片的指数（cardCodes 之外）、日线底分型摘要、
  * 全指数明细（折叠）、共振/地量趋势。守红线：全 [判断]，不预判方向、不出价位。
  */
 export default function MarketTimingPanel({
@@ -67,7 +67,7 @@ export default function MarketTimingPanel({
   // 场外指数：变盘窗口未上顶部卡片的（如中证2000 微盘代理、平均股价）
   const offCard = signals.filter((s) => !cardCodes.includes(s.index_code))
 
-  // 底分型：成型/确认/破坏分桶，确认/破坏醒目，成型仅计数（沿用折叠摘要决策）
+  // 日线底分型：成型/确认/破坏分桶，确认/破坏醒目，成型仅计数（沿用折叠摘要决策）
   const forming = signals.filter((s) => s.fractal_status === 'forming')
   const confirmed = signals.filter((s) => s.fractal_status === 'confirmed')
   const invalid = signals.filter((s) => s.fractal_status === 'invalid')
@@ -118,14 +118,15 @@ export default function MarketTimingPanel({
 
       <p className="text-xs text-gray-400 leading-relaxed">
         变盘点 = 从最近拐点起算的交易日数命中斐波那契数（5/8/13/21/34/55），时间上大概率方向转折的窗口；
-        只标「时间到位」，<span className="font-medium">不预判涨跌</span>，需结合多指数共振 / 底分型 / 成交额综合看。
+        只标「时间到位」，<span className="font-medium">不预判涨跌</span>，需结合多指数共振 / 日线底分型 / 成交额综合看。
       </p>
 
-      {/* 底分型摘要 + 确认/破坏高亮 */}
+      {/* 日线底分型摘要 + 确认/破坏高亮 */}
       <div>
         <p className="text-sm text-gray-700">
-          {`🔻 底分型：${forming.length} 成型${formingLowDate ? `（低点 ${formingLowDate}）` : ''} · ${confirmed.length} 确认 · ${invalid.length} 破坏`}
+          {`🔻 日线底分型：${forming.length} 成型${formingLowDate ? `（低点 ${formingLowDate}）` : ''} · ${confirmed.length} 确认 · ${invalid.length} 破坏`}
         </p>
+        <p className="text-xs text-gray-400 mt-1">本模块只使用日线数据，不含 60 分钟 K 线确认。</p>
         <div className="space-y-1 mt-1">
           {confirmed.map((s) => (
             <div key={s.index_code} className="text-sm text-green-700">{confirmedFractalLine(s)}</div>
@@ -155,7 +156,7 @@ export default function MarketTimingPanel({
                   <th className="py-1 pr-4">起算拐点 [事实]</th>
                   <th className="py-1 pr-4">距今</th>
                   <th className="py-1 pr-4">变盘点判断</th>
-                  <th className="py-1 pr-4">底分型</th>
+                  <th className="py-1 pr-4">日线底分型</th>
                   <th className="py-1 pr-4">结构低点 [事实]</th>
                   <th className="py-1">确认日</th>
                 </tr>

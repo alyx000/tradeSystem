@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from db.dual_write import parse_post_market_envelope
+from providers.base import source_failure_kind
 from services.daily_leaders.readiness import (
     DATED_BLOCKS, DataNotReady, is_open_day, now_shanghai, validate_source_block,
 )
@@ -54,19 +55,29 @@ def verified_recovery_block(conn, date, key, block):
     return block['_source'] == DATED_SOURCES[key]
 
 
-def _fetch(registry, date, key):
+def _fetch(registry, date, key, issue):
     provider = registry.get_provider('tushare') if registry else None
     if provider is None or not provider.initialize():
+        issue.recovery_reason = '来源未连接'
         return None
     if key in RANKING_SOURCES:
         result = provider.get_sector_rankings(date, key.removeprefix('sector_'), require_dated=True)
         if result.success and isinstance(result.data, dict) and result.source == RANKING_SOURCES[key]:
-            return {'_source': result.source, 'data': result.data.get('top'), 'bottom': result.data.get('bottom'),
-                    'universe_count': result.data.get('universe_count')}
+            block = {'_source': result.source, 'data': result.data.get('top'), 'bottom': result.data.get('bottom'),
+                     'universe_count': result.data.get('universe_count')}
+            if result.data.get('query_mode') in ('trade_date', 'start_date=end_date'):
+                block['query_mode'] = result.data['query_mode']
+            return block
     elif key in DATED_BLOCKS:
         result = getattr(provider, 'get_' + key)(date)
         if result.success and result.source:
             return {'_source': result.source, 'data': result.data}
+    issue.recovery_reason = source_failure_kind(result.error)
+    if isinstance(result.error, str) and result.error.startswith('trade_date='):
+        kinds = '(连接失败|目标日无数据|日期或目录覆盖未通过|来源不可用)'
+        import re
+        if re.fullmatch(r'trade_date=' + kinds + r' \| start_date=end_date=' + kinds, result.error):
+            issue.recovery_reason = result.error
     return None
 
 
@@ -93,8 +104,10 @@ def recover_source(conn, date, issue, registry, *, input_by, daily_dir=DEFAULT_D
         elif file_block != issue.block:
             return False
         else:
-            block = _fetch(registry, date, key)
+            block = _fetch(registry, date, key, issue)
             if not verified_recovery_block(conn, date, key, block):
+                if not getattr(issue, 'recovery_reason', None):
+                    issue.recovery_reason = '补采未通过来源、日期或覆盖核验'
                 return False
             block['_recovery'] = {'fact_date': date, 'input_by': input_by, 'fetched_at': now().isoformat()}
         with archive_lock(path), conn:

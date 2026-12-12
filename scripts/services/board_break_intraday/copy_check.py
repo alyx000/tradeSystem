@@ -262,6 +262,12 @@ def check(envelope, facts, max_bytes):
     if facts['延迟'] and not re.search(r'(?<!无)延迟|错过实时', text):
         raise ValueError('延迟状态缺失')
     pk = facts['PK状态']
+    if facts['PK名次'] and re.search(
+            r'(?:PK(?:结果|排名|名次)?|排名|名次)[:：]?(?:已|已经|尚|仍|暂|尚未)?'
+            r'(?:未计算|未完成|未核验|无效|作废|待确认|待核验|未出|缺失|未确定|未生成|未排名|取消)|'
+            r'(?:无|没有|未产生|未进行|未完成|未生成)(?:正式|有效|本轮)?(?:排名|名次|PK(?:排名|名次|结果)?)'
+            r'(?!依据|变动|变化|差异|争议|冲突)', text, re.I):
+        raise ValueError('已核验的 PK 名次不能写作未计算或无效')
     if not facts['PK名次'] and re.search(r'PK(?:已|全部|均)?完成|(?:排[名行]|名次)(?:已出|揭晓)', text):
         if pk != '已完成':
             raise ValueError('未计算的 PK 状态不能写作已完成')

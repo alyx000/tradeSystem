@@ -232,6 +232,13 @@ def _summary(value):
 
 
 def _core_lines(value):
+    if value['metrics'] is None:
+        return ['[判断] 数据尚未通过核验，暂停核心筛选；不能据此判断没有候选。']
+    if not value['core'] and value['metrics'].get('missing_quote_codes') != []:
+        return ['[判断] 中字头行情覆盖不完整，暂停核心排名；不能据此判断没有候选。']
+    if (not value['core'] and value['metrics']['advance_count'] > 0
+            and value['metrics']['amount_count'] < value['metrics']['sample_count']):
+        return ['[判断] 强势前排未命中涨幅条件；上涨容量前排因成交额缺失暂停排名。']
     if not value['core']:
         return ['[判断] 核心观察：未选出符合条件且覆盖完整的候选。']
     return [f"[判断] {' / '.join(r['roles'])}：{r['name']}（{r['code']}），涨幅{_fmt(r['pct_chg'], True)}，成交额{_fmt(r['amount_yi'])}亿元。"
@@ -246,14 +253,56 @@ def render_markdown(block, day):
                          '状态：'+value['status'], *('缺口：'+clean(g) for g in value['gaps'])])
 
 
+def _effect_charts(value, fact):
+    """Read-only visual projection; scales never turn unknown values into zero."""
+    m, market = value['metrics'], value['market']
+    if not m or not m['sample_count']:
+        return '<p>'+escape(_summary(value))+'</p>'
+
+    def bars(title, records, maximum, unit, signed=False):
+        out = '<div data-zhong-chart-part="v1" style="min-width:0"><h4>'+escape(title)+'</h4>'
+        for label, number, color in records:
+            shown = '未计算' if number is None else (f'{number:+.2f}' if signed else
+                    str(int(number)) if unit == '只' else f'{number:.2f}') + unit
+            out += ('<div style="margin:12px 0"><div style="display:flex;justify-content:space-between;gap:8px">'
+                    '<span>'+escape(label)+'</span><strong>'+shown+'</strong></div>')
+            if number is not None:
+                width = abs(number)/maximum * (50 if signed else 100)
+                left = (50-width if number < 0 else 50) if signed else 0
+                out += ('<div aria-hidden="true" style="height:14px;background:#e9e7e1;position:relative;margin-top:5px;border-radius:3px">'
+                        f'<span style="position:absolute;left:{left:.5f}%;width:{width:.5f}%;height:100%;background:{color}"></span>')
+                if signed:
+                    out += '<span style="position:absolute;left:50%;height:100%;border-left:1px solid #52616a"></span>'
+                out += '</div>'
+            out += '</div>'
+        axis = f'共轴 −{maximum:.2f}% ～ +{maximum:.2f}%' if signed else f'共轴 0～{maximum:g}{unit}'
+        return out+'<small>'+axis+'</small></div>'
+
+    returns = [('中字头均值', m['pct_chg_mean'], '#547a70'),
+               ('中字头中位', m['pct_chg_median'], '#547a70'),
+               ('全市场中位', market['pct_chg_median'], '#82919a')]
+    maximum = max([abs(v) for _, v, _ in returns if v is not None]+[1])
+    rate = lambda x: x*100 if x is not None else None
+    eligible = m['eligible_count'] if m['eligible_count'] is not None else '未知'
+    out = (f'<figure data-zhong-effect-chart="v1" data-as-of="{fact}" style="margin:16px 0">'
+           f'<figcaption>[事实] 已核验样本{m["sample_count"]}只／应有{eligible}只 · {fact}</figcaption>'
+           f'<p class="sub">本模块市场基准：沪深北A股剔ST、退市及B股，有效行情{market["sample_count"]}只；'
+           f'上涨分母为各自有效样本：中字头{m["advance_count"]}/{m["sample_count"]}，'
+           f'市场基准{market["advance_count"]}/{market["sample_count"]}。不同筛选范围的上涨比例不可混用。</p>'
+           '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:24px">')
+    out += bars('涨跌幅对照', returns, maximum, '%', True)
+    out += bars('上涨比例', [('中字头', rate(m['advance_rate']), '#547a70'),
+                             ('全市场', rate(market['advance_rate']), '#82919a')], 100, '%')
+    out += bars('大涨／大跌数量', [('≥5%', m['strong_gain_count'], '#b66557'),
+                                 ('≤−5%', m['strong_loss_count'], '#547a70')],
+                max(m['strong_gain_count'], m['strong_loss_count'], 1), '只')
+    out += bars('成交额占全市场', [('中字头', m['amount_share_pct'], '#b38b45')], 100, '%')
+    return out+f'</div><p>中位相对全市场 {_fmt(m["median_excess_pp"])} 个百分点；仅已覆盖样本。</p></figure>'
+
+
 def render_html(block, day):
     value, fact = _view(block, day)
-    html = f'<div {MARKER}="{day}"><h3>中字头赚钱效应与核心观察</h3><p>{escape(_summary(value))}</p>'
-    if value['metrics']:
-        m, market = value['metrics'], value['market']
-        html += (f'<p class="sub">本模块市场基准：沪深北A股剔ST、退市及B股，有效行情{market["sample_count"]}只；'
-                 f'上涨分母为各自有效样本：中字头{m["advance_count"]}/{m["sample_count"]}，'
-                 f'市场基准{market["advance_count"]}/{market["sample_count"]}。不同筛选范围的上涨比例不可混用。</p>')
+    html = f'<div {MARKER}="{day}"><h3>中字头赚钱效应与核心观察</h3>'+_effect_charts(value, fact)
     html += ''.join('<p>'+escape(s)+'</p>' for s in _core_lines(value)[:6])
     if len(value['core']) > 6:
         html += f'<p>另有{len(value["core"])-6}只并列观察票，见完整依据；代码顺序仅供查找。</p>'

@@ -97,6 +97,7 @@ def test_single_stock_ranges_only_fold_identical_rows(provider, method, api, val
         duplicate["trade_date"] = "20260610" if damage == "future" else "20260607"
     earlier = {**row, "trade_date": "20260608"}
     provider.pro.query.return_value = pd.DataFrame([row, duplicate, earlier])
+    monkeypatch.setattr("providers.adj_factor_evidence.interface_factors", lambda *_: ({}, ""))
     monkeypatch.setattr("providers.adj_factor_evidence.archived_factors", lambda *_: {})
     monkeypatch.setattr(provider, "get_adj_factor", lambda _: DataResult(None, "tushare", error="缺页"))
 
@@ -126,6 +127,7 @@ def test_single_stock_factor_retries_gateway_errors_once(provider, status, count
 @pytest.mark.parametrize("verified,expected", [(2.5, True), (4.0, False), (None, False)])
 def test_factor_conflict_requires_matching_independent_batch(provider, monkeypatch, verified, expected):
     provider._initialized = True
+    monkeypatch.setattr("providers.adj_factor_evidence.interface_factors", lambda *_: ({}, ""))
     monkeypatch.setattr("providers.adj_factor_evidence.archived_factors", lambda *_: {})
     row = dict(ts_code="600552.SH", trade_date="20260609", adj_factor=2.5)
     provider.pro.query.return_value = pd.DataFrame([row, {**row, "adj_factor": 3.0}])
@@ -147,6 +149,7 @@ def test_factor_conflict_requires_matching_independent_batch(provider, monkeypat
 @pytest.mark.parametrize("code,expected", [("000001.SZ", True), ("000001.SH", False)])
 def test_factor_conflict_uses_certified_snapshot_only_for_matching_identity(provider, monkeypatch, code, expected):
     provider._initialized = True
+    monkeypatch.setattr("providers.adj_factor_evidence.interface_factors", lambda *_: ({}, ""))
     monkeypatch.setattr("providers.adj_factor_evidence.archived_factors", lambda *_: {"000001": 2.5})
     row = dict(ts_code=code, trade_date="20260630", adj_factor=2.5)
     provider.pro.query.return_value = pd.DataFrame([row, {**row, "adj_factor": 3.0}])

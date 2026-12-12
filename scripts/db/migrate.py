@@ -821,6 +821,23 @@ def _ensure_market_timing_quote_columns(conn: sqlite3.Connection) -> None:
             conn.commit()  # 仅在确需修复时才提交
 
 
+def _ensure_market_timing_ma_columns(conn: sqlite3.Connection) -> None:
+    """版本无关兜底：为既有 market_timing_signal 补周/月均线状态两列。
+
+    ma_state_json（5周/5月线位置与方向快照）+ ma_events_json（当日事件，出处
+    老师《交易系统》课程第一课方向判断体系）。表不存在时直接返回（由
+    _ensure_market_timing_signal 用新 schema 建表，已含这两列）。
+    健康库只 PRAGMA 探查、不 DDL/不 commit；仅缺列时才 ALTER + commit。
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(market_timing_signal)").fetchall()}
+    if not cols:
+        return
+    for col in ("ma_state_json", "ma_events_json"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE market_timing_signal ADD COLUMN {col} TEXT")
+            conn.commit()  # 仅在确需修复时才提交
+
+
 def _ensure_volume_concentration_gain_column(conn: sqlite3.Connection) -> None:
     """v34 兜底：为既有 daily_volume_concentration 补 gain_universe_json 列。
 
@@ -1471,6 +1488,7 @@ def migrate(conn: sqlite3.Connection, *, activate_v40: bool = False) -> None:
     # 健康库纯探查直接返回,不给调用方加事务边界(见 feedback_real_db_vs_in_memory)。
     _ensure_market_timing_signal(conn)
     _ensure_market_timing_quote_columns(conn)
+    _ensure_market_timing_ma_columns(conn)
     _ensure_volume_concentration_gain_column(conn)
     _ensure_broker_executions_columns(conn)
     _ensure_margin_index_correlation_daily(conn)

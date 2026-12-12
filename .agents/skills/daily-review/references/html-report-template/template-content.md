@@ -28,4 +28,4 @@
 
 ## 验证与维护
 
-变更需运行 `scripts/tests/test_review_templates.py`、`scripts/tests/test_daily_review_html_report.py`、CLI smoke及 `make check-scripts`；核对完整原文、图片、转义、防重复、防错日与缺口语义，再用桌面/390px验证搜索、展开/收起及无整页横向溢出。保持原正文/证据预算；模板16项（每项最多1400字）、原文/图片及缺口汇总独立计量，只有与官方重渲染逐字对账成功才获得对应容量，其他chunk不能借用。模板根节点必须是②/⑤章节默认可见的直接子节点，缺口提示必须是ops默认可见的直接子节点；禁止额外折叠或隐藏包装借用正文额度。不能删除既有事实换取通过。同步daily-review SKILL、九路流程、模板README、INDEX与skills-sync；本技能当前没有agents/openai.yaml。预览另存，旧归档不覆盖，不重新采集或发送报告。
+变更需运行 `scripts/tests/test_review_templates.py`、`scripts/tests/test_daily_review_html_report.py`、CLI smoke及 `make check-scripts`；核对完整原文、图片、转义、防重复、防错日与缺口语义，再用桌面/390px验证搜索、展开/收起及无整页横向溢出。保持原正文/证据预算；模板16项（每项最多1400字）、原文/图片及缺口汇总独立计量，只有与官方重渲染逐字对账成功才获得对应容量，其他chunk不能借用。不能删除既有事实换取通过。同步daily-review SKILL、九路流程、模板README、INDEX与skills-sync；本技能当前没有agents/openai.yaml。预览另存，旧归档不覆盖，不重新采集或发送报告。

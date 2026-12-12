@@ -205,7 +205,7 @@ class TestPostCommandIngestAudit:
         mock_report_generator_cls.return_value = report_generator
 
         multi = MagicMock()
-        multi._pushers = []
+        multi._pushers = [MagicMock()]
         mock_setup_pushers.return_value = multi
 
         proxy_tracker = _ProxyTracker()
@@ -227,18 +227,25 @@ class TestPostCommandIngestAudit:
         ingest_service.execute_stage.side_effect = _execute_stage_side_effect
         mock_ingest_service_cls.return_value = ingest_service
 
+        # 本用例只验证 ingest 审计接线；所有盘后派生任务必须隔离，避免测试落真实报告、
+        # 写业务快照或向外部渠道推送固定历史日期的消息。
         with patch("main.without_standard_http_proxy", new=proxy_tracker), \
              patch("main._schedule_task_enabled", return_value=False), \
+             patch("main._run_regulatory_overview_for_post") as mock_regulatory_for_post, \
              patch("main._run_volume_record_for_post") as mock_volume_record_for_post, \
-             patch("main._run_regulatory_overview_for_post"), \
-             patch("cli.margin_index_correlation.run_for_post"), \
+             patch("main._run_top20_feedback_for_post"), \
+             patch("cli.margin_index_correlation.run_for_post") as mock_margin_for_post, \
+             patch("cli.shock_feedback.run_for_post") as mock_shock_for_post, \
              caplog.at_level(logging.INFO):
             cmd_post({}, "2026-04-17")
 
         mock_obsidian_exporter_cls.assert_not_called()
-
-        mock_volume_record_for_post.assert_called_once_with("2026-04-17", registry)
         assert ingest_service.execute_stage.call_count == 2
+        mock_volume_record_for_post.assert_called_once_with("2026-04-17", registry)
+        multi.send_report.assert_called_once_with(
+            "post_market", "盘后数据报告 2026-04-17", "# report",
+            excluded_channels=("dingtalk",),
+        )
         stages = [call.args[0] for call in ingest_service.execute_stage.call_args_list]
         triggered_values = [call.kwargs["triggered_by"] for call in ingest_service.execute_stage.call_args_list]
         assert stages == ["post_core", "post_extended"]
@@ -255,6 +262,17 @@ class TestPostCommandIngestAudit:
             {},
             "2026-04-17",
             registry,
+        )
+        mock_regulatory_for_post.assert_called_once_with(
+            {},
+            "2026-04-17",
+            registry,
+        )
+        mock_margin_for_post.assert_called_once_with({}, "2026-04-17")
+        mock_shock_for_post.assert_called_once_with(
+            {},
+            "2026-04-17",
+            registry=registry,
         )
 
 

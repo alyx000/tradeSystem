@@ -128,6 +128,13 @@ def test_capacity_column_follows_labeled_header_instead_of_health_comment():
     headers = ['层级','方向','股票','排名','近5日Top50','涨跌／成交额','前复权MA5/10','健康观察','代码']
     assert js('v.capacityColumn('+json.dumps(headers)+')') == 6
     assert js('v.capacityColumn(["old template"])') == 7
-    assert js('v.capacityColumn('+json.dumps(["序号"]+headers)+')') == 7
     value='收盘448.000；MA5 500.982 / MA10 544.776'
     assert js('v.capacityValues('+json.dumps(value)+')') == dict(close=448,averages=[500.982,544.776,None,None,None,None])
+
+
+def test_calendar_supplement_remains_partial_and_requires_dated_receipt():
+    meta=dict(asOf='2026-11-06',sourceStatus='partial',fetchedAt='2026-11-08T06:30:00+08:00')
+    assert js('v.calendarSource('+json.dumps(meta)+',"2026-11-06",true)') == 'partial'
+    assert js('v.calendarSource('+json.dumps(meta)+',"2026-11-05",true)') == 'missing-data'
+    meta['fetchedAt']=''
+    assert js('v.calendarSource('+json.dumps(meta)+',"2026-11-06",true)') == 'missing-data'

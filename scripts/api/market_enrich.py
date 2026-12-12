@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from pathlib import Path
+import sqlite3
 
 from analyzers.shanghai_ma import PERIODS, archived_view, daily_cross_signals
 
+from utils.etf_flow import etf_previous_session, label_etf_flow
 from utils.hk_indices import hk_indices_view
 from utils.sector_fund_flow import fund_flow_rows_view
 
@@ -95,9 +98,8 @@ def enrich_daily_market_row(row: dict | None, *, conn=None) -> dict | None:
         return None
 
     raw = row.pop("raw_data", None)
-
     try:
-        parsed: dict = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        parsed: dict = json.loads(raw) if isinstance(raw, str) else dict(raw)
     except (json.JSONDecodeError, TypeError, ValueError):
         parsed = {}
     if not isinstance(parsed, dict):
@@ -115,9 +117,24 @@ def enrich_daily_market_row(row: dict | None, *, conn=None) -> dict | None:
             row[key] = inner[key]
 
     day = row.get("date")
+    if conn is not None and isinstance(day, str) and inner.get("date") == parsed.get("date") == day:
+        from services.daily_leaders.store import readiness_summary
+        try:
+            if date.fromisoformat(day).isoformat() == day:
+                db_file = next((item[2] for item in conn.execute("PRAGMA database_list") if item[1] == "main"), "")
+                concept = row.get("sector_concept")
+                if db_file:
+                    directory = Path(db_file).parent / "reports/daily-leaders"
+                    has_gap = isinstance(concept, dict) and bool(concept.get("error"))
+                    if has_gap or (directory / "readiness" / (day + ".json")).is_file():
+                        row["daily_leaders_readiness"] = readiness_summary(day, concept, directory)
+        except (ValueError, OSError, sqlite3.Error):
+            pass
     for section in (inner, parsed):
         row.update(rhythm_archive_projection(section, day, conn, parsed.get("date")))
-
+    if "sector_fund_flow" in row:
+        row["sector_fund_flow"] = fund_flow_rows_view(row["sector_fund_flow"])
+    _enrich_shanghai_daily_ma(row, conn)
     hk = inner.get("hk_indices", parsed.get("hk_indices", row.get("hk_indices")))
     if isinstance(hk, str):
         try:
@@ -128,8 +145,8 @@ def enrich_daily_market_row(row: dict | None, *, conn=None) -> dict | None:
         # 维持扁平行情接口既有字段类型，完整信封则返回嵌套对象。
         view = hk_indices_view(hk)
         row["hk_indices"] = json.dumps(view, ensure_ascii=False) if isinstance(row.get("hk_indices"), str) else view
-
-    if "sector_fund_flow" in row:
-        row["sector_fund_flow"] = fund_flow_rows_view(row["sector_fund_flow"])
-    _enrich_shanghai_daily_ma(row, conn)
+    flows = inner.get("etf_flow", parsed.get("etf_flow", row.get("etf_flow")))
+    if flows is not None:
+        day = row.get("date")
+        row["etf_flow"] = label_etf_flow(flows, day, previous_session=etf_previous_session(day, conn=conn))
     return row

@@ -139,8 +139,11 @@ def assign_fallback_roles(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for index, item in enumerate(assigned):
         if _is_limit_core(item):
             role = "连板核心"
-        elif index in winner_indexes:
-            role = "趋势中军"
+        elif index in winner_indexes and (
+            "role_evidence" not in item
+            or (item["role_evidence"].get("capacity") or {}).get("leading") is True
+        ):
+            role = "容量领先"
         elif item.get("board_type") in {"20cm", "30cm"}:
             role = "弹性前排"
         else:

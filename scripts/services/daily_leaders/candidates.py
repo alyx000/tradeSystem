@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 from services.daily_leaders.models import (
     CLARITY_MEDIUM,
-    TEACHER_CONFLICT,
-    TEACHER_SUPPORT,
     TEACHER_UNMENTIONED,
 )
 from services.daily_leaders.selection import (
@@ -337,14 +336,14 @@ def _find_sector_strength(prefill: dict[str, Any], sector: str) -> dict[str, flo
     return {"net_amount_yi": None, "pct": None}
 
 
-def _teacher_supported_prefill_strength_evidence(
+def _prefill_strength_evidence(
     prefill: dict[str, Any],
     item: dict[str, Any],
     quote_index: _StockQuoteIndex,
 ) -> str | None:
     stock_strength = _find_stock_strength(prefill, item, quote_index)
     sector_strength = _find_sector_strength(prefill, _text(item.get("sector")).strip())
-    parts = ["老师明确支持主线预填票，补充当日强度"]
+    parts = ["复盘预填候选，补充当日强度"]
     stock_pct = _fmt_num(stock_strength.get("pct"))
     amount_yi = _fmt_num(stock_strength.get("amount_yi"))
     net_amount = _fmt_num(sector_strength.get("net_amount_yi"))
@@ -363,40 +362,69 @@ def _teacher_supported_prefill_strength_evidence(
 
 
 def teacher_alignment(stock: str, sector: str, notes: list[dict[str, Any]]) -> dict[str, Any]:
-    stock_text = _text(stock)
-    sector_text = _text(sector)
-    conflict_words = ("退潮", "走弱", "回避")
+    # Conservative textual evidence, not semantic sentiment inference. Sector
+    # opinions remain separate: mentioning/supporting a sector is not a stock endorsement.
+    evidence: list[dict[str, Any]] = []
+    for scope, term in (("stock", _stock_name_text({"stock": stock})), ("sector", sector)):
+        if not term:
+            continue
+        for note in notes or []:
+            if not isinstance(note, dict):
+                continue
+            clauses = dict.fromkeys(
+                (sentence.strip(), clause.strip())
+                for key in ("title", "core_view", "key_points", "raw_content")
+                for sentence in re.split(r"(?<=[。；;！？!?\n])", _text(note.get(key)))
+                for clause in re.split(r"(?<=[，,])", sentence)
+                if term in clause
+            )
+            if not clauses and scope == "sector" and term in _loads_list(note.get("sectors")):
+                evidence.append({"scope": scope, "status": "仅提及", "quote": None,
+                                 "note": _note_ref(note)})
+            for sentence, clause in clauses:
+                # Only direct subject/predicate patterns count. Negations,
+                # questions, conditionals and conflicting statements stay uncertain.
+                escaped = re.escape(term)
+                object_end = r"(?=$|[，,。；;！？!?\s、]|板块|行业|题材|方向|和|与|及)"
+                assertion_end = r"(?=$|[，,。；;！？!?\s])"
+                statement_start = r"^(?:我|我们|老师)?(?:明确|继续|仍然|仍)?"
+                positive = bool(re.search(
+                    rf"{statement_start}(?:支持|看好|认可){escaped}{object_end}|^{escaped}(?:仍然|仍|继续)?(?:看好|值得看好|是主线|仍是主线){assertion_end}",
+                    clause,
+                ))
+                negative = bool(re.search(
+                    rf"{statement_start}(?:不看好|不支持|回避){escaped}{object_end}|^{escaped}(?:已经|开始|持续)?(?:退潮|走弱|不看好|需回避){assertion_end}",
+                    clause,
+                ))
+                # Conditions and qualifications can precede/follow a comma.
+                # Check the full sentence, but detect directional assertions
+                # only in the target clause, not an unrelated stock's clause.
+                uncertain = bool(re.search(r"如果|假如|若|只要|除非|一旦|前提|需要|有待|才|是否|未必|不代表|不能|不再|并非|不应|不宜|不要|不建议|并不|可能|待确认|不确定|不是|没有|但|吗|？|\?|之前|曾经|此前|过去|以前|当时|一度|反驳|反对|否认|不成立|假设|不赞同|不认同|不正确|错误|存疑", sentence))
+                status = "仅提及"
+                if uncertain or (positive and negative):
+                    status = "不确定"
+                elif negative:
+                    status = "明确否定"
+                elif positive:
+                    status = "明确支持"
+                evidence.append({"scope": scope, "status": status, "quote": sentence,
+                                 "note": _note_ref(note)})
 
-    for note in notes or []:
-        haystack = " ".join(
-            _text(note.get(key)) for key in ("title", "core_view", "key_points", "raw_content")
-        )
-        sectors = [_text(item) for item in _loads_list(note.get("sectors"))]
-        sector_hit = bool(sector_text and (sector_text in haystack or sector_text in sectors))
-        stock_hit = bool(stock_text and stock_text in haystack)
+    def summarize(scope: str) -> str:
+        statuses = {row["status"] for row in evidence if row["scope"] == scope}
+        if not statuses:
+            return TEACHER_UNMENTIONED
+        if "不确定" in statuses or {"明确支持", "明确否定"} <= statuses:
+            return "不确定"
+        return next((state for state in ("明确否定", "明确支持") if state in statuses), "仅提及")
 
-        matched_terms = [term for term in (stock_text, sector_text) if term and term in haystack]
-        if sector_hit and _has_nearby_conflict(haystack, matched_terms, conflict_words):
-            return {"status": TEACHER_CONFLICT, "note": note}
-        if sector_hit or stock_hit:
-            return {"status": TEACHER_SUPPORT, "note": note}
-
-    return {"status": TEACHER_UNMENTIONED, "note": None}
-
-
-def _has_nearby_conflict(haystack: str, terms: list[str], conflict_words: tuple[str, ...]) -> bool:
-    window = 4
-    for term in terms:
-        start = haystack.find(term)
-        while start != -1:
-            end = start + len(term)
-            left = max(0, start - window)
-            right = min(len(haystack), end + window)
-            nearby = haystack[left:right]
-            if any(word in nearby for word in conflict_words):
-                return True
-            start = haystack.find(term, start + 1)
-    return False
+    stock_status, sector_status = summarize("stock"), summarize("sector")
+    status = stock_status if stock_status != TEACHER_UNMENTIONED else sector_status
+    matched_note = next((note for note in notes or [] if isinstance(note, dict) and any(
+        row["note"] == _note_ref(note) for row in evidence
+    )), None)
+    return {"status": status, "note": matched_note, "stock_status": stock_status,
+            "sector_status": sector_status, "evidence": evidence}
 
 
 def _note_ref(note: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -414,6 +442,22 @@ def _note_ref(note: dict[str, Any] | None) -> dict[str, Any] | None:
         "title": _text(note.get("title")),
         "snippet": snippet[:80],
     }
+
+
+def build_teacher_comparison(
+    items: list[dict[str, Any]], notes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attach source context only after all selection decisions are finalized."""
+    comparison = []
+    for item in items:
+        alignment = teacher_alignment(_text(item.get("stock")), _text(item.get("sector")), notes)
+        comparison.append({
+            "stock": item.get("stock"), "stock_code": item.get("stock_code"),
+            "sector": item.get("sector"), "teacher_alignment": alignment["status"],
+            "teacher_evidence": {key: alignment[key]
+                                 for key in ("stock_status", "sector_status", "evidence")},
+        })
+    return comparison
 
 
 def _history_keys(
@@ -601,6 +645,10 @@ def _market_flow_items(
                 "_pct_change_stock": pct_stock,
                 "_pct_change": pct_sector,
                 "_rank": int(rank) if rank is not None else None,
+                "flow_facts": [{"source": source_label, "sector": sector,
+                                "net_amount_yi": net_amount, "sector_pct_chg": pct_sector,
+                                "lead_stock_pct_chg": pct_stock,
+                                "rank": int(rank) if rank is not None else None}],
             }
             base_item = _with_quote_facts(quote_index, base_item)
             raw_items.append((
@@ -733,13 +781,11 @@ def _with_common_fields(
     *,
     score: float,
     history_keys: set[tuple[str, str]],
-    notes: list[dict[str, Any]],
     evidence_text: str,
     extra_evidence: list[str] | None = None,
 ) -> dict[str, Any]:
     stock = _text(item.get("stock")).strip()
     sector = _text(item.get("sector")).strip()
-    alignment = teacher_alignment(stock, sector, notes)
     out = dict(item)
     out["stock"] = normalize_stock_display(out.get("stock"))
     if out.get("stock_name"):
@@ -751,10 +797,6 @@ def _with_common_fields(
         identity_keys.update(("code", code) for code in codes)
         identity_keys.update(("name", name) for name in _candidate_name_keys(item))
     out["is_new"] = not bool(identity_keys & history_keys)
-    out["teacher_alignment"] = alignment["status"]
-    note_ref = _note_ref(alignment["note"])
-    if note_ref:
-        out["teacher_note_ref"] = note_ref
     evidence = [{"label": "[判断]", "text": evidence_text}]
     for text in extra_evidence or []:
         if text:
@@ -772,7 +814,6 @@ def build_candidates(
     date: str = "",
     min_amount_yi: float | None = None,
 ) -> dict[str, Any]:
-    notes = prefill.get("teacher_notes") or []
     quote_index = _StockQuoteIndex.from_prefill(prefill)
     step5 = prefill.get("step5_leaders") or {}
     step5_items = step5.get("top_leaders") or []
@@ -805,22 +846,16 @@ def build_candidates(
         if _seen_candidate(item, seen):
             continue
         _mark_seen(item, seen)
-        alignment = teacher_alignment(item["stock"], item["sector"], notes)
         extra_evidence = []
-        if alignment["status"] == TEACHER_SUPPORT:
-            extra = _teacher_supported_prefill_strength_evidence(
-                prefill,
-                item,
-                quote_index,
-            )
-            if extra:
-                extra_evidence.append(extra)
+        extra = _prefill_strength_evidence(prefill, item, quote_index)
+        if extra:
+            extra_evidence.append(extra)
+        item["sector_facts"] = _find_sector_strength(prefill, item["sector"])
         candidates.append(
             _with_common_fields(
                 item,
                 score=_fact_selection_score(80.0, item),
                 history_keys=history_keys,
-                notes=notes,
                 evidence_text="来自复盘预填候选，需用户确认",
                 extra_evidence=extra_evidence,
             )
@@ -856,7 +891,6 @@ def build_candidates(
                     + _to_nonnegative_int(item.get("limit_height")) * 1_000_000.0
                 ),
                 history_keys=history_keys,
-                notes=notes,
                 evidence_text=detail,
             )
         )
@@ -913,6 +947,7 @@ def build_candidates(
             existing.setdefault("evidence", []).append(
                 {"label": "[判断]", "text": detail}
             )
+            existing.setdefault("flow_facts", []).extend(item.get("flow_facts") or [])
             existing["_selection_score"] = max(
                 float(existing.get("_selection_score") or 0.0),
                 flow_score,
@@ -926,7 +961,6 @@ def build_candidates(
                 item,
                 score=flow_score,
                 history_keys=history_keys,
-                notes=notes,
                 evidence_text=detail,
             )
         )

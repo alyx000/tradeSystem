@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections import Counter
 from datetime import date, datetime
 from html import escape
@@ -9,6 +10,8 @@ from pathlib import Path
 from statistics import mean
 
 import yaml
+
+from services.review_calendar import load_review_context, review_fact_date
 
 from .collector import METHOD, failed
 from .detectors import DAILY_BARS, LABELS, MINUTE_DAYS, PARAMETERS, SCHEMA, analyze, normalize, number
@@ -128,10 +131,22 @@ def load(daily_root, reports_root, report_date):
     return envelope_payload
 
 
+def load_for_review(daily_root, reports_root, report_date, db_path):
+    """开放日仍严格同日读取；完整日历确认休市才附带最近开放日历史证据。"""
+    try:
+        fact_date, context = load_review_context(db_path, report_date)
+        result = load(daily_root, reports_root, fact_date)
+        return {**result, "review_context": context} if context is not None else result
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return failed(report_date, "休市复盘日历未核验，板块风险未判断；不跨日猜测")
+
+
 def render(payload, report_date):
     try:
-        payload = validate(payload, report_date)
+        fact_date = review_fact_date(payload, report_date)
+        payload = validate(payload, fact_date)
     except (ValueError, TypeError, KeyError):
+        fact_date = report_date
         payload = failed(report_date, "板块风险证据无效，未判断")
     rows = payload["rows"]
     valid = [r for r in rows if r["status"] != "source_failed"]
@@ -145,8 +160,13 @@ def render(payload, report_date):
                f'60分钟完整 {minute_count}/{len(rows)}，缺失不能解释为无风险。') if valid else "未取得可用板块风险数据，未判断。"
     if status == "skipped":
         summary = "休市日，未计算板块调整风险。"
-    fragment = [f'<div data-sector-adjustment-risk="v1" data-as-of="{report_date}" data-source-status="{status}">',
-                '<h3>活跃板块调整风险</h3>', f'<p>[判断] {summary}</p>']
+    fragment = [f'<div data-sector-adjustment-risk="v1" data-as-of="{fact_date}" data-reviewed-through="{report_date}" data-source-status="{status}">',
+                '<h3>活跃板块调整风险</h3>']
+    if fact_date != report_date:
+        fragment.append(f'<p>[事实] {report_date}休市，当日不计算；以下为截至最近开放日 {fact_date} 的历史证据，状态 {status}，不代表休市日新增信号。</p>')
+        summary = f'截至{fact_date}：'+summary
+        gaps = [f'截至{fact_date}：{gap}' for gap in gaps]
+    fragment.append(f'<p>[判断] {summary}</p>')
     if payload.get("recovery_note"):
         fragment.append('<p>[事实] '+escape(payload["recovery_note"])+'</p>')
     market = payload.get("market") or {}
@@ -157,7 +177,7 @@ def render(payload, report_date):
             fragment.append(f'<p>[事实] 沪深合计成交额／前20日合计均额 {ratio:.2f} 倍；[判断] 持续增量代理：{"成立，背离可能延后兑现" if market.get("sustained_increment") else "未成立，不等于必然下跌"}。</p>')
     else:
         fragment.append('<p>[事实] 两市量能背景缺失，增量例外未计算。</p>')
-    fragment.append(f'<details class="evidence" data-as-of="{report_date}" data-items="{max(1, len(rows))}" data-source="同日板块风险快照"><summary>逐板块证据、缺口与判断口径（{max(1, len(rows))} 项）</summary>')
+    fragment.append(f'<details class="evidence" data-as-of="{fact_date}" data-items="{max(1, len(rows))}" data-source="{fact_date}板块风险快照"><summary>逐板块证据、缺口与判断口径（{max(1, len(rows))} 项）</summary>')
     fragment.append(f'<p>[事实] {escape(payload.get("selection", {}).get("definition", "活跃榜缺失"))}</p>')
     order = {key: i for i, key in enumerate(LABELS)}
     if rows:

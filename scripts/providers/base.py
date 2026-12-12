@@ -11,6 +11,18 @@ from enum import Enum
 from typing import Any
 
 
+def source_failure_kind(error: object) -> str:
+    """归类数据源缺口，日志不回显原始 URL 或请求参数。"""
+    message = (type(error).__name__ + " " + str(error)).lower()
+    if any(part in message for part in ("connection", "timeout", "disconnect", "连接", "超时", "网络")):
+        return "连接失败"
+    if any(part in message for part in ("无同花顺指数日线", "无匹配", "为空", "empty")):
+        return "目标日无数据"
+    if any(part in message for part in ("目录", "覆盖", "上限", "身份", "错位", "交易日", "无效涨跌幅")):
+        return "日期或目录覆盖未通过"
+    return "来源不可用"
+
+
 class DataType(Enum):
     """数据类型标注"""
     FACT = "[事实]"
@@ -114,6 +126,26 @@ class DataProvider(ABC):
 
     def get_stock_minutes(self, stock_code: str, trade_date: str) -> DataResult:
         """近期未复权1分钟原值；消费者必须核验目标时点与完整覆盖。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_stock_ticks(self, stock_code: str, trade_date: str | None = None) -> DataResult:
+        """最近一个交易日的约3秒分笔成交明细（沪深个股与 ETF，不支持北交所/指数，无历史回补）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_etf_option_chain(self, underlying: str, months: int = 2) -> DataResult:
+        """ETF 期权合约链（含 T 型报价、希腊字母与隐含波动率 IV，以及标的现价）。"""
+        return DataResult(data=None, source=self.name, error="not implemented")
+
+    def get_institution_surveys(
+        self,
+        start_date: str,
+        end_date: str,
+        *,
+        stock_code: str | None = None,
+        detail: bool = False,
+        limit: int = 2000,
+    ) -> DataResult:
+        """上市公司机构调研记录（按公告日区间查询，detail=True 返回逐机构明细）。"""
         return DataResult(data=None, source=self.name, error="not implemented")
 
     def get_daily_basic(self, date: str) -> DataResult:
@@ -507,8 +539,4 @@ class DataProvider(ABC):
 
     def get_dragon_tiger_stock_institution(self, thscode: str, date: str) -> DataResult:
         """同花顺个股龙虎榜机构买卖明细。"""
-        return DataResult(data=None, source=self.name, error="not implemented")
-
-    def get_stock_ticks(self, stock_code: str, trade_date: str | None = None) -> DataResult:
-        """个股最近交易日 3 秒分笔成交明细（如腾讯数据源）。"""
         return DataResult(data=None, source=self.name, error="not implemented")

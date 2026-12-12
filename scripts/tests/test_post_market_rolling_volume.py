@@ -281,6 +281,7 @@ def test_post_market_report_renders_complete_partial_and_skipped_states(tmp_path
         },
     }
 
+    # 复用正式报告入口；其余章节允许为空。
     complete_md, _ = generator.generate_post_market(TARGET_DATE, complete)
     partial_md, _ = generator.generate_post_market(TARGET_DATE, partial)
     skipped_md, _ = generator.generate_post_market(TARGET_DATE, skipped)

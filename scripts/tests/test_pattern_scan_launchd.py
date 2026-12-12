@@ -5,6 +5,8 @@ env 未 source、脚本无执行位），这些只能靠文件内容断言在 CI
 """
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import plistlib
 import re
@@ -14,7 +16,20 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNNER = REPO_ROOT / "deploy/launchd/pattern-scan-runner.sh"
 PLIST = REPO_ROOT / "deploy/launchd/com.alyx.tradesystem.pattern-scan.plist"
-PRODUCTION_RUNNER = Path("/Users/alyx/tradeSystem/deploy/launchd/pattern-scan-runner.sh")
+
+
+def test_manual_retry_accepts_requester_and_disables_push():
+    from cli.pattern_scan import register_subparser
+
+    parser = argparse.ArgumentParser()
+    register_subparser(parser.add_subparsers(dest="command"))
+    args = parser.parse_args([
+        "pattern-scan", "daily", "--date", "2026-11-02",
+        "--no-push", "--input-by", "USER",
+    ])
+    assert args.input_by == "USER"
+    assert args.no_push is True
+    assert args.dry_run is False
 
 
 class TestRunner:
@@ -61,7 +76,7 @@ class TestRunner:
             assert f'echo "{var}=${var}"' not in text
             assert f"${{{var}:-" not in text, "不得用 :- 默认值展开，会打印真值"
 
-    def test_uses_absolute_python(self):
+    def test_uses_project_python(self):
         assert "exec ./scripts/project-python scripts/main.py pattern-scan daily" in RUNNER.read_text(encoding="utf-8")
 
 
@@ -73,7 +88,7 @@ class TestPlist:
         assert self._load()["Label"] == "com.alyx.tradesystem.pattern-scan"
 
     def test_program_points_at_runner(self):
-        assert self._load()["ProgramArguments"] == [str(PRODUCTION_RUNNER)]
+        assert self._load()["ProgramArguments"] == ["/Users/alyx/tradeSystem/deploy/launchd/pattern-scan-runner.sh"]
 
     def test_weekday_schedule_at_2245(self):
         """工作日 22:45；launchd 不支持 Weekday 范围语法，必须逐条列出。"""
@@ -93,6 +108,20 @@ class TestPlist:
         assert re.search(r"Sleep policy:", PLIST.read_text(encoding="utf-8"))
 
 
+def _load_via_plutil(path: Path) -> dict:
+    """用 macOS 原生解析器读 plist。
+
+    不能用 `plistlib`：它走 expat，严格拒绝 XML 注释内的 `--`（如 macro-flash.plist
+    注释里的 `run --date`），而 launchd 用的正是 plutil 这套宽容解析器——
+    以 plistlib 为准会把「launchd 能正常读」的文件误判为损坏。
+    """
+    out = subprocess.run(
+        ["plutil", "-convert", "json", "-o", "-", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    return json.loads(out.stdout)
+
+
 def test_schedule_does_not_collide_with_siblings():
     """22:45 必须与其它 per-task launchd 的触发点错开，避免并发打 Tushare。"""
     mine = (22, 45)
@@ -100,7 +129,7 @@ def test_schedule_does_not_collide_with_siblings():
     for path in sorted((REPO_ROOT / "deploy/launchd").glob("com.alyx.tradesystem.*.plist")):
         if path == PLIST:
             continue
-        raw = plistlib.loads(path.read_bytes()).get("StartCalendarInterval")
+        raw = _load_via_plutil(path).get("StartCalendarInterval")
         if raw is None:
             continue
         checked += 1

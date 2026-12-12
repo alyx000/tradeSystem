@@ -123,6 +123,7 @@ def test_canonical_keeps_richer_original_and_first_identical_receipt(tmp_path):
     assert submit(source[:1],"09:04:00") == ("partial",initial)
     assert submit([],"09:05:00") == ("empty",initial)
 
+
 def test_negative_bj_repayment_quarantined_not_published_or_zero():
     source = [row('600001.SH'), row('000001.SZ'), {**row('920001.BJ'), 'rzche': -1}]
     result, _ = get(source)

@@ -6,6 +6,7 @@ import sqlite3
 
 from analyzers.consecutive_limit_down import index_limit_down_list
 from analyzers.verified_limit_down import SOURCE
+from .repo import loads_or_none
 
 SNAPSHOT_KEY = "verified_limit_down"
 ORIGINAL_KEY = "original_limit_down"
@@ -48,10 +49,7 @@ def archive_fact(conn, day):
 
 def recorded_row(row, day):
     """重跑后仍区分最早留存和刚刷新过的当前行。"""
-    try:
-        detail = json.loads(row.get("fractal_json") or "{}")
-    except (ValueError, TypeError):
-        detail = {}
+    detail = loads_or_none(row.get("fractal_json"))
     detail = detail if isinstance(detail, dict) else {}
     current_count = row.get("limit_down_count")
     if ORIGINAL_KEY not in detail and SNAPSHOT_KEY not in detail:

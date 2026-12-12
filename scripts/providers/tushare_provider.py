@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 
 from utils.limit_identity import positive_streak
+from utils.etf_flow import latest_etf_share_pair
 
 import os
 import logging
@@ -14,8 +15,9 @@ import math
 import re
 from datetime import date, datetime, timedelta
 from requests import HTTPError
-from .adj_factor_evidence import FactorDayEvidence, positive_factor
 from .base import DataProvider, DataResult, DataType, Confidence, Timeliness
+from .adj_factor_evidence import FactorDayEvidence, positive_factor
+from .base import source_failure_kind
 
 logger = logging.getLogger(__name__)
 
@@ -147,13 +149,13 @@ class TushareProvider(DataProvider):
     def __init__(self, config: dict | None = None):
         super().__init__(config)
         self.pro = None
-        self._factor_day_evidence = FactorDayEvidence()
         self._sw_l1_codes: set | None = None
         self._sw_l1_parent_map: dict | None = None
         self._sw_l2_codes: set | None = None
         self._ths_concept_map: dict | None = None
         self._ths_member_cache: dict[str, list[dict]] = {}
         self._sw_member_map: dict | None = None
+        self._factor_day_evidence = FactorDayEvidence()
 
     def initialize(self) -> bool:
         self._initialized = False
@@ -670,8 +672,8 @@ class TushareProvider(DataProvider):
 
         契约对齐 get_stock_daily_range：trade_date 归一为 YYYY-MM-DD 且按日期升序，
         输出仅保留 trade_date + adj_factor 两个 key（与 get_holder_trade 字段收窄风格一致）。
-        显式启用 allow_daily_archive 时，仅在区间因子冲突且月度归档缺失时，
-        才使用 archive_db_path 指定的同日正式归档（None 为默认库）核验。
+        默认复核有完整来源和可见时间的独立回包。显式指定库时，
+        月度和逐日证据均限于该库，仅旧表允许使用无来源元数据的兼容校验。
         """
         try:
             err = self._ensure_pro("get_stock_adj_factor_range")
@@ -776,7 +778,7 @@ class TushareProvider(DataProvider):
             d = self._date_fmt(date)
             df = self.pro.limit_list_d(trade_date=d, limit_type="D")
             if df.empty:
-                return DataResult(data=[], source="tushare:limit_list_d")
+                return DataResult(data=None, source="tushare:limit_list_d", error=f"跌停榜为空，覆盖待核: {date}")
             stocks = []
             for _, row in df.iterrows():
                 stocks.append({
@@ -1416,6 +1418,29 @@ class TushareProvider(DataProvider):
             rankings["universe_count"] = len(l2_codes)
         return DataResult(data=rankings, source="tushare:sw_daily")
 
+    def _dated_concept_prices(self, day, catalog):
+        try:
+            primary = self.pro.ths_daily(trade_date=day)
+        except Exception as exc:
+            primary_gap = source_failure_kind(exc)
+            if primary_gap != "连接失败":
+                raise ValueError(primary_gap) from exc
+        else:
+            if primary is not None and not primary.empty:
+                # 非空但错日、重复或缺码的榜保留原缺口，不用另一份回包掩盖冲突。
+                return self._dated_ranking_universe(primary, day, catalog), "trade_date"
+            primary_gap = "目标日无数据"
+        try:
+            frame = self.pro.query("ths_daily", start_date=day, end_date=day, limit=3000,
+                                   _request_timeout=12)
+            if frame is None or frame.empty:
+                raise ValueError("无同花顺指数日线数据")
+            if len(frame) >= 3000:
+                raise ValueError("概念日线回包触及上限")
+            return self._dated_ranking_universe(frame, day, catalog), "start_date=end_date"
+        except Exception as exc:
+            raise ValueError(f"trade_date={primary_gap} | start_date=end_date={source_failure_kind(exc)}") from exc
+
     def _sector_rankings_ths(self, d: str, require_dated=False) -> DataResult:
         """同花顺概念指数排名"""
         if require_dated:
@@ -1425,12 +1450,17 @@ class TushareProvider(DataProvider):
             concept_map = {r["ts_code"]: r["name"] for r in catalog.data["rows"]}
         else:
             concept_map = self._ensure_ths_concept_map()
-        df = self.pro.ths_daily(trade_date=d)
+        query_mode = "trade_date"
+        if require_dated:
+            try:
+                df, query_mode = self._dated_concept_prices(d, concept_map)
+            except ValueError as exc:
+                return DataResult(data=None, source="tushare:ths_daily", error=str(exc))
+        else:
+            df = self.pro.ths_daily(trade_date=d)
         if df is None or df.empty:
             return DataResult(data=None, source=self.name, error="无同花顺指数日线数据")
 
-        if require_dated:
-            df = self._dated_ranking_universe(df, d, concept_map)
         if concept_map:
             df = df[df["ts_code"].isin(concept_map)]
         if df.empty:
@@ -1455,6 +1485,7 @@ class TushareProvider(DataProvider):
         rankings = {"top": top, "bottom": bottom}
         if require_dated:
             rankings["universe_count"] = len(concept_map)
+            rankings["query_mode"] = query_mode
         return DataResult(data=rankings, source="tushare:ths_daily")
 
     # ---- 北向资金 ----
@@ -1706,19 +1737,11 @@ class TushareProvider(DataProvider):
         return f"{code}.SH" if code.startswith("5") else f"{code}.SZ"
 
     def get_etf_flow(self, date: str) -> DataResult:
-        """重点 ETF 日度净申购：基于 tushare fund_share 的 fd_share(万份) 末两日差。
-
-        fund_share.fd_share 单位为万份，/1e4 换算亿份；正=净申购、负=净赎回。
-        相比 akshare fund_etf_fund_info_em（返回净值非份额，曾被误当份额导致恒 0），
-        fund_share 是份额变动的正确数据源。
-
-        语义说明（codex review M1 的处置）：取窗口内"最近两条份额记录之差"，而非强制
-        等于请求日。理由：fund_share 按日披露且 ETF 极少停牌，相邻两条记录几乎总是相邻
-        交易日，其差即日度净申购；而 fund_share 常有 T+1 披露滞后，若强制 last==请求日，
-        正常滞后日 ETF 段会整体消失（体验更差）。因此采用"最近一次份额变动"语义，
-        接受极端停牌缺口下差值可能跨多日的小概率偏差。"""
+        """重点 ETF 最近两个实际披露日的份额差，单位从万份换算为亿份。"""
         d = self._date_fmt(date)
-        start = (datetime.strptime(d, "%Y%m%d") - timedelta(days=15)).strftime("%Y%m%d")
+        requested_day = datetime.strptime(d, "%Y%m%d").date()
+        requested_date = requested_day.isoformat()
+        start = (requested_day - timedelta(days=15)).strftime("%Y%m%d")
 
         results: list[dict] = []
         errors: list[str] = []
@@ -1729,17 +1752,16 @@ class TushareProvider(DataProvider):
                 if df is None or df.empty or len(df) < 2:
                     errors.append(f"{code} 份额历史不足两行")
                     continue
-                df = df.sort_values("trade_date")
-                last_share = float(df.iloc[-1]["fd_share"])
-                prev_share = float(df.iloc[-2]["fd_share"])
-                # 提主源后补健壮性守卫：fd_share 为 NaN/inf 时 float() 不抛异常但会污染输出，
-                # 显式剔除非有限值，避免净申购渲染出 nan 亿份
-                if not (math.isfinite(last_share) and math.isfinite(prev_share)):
-                    errors.append(f"{code} 份额含非有限值，跳过")
-                    continue
+                (prev_date, prev_share, _), (as_of_date, last_share, _) = latest_etf_share_pair(
+                    ((day, shares, None) for day, shares in zip(df["trade_date"], df["fd_share"])),
+                    requested_date,
+                )
                 results.append({
                     "code": code,
                     "name": name,
+                    "as_of_date": as_of_date,
+                    "prev_date": prev_date,
+                    "is_lagged": as_of_date != requested_date,
                     "total_shares_billion": round(last_share / 1e4, 4),
                     "shares_change_billion": round((last_share - prev_share) / 1e4, 4),
                 })

@@ -228,9 +228,17 @@ def load_for_review(root, report_date, db_path):
     try:
         fact_date, context = load_review_context(db_path, report_date)
         payload = load(root, fact_date)
+        # 这项回看从鞠磊 11 月 24 日午间课开始；此前的历史报告沿用原口径。
+        if fact_date >= "2026-11-24":
+            from services import review_core_open
+            payload["core_open"] = review_core_open.load(
+                None, db_path, report_date, reports_dir=Path(db_path).parent / "reports")
         return {**payload, "review_context": context} if context is not None else payload
     except (OSError, sqlite3.Error, ValueError, TypeError):
-        return missing(report_date, "休市复盘日历未核验，趋势证据未判断；不跨日猜测", "source_failed")
+        payload = missing(report_date, "休市复盘日历未核验，趋势证据未判断；不跨日猜测", "source_failed")
+        if report_date >= "2026-11-24":
+            payload["core_open"] = None
+        return payload
 
 
 def structure(html):
@@ -241,6 +249,8 @@ def structure(html):
 
         def handle_starttag(self, tag, attrs):
             if not self.depth and MARKER not in dict(attrs):
+                if "data-course-core-open" in dict(attrs):
+                    self.signature.append(("orphan", "data-course-core-open"))
                 return
             self.signature.append(("start", tag, tuple(sorted(attrs, key=lambda item: (item[0], item[1] or "")))))
             if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}:
@@ -252,6 +262,23 @@ def structure(html):
 
     parser = Parser(); parser.feed(html)
     return parser.signature
+
+
+def _ops_gaps(gaps):
+    """全量缺口已在⑤折叠；运维区保留来源缺口，逐股明细只报覆盖数量。"""
+    summary = []
+    codes = set()
+    for gap in gaps:
+        label, _, value = gap.partition("：")
+        if re.fullmatch(r"\d{6}", label):
+            codes.add(label)
+        elif label in {"回踩/板块支持证据不完整", "证据卡未覆盖"} and re.fullmatch(r"\d{6}(?:、\d{6})*", value):
+            summary.append(f"{label}：{value.count('、') + 1}只，名单见⑤折叠明细")
+        else:
+            summary.append(gap)
+    if codes:
+        summary.append(f"{len(codes)}只个股存在缺口，逐股原因见⑤折叠明细")
+    return summary
 
 
 def render(payload, day):
@@ -267,21 +294,28 @@ def render(payload, day):
         fact_date = day
         p = missing(day, "趋势证据休市复核日期非法；不跨日猜测", "source_failed")
     historical = fact_date != day
-    gaps = [f"截至{fact_date}：{gap}" for gap in p["gaps"]] if historical else p["gaps"]
+    prefix = f"截至{fact_date}：" if historical else ""
+    base_gaps = _ops_gaps(p["gaps"]) if p["observations"] else p["gaps"]
+    gaps = [prefix + gap for gap in base_gaps]
     text = (f'<div {MARKER}="{escape(day)}" data-as-of="{escape(fact_date)}" '
             f'data-reviewed-through="{escape(day)}" data-review-calendar="{"closed" if historical else "same-day"}">'
             '<h3>放量回踩与股东户数、业绩证据</h3>')
     if historical:
         text += f'<p>[事实] {escape(day)}休市，当日不扫描；以下为截至{escape(fact_date)}的历史归档，状态{escape(p["status"])}，不代表休市日新增信号。</p>'
+    if isinstance(payload, dict) and "core_open" in payload:
+        from services import review_core_open
+        core_html, core_gaps = review_core_open.render(payload["core_open"], day)
+        text += core_html
+        gaps = [*gaps, *[(f"截至{fact_date}：" if historical else "") + gap for gap in core_gaps]]
     if p["status"] not in {"complete", "partial"}:
         return text+f'<p>[事实] {escape(p["status"])}：{escape("；".join(gaps))}。</p></div>', gaps
     if "limit_pullback" in p:
         extra, extra_gaps = limit_pullback.render_html(p["limit_pullback"], fact_date)
         text += extra
-        gaps += [f"涨停回撤证据（{fact_date}）：{g}" for g in extra_gaps]
+        gaps += [f"{prefix}涨停回撤证据（{fact_date}）：{g}" for g in _ops_gaps(extra_gaps)]
     extra, extra_gaps = volume_cluster.render_html(p.get("volume_cluster"), fact_date)
     text += extra
-    gaps += [(f"截至{fact_date}：" if historical else "")+f"低位连续堆量（{fact_date}）：{g}" for g in extra_gaps]
+    gaps += [f"{prefix}低位连续堆量（{fact_date}）：{g}" for g in _ops_gaps(extra_gaps)]
     obs, cards = p["observations"], p["cards"]
     counts = Counter(r["state"] for r in obs)
     labels = "；".join(f'{LABELS[k]}{v}只' for k,v in counts.items()) or "同日扫描无在池观察对象"
@@ -308,5 +342,5 @@ def render(payload, day):
                 v=part.get(change); detail+='；'+('同比' if key=='income' else '较上期')+('未计算' if v is None else f'{v:+.2f}%')
             if part.get('invalid_rows'): detail+=f'；无效记录{part["invalid_rows"]}行已排除'
             text += f'<p>[事实] {label}：{escape(detail)}；{escape(part["status"])}；来源{escape(str(part.get("source","未核验")))}。</p>'
-    if gaps: text+='<p>[事实] 缺口：'+escape('；'.join(gaps))+'。</p>'
+    if p["gaps"]: text+='<p>[事实] 缺口：'+escape('；'.join(p["gaps"]))+'。</p>'
     return text+'</details></div>',gaps

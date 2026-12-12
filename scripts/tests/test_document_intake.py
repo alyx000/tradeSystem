@@ -98,7 +98,7 @@ def test_process_file_skips_completed_hybrid_output(tmp_path, monkeypatch):
     doc_dir = raw.parent
     doc_dir.mkdir(parents=True)
     raw.write_text("raw", encoding="utf-8")
-    structured.write_text("structured", encoding="utf-8")
+    structured.write_text("[事实] 这是已通过质量闸门的结构化内容，长度足够且不存在异常重复，可以安全复用缓存结果。", encoding="utf-8")
     metadata.write_text(
         document_intake.metadata_for(source, "hybrid", raw, structured, "gemini-2.5-flash", None),
         encoding="utf-8",
@@ -114,6 +114,23 @@ def test_process_file_skips_completed_hybrid_output(tmp_path, monkeypatch):
     assert result.raw_markdown == raw
     assert result.structured_markdown == structured
     assert result.metadata_json == metadata
+
+
+def test_completed_result_rejects_modified_structured_cache(tmp_path):
+    source = tmp_path / "done.pdf"
+    source.write_bytes(b"%PDF-1.4\n")
+    out_dir = tmp_path / "out"
+    raw, structured, metadata, _ = document_intake.output_paths(source, "hybrid", out_dir)
+    raw.parent.mkdir(parents=True)
+    raw.write_text("raw", encoding="utf-8")
+    structured.write_text("[事实] 这是原始有效的结构化内容，长度足够用于校验缓存文件哈希和质量规则版本。", encoding="utf-8")
+    metadata.write_text(
+        document_intake.metadata_for(source, "hybrid", raw, structured, document_intake.DEFAULT_MODEL, None),
+        encoding="utf-8",
+    )
+    structured.write_text("tampered", encoding="utf-8")
+
+    assert document_intake.completed_result(source, "hybrid", out_dir) is None
 
 
 def test_completed_output_is_invalidated_when_model_changes(tmp_path, monkeypatch):
@@ -332,7 +349,52 @@ def test_gemini_remote_file_deleted_after_generation(monkeypatch, tmp_path):
         lambda api_key, path: ({"name": "files/abc", "uri": "gemini://abc"}, "application/pdf"),
     )
     monkeypatch.setattr(document_intake, "delete_gemini_file", lambda api_key, name: deleted.append((api_key, name)))
-    monkeypatch.setattr(document_intake, "request_json", lambda request, timeout: {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+    expected = "[事实] 这是足够长且可用的结构化结果，用于验证远程文件在生成后会被删除，同时确认质量闸门不会误伤正常输出。"
+    monkeypatch.setattr(document_intake, "request_json", lambda request, timeout: {"candidates": [{"content": {"parts": [{"text": expected}]}}]})
 
-    assert document_intake.run_gemini_document_understanding(source) == "ok"
+    assert document_intake.run_gemini_document_understanding(source) == expected
     assert deleted == [("secret", "files/abc")]
+
+
+def test_gemini_image_output_rejects_abnormal_length(monkeypatch, tmp_path):
+    source = tmp_path / "screenshot.png"
+    source.write_bytes(b"image")
+    deleted = []
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret")
+    monkeypatch.setattr(
+        document_intake,
+        "upload_gemini_file",
+        lambda api_key, path: ({"name": "files/abc", "uri": "gemini://abc"}, "image/png"),
+    )
+    monkeypatch.setattr(document_intake, "delete_gemini_file", lambda api_key, name: deleted.append((api_key, name)))
+    monkeypatch.setattr(
+        document_intake,
+        "request_json",
+        lambda request, timeout: {"candidates": [{"content": {"parts": [{"text": "不" * 20001}]}}]},
+    )
+
+    with pytest.raises(document_intake.GeminiOutputQualityError, match="too long"):
+        document_intake.run_gemini_document_understanding(source)
+    assert deleted == [("secret", "files/abc")]
+
+
+def test_gemini_pdf_allows_longer_structured_output(monkeypatch, tmp_path):
+    source = tmp_path / "report.pdf"
+    source.write_bytes(b"%PDF-1.4\n")
+    text = "[事实] " + ("有效内容" * 6000)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret")
+    monkeypatch.setattr(
+        document_intake,
+        "upload_gemini_file",
+        lambda api_key, path: ({"name": "files/abc", "uri": "gemini://abc"}, "application/pdf"),
+    )
+    monkeypatch.setattr(document_intake, "delete_gemini_file", lambda api_key, name: None)
+    monkeypatch.setattr(
+        document_intake,
+        "request_json",
+        lambda request, timeout: {"candidates": [{"content": {"parts": [{"text": text}]}}]},
+    )
+
+    assert document_intake.run_gemini_document_understanding(source) == text

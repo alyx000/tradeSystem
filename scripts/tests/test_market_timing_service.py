@@ -1,6 +1,6 @@
 """market-timing scanner 编排 + 落库单测（in-memory DB + fake registry）。
 
-覆盖：底分型生命周期 forming→confirmed→invalid（跨日读上一行推进）、同日重跑 refreshed
+覆盖：日线底分型生命周期 forming→confirmed→invalid（从 bars 无状态推导）、同日重跑 refreshed
 幂等、斐波那契变盘点写入、市场级上下文（成交额分位/涨跌家数/跌停家数）、当日无数据跳过。
 """
 from __future__ import annotations
@@ -107,6 +107,58 @@ def test_fractal_forms_then_confirms_then_invalidates(conn):
 
     r3 = scanner.run_daily(conn, reg, _D_INVALID, indices=_IDX)
     assert r3["signals"][0]["fractal_status"] == "invalid"
+
+
+def test_fractal_can_confirm_on_three_bar_structure_completion_day(conn):
+    """右沿 K 同时满足放量中阳并突破左侧高点时，scanner 当日即落 confirmed。"""
+    ocv = [
+        (100, 100, 1000), (100, 100, 1000), (100, 100, 1000), (100, 100, 1000),
+        (100, 100, 1000), (100, 100, 1000), (100, 100, 1000), (100, 99, 1000),
+        (99, 98, 1000), (97, 96, 1000), (98, 102, 2000),
+    ]
+    date = "2026-06-13"
+    result = scanner.run_daily(
+        conn,
+        FakeRegistry({"TEST.SH": _bars(date, ocv)}),
+        date,
+        indices=_IDX,
+    )
+    signal = result["signals"][0]
+    assert signal["fractal_status"] == "confirmed"
+    assert signal["fractal_confirm_date"] == date
+
+
+def test_stale_partial_long_window_retries_short_window_for_fractal(conn):
+    """长窗非空但缺目标日时，须用短窗补采，不能把底分型整行静默跳过。"""
+    date = "2026-06-13"
+    complete = _bars(date, _LIFECYCLE_OCV)
+    stale = complete[:-1]
+
+    class WindowAwareRegistry(FakeRegistry):
+        def __init__(self):
+            super().__init__({})
+            self.calls = []
+
+        def call(self, method, *args):
+            if method == "get_index_daily_range":
+                code, start, end = args
+                self.calls.append((code, start, end))
+                requested_days = (datetime.strptime(end, "%Y-%m-%d")
+                                  - datetime.strptime(start, "%Y-%m-%d")).days
+                data = stale if requested_days > 365 else complete
+                return DataResult(data=data, source=f"fake:{code}")
+            return super().call(method, *args)
+
+    reg = WindowAwareRegistry()
+    result = scanner.run_daily(conn, reg, date, indices=_IDX)
+    target_calls = [call for call in reg.calls if call[0] == "TEST.SH"]
+    assert len(target_calls) == 2
+    assert result["signals"][0]["fractal_status"] == "invalid"
+    assert result["signals"][0]["trade_date"] == date
+    # 长窗不完整时，周/月均线块必须降级未知，不能拿陈旧数据硬算。
+    assert result["signals"][0]["ma_state_json"]["weekly"] == {
+        "ma5": None, "dir": None, "above": None,
+    }
 
 
 def test_same_day_rerun_is_refreshed_not_duplicated(conn):
@@ -363,6 +415,100 @@ def test_init_schema_creates_market_timing_table(conn):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(market_timing_signal)").fetchall()}
     assert {"trade_date", "index_code", "fractal_status", "fib_hit", "resonance_count",
             "amount_pctile_20d", "fractal_json"} <= cols
+
+
+# ── 周/月均线状态落库 ──
+
+def test_ma_state_json_roundtrips_as_structure(conn):
+    """JSON 往返由 repo 收口：写入吃结构、读回也是结构（消费者无需自己 loads）。"""
+    reg = _lifecycle_registry()
+    scanner.run_daily(conn, reg, "2026-06-13", indices=_IDX)
+    row = repo.list_signals(conn, date="2026-06-13")[0]
+    st = row["ma_state_json"]
+    assert isinstance(st, dict) and set(st) == {"weekly", "monthly"}
+    # 13 根 bar 不足 5 个完整月 → 月线字段 None，不硬算
+    assert st["monthly"]["ma20"] is None
+    ev = row["ma_events_json"]
+    assert ev is None or isinstance(ev, list)   # 无事件落 NULL（稀疏），有事件是数组
+
+
+def test_json_columns_stored_as_text_in_db(conn):
+    """落库层仍是 TEXT（结构只存在于业务层），确认 repo 真的序列化了而非塞进 dict。"""
+    reg = _lifecycle_registry()
+    scanner.run_daily(conn, reg, "2026-06-13", indices=_IDX)
+    raw = conn.execute("SELECT ma_state_json FROM market_timing_signal "
+                       "WHERE trade_date='2026-06-13'").fetchone()[0]
+    assert isinstance(raw, str)
+    assert json.loads(raw)["weekly"] is not None
+
+
+def test_ma_columns_in_schema(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(market_timing_signal)").fetchall()}
+    assert {"ma_state_json", "ma_events_json"} <= cols
+
+
+def test_fractal_json_keeps_legacy_string_contract(conn):
+    """既有 fractal_json **不得**被新功能顺手改成结构化返回。
+
+    锁住的是「顺手统一 DRY 却破坏既有 CLI `--json` 字段类型」这类超范围改动
+    （门2 codex medium 指出并已回退）：该列对外仍是 TEXT / 转义字符串。
+    """
+    reg = _lifecycle_registry()
+    scanner.run_daily(conn, reg, _D_CONFIRM, indices=_IDX)
+    row = repo.list_signals(conn, date=_D_CONFIRM)[0]
+    assert isinstance(row["fractal_json"], str)
+    assert json.loads(row["fractal_json"])["low_date"] == _LC_DATES[9]
+
+
+def test_repo_json_helpers_normalize_empty_and_broken(conn):
+    """dumps_or_none/loads_or_none 的空态与脏值归一（老库缺列、手工写入的坏 JSON）。"""
+    assert repo.dumps_or_none(None) is None
+    assert repo.dumps_or_none([]) is None          # 空事件列表落 NULL，不落 "[]"
+    assert repo.dumps_or_none({"a": 1}) == '{"a": 1}'
+    assert repo.loads_or_none(None) is None
+    assert repo.loads_or_none("") is None
+    assert repo.loads_or_none("{broken") is None   # 脏值不炸调用方
+    assert repo.loads_or_none('{"a": 1}') == {"a": 1}
+
+
+# ── 扩窗：740 长窗 + 180 切片必须与原 180 直取等价（门1 补漏）──
+
+def test_detector_slice_equivalent_to_short_window_fetch(conn):
+    """扩窗只为均线状态服务：检测器结论必须与「只有短窗数据」时逐字相同。
+
+    锁死的是「切片写成 > 而非 >=、或误把长窗直接喂检测器」这类静默口径漂移
+    （它不会让任何现有断言变红，只会让入池/变盘点结论悄悄改变）。
+    """
+    from services.market_timing import constants as C
+    long_ocv = [(100, 100, 1000)] * 400 + _LIFECYCLE_OCV
+    long_bars = _bars("2026-06-13", long_ocv)
+    cutoff = (datetime.strptime("2026-06-13", "%Y-%m-%d")
+              - timedelta(days=C.RANGE_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    short_bars = [b for b in long_bars if b["trade_date"] >= cutoff]
+
+    r_long = scanner.run_daily(conn, FakeRegistry({"TEST.SH": long_bars}),
+                               "2026-06-13", indices=_IDX, dry_run=True)
+    r_short = scanner.run_daily(conn, FakeRegistry({"TEST.SH": short_bars}),
+                                "2026-06-13", indices=_IDX, dry_run=True)
+    for key in ("fractal_status", "fractal_low_date", "fractal_confirm_date",
+                "swing_pivot_date", "swing_pivot_type", "fib_day_count", "fib_hit"):
+        assert r_long["signals"][0][key] == r_short["signals"][0][key], key
+    # 反证：长窗确实带来了短窗没有的月线能力。本 fixture 长窗≈13.6 个月、短窗=180 自然日≈6 个月
+    # → 用 MA10M 区分（MA5M 两者都够、MA20M 两者都不够；生产窗口 740 天≈24 月才够 MA20M，
+    # 由 test_market_timing_window_covers_20month_ma 单独锁）。
+    assert r_long["signals"][0]["ma_state_json"]["monthly"]["ma10"] is not None
+    assert r_short["signals"][0]["ma_state_json"]["monthly"]["ma10"] is None
+
+
+def test_web_payload_exposes_ma_fields(conn):
+    """API 契约：ma_state 透出结构、ma_events 空态归一为 []（前端可直接 map）。"""
+    from services.market_timing import web_payload
+    scanner.run_daily(conn, _lifecycle_registry(), "2026-06-13", indices=_IDX)
+    sig = web_payload.build_daily_payload(conn, "2026-06-13")["signals"][0]
+    assert "ma_state" in sig and isinstance(sig["ma_state"], dict)
+    assert set(sig["ma_state"]) == {"weekly", "monthly"}
+    assert isinstance(sig["ma_events"], list)      # 无事件也是 []，不是 None
+    assert "ma_state_json" not in sig              # 落库列名不外泄到 API
 
 
 def test_default_microcap_identity_does_not_overwrite_historical_proxy(conn):

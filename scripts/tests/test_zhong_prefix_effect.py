@@ -91,6 +91,38 @@ def test_empty_cohort_is_null_and_no_forced_core(evidence):
     assert b['metrics']['sample_count'] == 0 and b['metrics']['advance_rate'] is None
 
 
+@pytest.mark.parametrize('status', ['source_failed', 'not_computed', 'skipped'])
+def test_unavailable_data_does_not_claim_no_candidates(status):
+    block = z.missing(DAY, '来源尚未核验', status)
+    for output in (z.render_html(block, DAY)[0], z.render_markdown(block, DAY)):
+        assert '暂停核心筛选' in output
+        assert '未选出符合条件' not in output
+
+
+def test_incomplete_members_and_true_empty_are_distinct(evidence):
+    partial = z.calculate(DAY, evidence)
+    partial['core'] = []
+    partial['metrics']['missing_quote_codes'] = ['600999.SH']
+    assert '暂停核心排名' in z._core_lines(partial)[0]
+    partial['metrics']['missing_quote_codes'] = []
+    assert '未选出符合条件' in z._core_lines(partial)[0]
+
+
+def test_missing_amount_does_not_claim_complete_empty_candidates(evidence):
+    for quote in evidence['quotes'][:5]:
+        quote.update(pct_chg=1, close=10.1, amount=None)
+    for row in evidence['market_strength']['rows'][:5]:
+        row['pct_chg'] = 1
+    market, sectors = ms._aggregate(evidence['market_strength']['rows'])
+    evidence['market_strength'].update(market=market, sectors=sectors)
+    block = z.calculate(DAY, evidence)
+    assert block['status'] == 'partial' and block['core'] == []
+    assert z.validate(block, DAY) == block
+    for output in (z.render_html(block, DAY)[0], z.render_markdown(block, DAY)):
+        assert '上涨容量前排因成交额缺失暂停排名' in output
+        assert '未选出符合条件且覆盖完整' not in output
+
+
 def test_source_recomputation_rejects_fake_core_and_metrics(evidence):
     b = z.calculate(DAY, evidence)
     b['core'][0]['name'] = '假的核心'
@@ -246,3 +278,30 @@ def test_review_loader_rejects_other_exchange_calendar(tmp_path, report_day):
     conn.executemany('INSERT INTO trade_calendar VALUES(?,?,?)', [(DAY,'OTHER',1), ('2026-09-15','OTHER',0)])
     conn.commit(); conn.close()
     assert z.load_for_review(tmp_path, report_day, db)['status'] == 'source_failed'
+
+
+def test_effect_chart_preserves_negative_returns_zero_and_missing_amount(evidence):
+    from bs4 import BeautifulSoup
+    for quote in evidence['quotes'][:5]:
+        quote.update(pct_chg=-5, close=9.5, amount=None)
+    for row in evidence['market_strength']['rows'][:5]:
+        row['pct_chg'] = -5
+    market, sectors = ms._aggregate(evidence['market_strength']['rows'])
+    evidence['market_strength'].update(market=market, sectors=sectors)
+    block=z.calculate(DAY,evidence)
+    h,_=z.render_html(block,DAY)
+    chart=BeautifulSoup(h,'html.parser').select_one('[data-zhong-effect-chart]')
+    assert chart and '-5.00%' in chart.get_text() and '共轴 −5.00% ～ +5.00%' in chart.get_text()
+    sections=chart.select('[data-zhong-chart-part]')
+    assert '0.00%' in sections[1].get_text()  # actual zero advances
+    assert '0只' in sections[2].get_text() and '5只' in sections[2].get_text()
+    assert '未计算' in sections[3].get_text() and not sections[3].select('[aria-hidden]')
+    assert '容量前排未计算' in h
+
+
+def test_effect_chart_never_draws_failed_or_empty_as_flat_market(evidence):
+    h,_=z.render_html(z.missing(DAY,'缺源'),DAY)
+    assert 'data-zhong-effect-chart' not in h
+    for row in evidence['market_strength']['rows']:row['name']='普通股'
+    h,_=z.render_html(z.calculate(DAY,evidence),DAY)
+    assert 'data-zhong-effect-chart' not in h

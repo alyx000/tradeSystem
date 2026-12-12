@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime
 import json
+import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
@@ -42,11 +43,15 @@ def _aggregate(rows):
     return _stats(rows), {name:_stats(group) for name,group in sorted(groups.items())}
 
 
-def calculate(quotes, identities, st_rows, industry_map, day, *, suspension=None, sources=None, min_count=4000):
+def calculate(quotes, identities, st_rows, industry_map, day, *, suspension=None, sources=None, min_count=4000,
+              filter_name_flags=True, historical_names=None):
     result=failed(day,'')
     result.update(gaps=[],sources=sources or {})
     try:
         target=date.fromisoformat(day)
+        dated_names = historical_names or {}
+        if not isinstance(dated_names, dict) or any(not isinstance(v, str) or not v.strip() for v in dated_names.values()):
+            raise ValueError('同日名称映射非法')
         if not all(isinstance(x,list) and x for x in (quotes,identities,st_rows)):
             raise ValueError('行情、证券宇宙或ST名单缺失')
         basic={}
@@ -56,14 +61,16 @@ def calculate(quotes, identities, st_rows, industry_map, day, *, suspension=None
             listed=_date(row['list_date']);delisted=_date(row['delist_date']) if row.get('delist_date') else None
             name=row.get('name')
             if not isinstance(name,str) or not name.strip():raise ValueError('证券名称缺失')
-            basic[code]=dict(name=name,active=listed<=target and (delisted is None or delisted>target))
+            basic[code]=dict(name=dated_names.get(code, name),active=listed<=target and (delisted is None or delisted>target))
         st=set()
         for row in st_rows:
             code=sf._row_code(row)
             if code in st:raise ValueError('ST身份重复')
             if row.get('trade_date') and _date(row['trade_date'])!=target:raise ValueError('ST日期错位')
             st.add(code)
-        eligible={c for c,b in basic.items() if b['active'] and c not in st and not is_st_stock(b['name']) and '退' not in b['name']
+        # 历史补采的stock_basic简称可能已改名；仅当名称属于事实日时作资格过滤。
+        eligible={c for c,b in basic.items() if b['active'] and c not in st
+                  and (not (filter_name_flags or c in dated_names) or (not is_st_stock(b['name']) and '退' not in b['name']))
                   and c.startswith(('0','3','6','4','8','92'))
                   and not c.startswith(('200','201','900'))}
         seen=set();valid={};invalid=[]
@@ -94,6 +101,12 @@ def calculate(quotes, identities, st_rows, industry_map, day, *, suspension=None
             result['gaps'].append('申万行业来源缺失')
         else:
             for key,value in industry_map.items():
+                # 申万仍返回少量已退市 T 系列历史成分，它们不是 A 股证券宇宙。
+                # 仅豁免有退市名称佐证的旧身份；行情/证券宇宙的代码门仍严格。
+                if (isinstance(key, str) and re.fullmatch(r'T\d{5}\.SH', key)
+                        and isinstance(value, dict) and isinstance(value.get('name'), str)
+                        and '退市' in value['name']):
+                    continue
                 code=sf._code(key)
                 if code in mapped:raise ValueError('行业映射身份重复')
                 industry=value.get('sw_l2') if isinstance(value,dict) else None

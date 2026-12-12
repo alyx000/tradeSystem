@@ -35,7 +35,7 @@ def test_build_candidates_merges_prefill_and_marks_new_leader():
     assert result["top_leaders"][0]["stock"] == "海光信息"
     assert result["top_leaders"][0]["sector"] == "半导体"
     assert result["top_leaders"][0]["is_new"] is True
-    assert result["top_leaders"][0]["teacher_alignment"] == "未提及"
+    assert "teacher_alignment" not in result["top_leaders"][0]
     assert any(e["label"] == "[判断]" for e in result["top_leaders"][0]["evidence"])
 
 
@@ -485,8 +485,8 @@ def test_teacher_alignment_support_conflict_and_unmentioned():
         {"teacher_name": "小鲍", "sectors": '["机器人"]', "core_view": "机器人退潮，龙头承接走弱"},
     ]
 
-    assert teacher_alignment("海光信息", "半导体", notes)["status"] == "支持"
-    assert teacher_alignment("机器人A", "机器人", notes)["status"] == "冲突"
+    assert teacher_alignment("海光信息", "半导体", notes)["status"] == "仅提及"
+    assert teacher_alignment("机器人A", "机器人", notes)["status"] == "明确否定"
     assert teacher_alignment("其它股", "券商", notes)["status"] == "未提及"
 
 
@@ -684,7 +684,7 @@ def test_quote_strength_uses_amount_after_limit_strength_bucket():
     ]
 
 
-def test_teacher_supported_prefill_candidate_gets_market_strength_evidence_for_llm():
+def test_prefill_candidate_gets_market_strength_without_teacher_condition():
     prefill = {
         "step5_leaders": {
             "top_leaders": [
@@ -729,8 +729,8 @@ def test_teacher_supported_prefill_candidate_gets_market_strength_evidence_for_l
 
     item = next(item for item in result["top_leaders"] if item["stock"] == "有研硅")
     evidence = "；".join(e["text"] for e in item["evidence"])
-    assert item["teacher_alignment"] == "支持"
-    assert "老师明确支持主线预填票" in evidence
+    assert "teacher_alignment" not in item
+    assert "老师" not in evidence
     assert "个股涨幅 12.34%" in evidence
     assert "成交额 18.8 亿" in evidence
     assert "板块资金净流入 36.0 亿" in evidence
@@ -810,13 +810,7 @@ def test_candidate_payload_is_json_serializable_and_lightweight():
 
     assert "raw_content" not in dumped
     assert "不应进入候选 payload" not in dumped
-    assert result["top_leaders"][0]["teacher_note_ref"] == {
-        "id": 12,
-        "date": "2026-07-05",
-        "teacher_name": "鞠磊",
-        "title": "半导体观察",
-        "snippet": "半导体主线继续观察海光信息",
-    }
+    assert "teacher_note_ref" not in result["top_leaders"][0]
 
 
 def test_teacher_alignment_conflict_words_must_be_near_matched_term():
@@ -828,8 +822,8 @@ def test_teacher_alignment_conflict_words_must_be_near_matched_term():
         }
     ]
 
-    assert teacher_alignment("海光信息", "半导体", notes)["status"] == "支持"
-    assert teacher_alignment("机器人A", "机器人", notes)["status"] == "冲突"
+    assert teacher_alignment("海光信息", "半导体", notes)["status"] == "仅提及"
+    assert teacher_alignment("机器人A", "机器人", notes)["status"] == "明确否定"
 
 
 def test_quote_strength_uses_sw_l2_sector_and_separate_board_type():

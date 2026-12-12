@@ -8,8 +8,10 @@ from typing import Any
 
 from db import queries as Q
 from services.daily_leaders.readiness import CheckedRegistry, check_post_market
-from services.daily_leaders.candidates import build_candidates
+from services.daily_leaders.candidates import build_candidates, build_teacher_comparison
+from services.daily_leaders.evidence import attach_role_evidence, enforce_role_evidence
 from services.daily_leaders.llm import enrich_with_llm_reason
+from services.daily_leaders.reuse import enrich_or_reuse, generation_lock
 from services.daily_leaders.models import (
     LEADER_ROLES,
     MAX_CONFIRMATION_CANDIDATES,
@@ -28,6 +30,7 @@ from services.daily_leaders.selection import (
 )
 from services.daily_leaders.store import _safe_date, read_proposal, write_proposal
 from services.review_leaders import build_review_with_step5, sync_leader_tracking_from_step5
+from services.review_teacher_context import load_teacher_notes
 from services.trinity_factor.cycle import invalidate_factor_decision
 from services.trinity_factor.review_input import parse_review_step
 
@@ -273,8 +276,22 @@ def propose(
     output_root: str | Path | None = None,
     registry: Any | None = None,
     max_candidates: int = DEFAULT_MAX_CONFIRMATION_CANDIDATES,
+    input_by: str = "manual",
+    refresh_llm: bool = False,
     require_ready: bool = False,
-    input_by: str = "USER",
+) -> dict[str, Any]:
+    if no_llm and refresh_llm:
+        raise ValueError("--no-llm and --refresh-llm cannot be combined")
+    _validate_max_candidates(max_candidates)
+    with generation_lock(date, output_root):
+        return _propose(conn, date, prefill, no_llm, output_root, registry,
+                        max_candidates, input_by, refresh_llm, require_ready)
+
+
+def _propose(
+    conn, date: str, prefill: dict[str, Any], no_llm: bool,
+    output_root: str | Path | None, registry: Any | None,
+    max_candidates: int, input_by: str, refresh_llm: bool, require_ready: bool = False,
 ) -> dict[str, Any]:
     max_candidates = _validate_max_candidates(max_candidates)
     readiness = check_post_market(conn, date, prefill) if require_ready else None
@@ -283,6 +300,7 @@ def propose(
     if prefill.get("is_trading_day") is False:
         proposal = {
             "date": date,
+            "input_by": input_by,
             "top_leaders": [],
             "skipped": {
                 "reason": "non_trading_day",
@@ -303,31 +321,50 @@ def propose(
         date=date,
         min_amount_yi=DEFAULT_MIN_CONFIRMATION_AMOUNT_YI,
     )
-    proposal["input_by"] = input_by
     if readiness is not None:
         proposal["readiness"] = readiness
     proposal["candidate_filters"] = {
         "min_amount_yi": DEFAULT_MIN_CONFIRMATION_AMOUNT_YI,
     }
+    proposal["input_by"] = input_by
+    proposal.setdefault("candidate_policy", {})["evidence_version"] = 1
+    proposal["candidate_policy"]["teacher_context_only"] = True
     raw_items = [
         item for item in proposal.get("top_leaders") or [] if isinstance(item, dict)
     ]
     original_count = len(raw_items)
     deduped_count, duplicate_trimmed_count = _raw_stock_counts(raw_items)
+    proposal["candidate_audit"] = {"admitted_candidates": copy.deepcopy(raw_items)}
     review_pool = prepare_llm_review_pool(
-        raw_items,
+        attach_role_evidence(raw_items, date),
         limit=MAX_LLM_REVIEW_CANDIDATES,
     )
     proposal["top_leaders"] = review_pool
+    proposal["candidate_audit"]["review_pool"] = copy.deepcopy(review_pool)
     if no_llm:
         proposal["llm_status"] = {"ok": False, "reason": "disabled"}
     else:
-        proposal = enrich_with_llm_reason(proposal, enabled=True)
+        # Names are a rejection lexicon, not evidence supplied to the model.
+        # Missing metadata does not block market selection; the built-in known
+        # names and generic opinion guard remain active.
+        try:
+            proposal["_teacher_reference_names"] = [
+                row["name"] for row in Q.list_teachers(conn)
+                if isinstance(row.get("name"), str) and len(row["name"]) >= 2
+            ]
+        except Exception:
+            proposal["_teacher_reference_names"] = []
+        proposal = enrich_or_reuse(
+            proposal, root=output_root, refresh=refresh_llm,
+            max_candidates=max_candidates, generate=enrich_with_llm_reason,
+        )
+        proposal.pop("_teacher_reference_names", None)
         if not isinstance(proposal.get("llm_status"), dict):
             proposal["llm_status"] = {"ok": False, "reason": "missing_status"}
 
     llm_ok = bool((proposal.get("llm_status") or {}).get("ok"))
-    reviewed_items = proposal.get("top_leaders") or []
+    reviewed_items = enforce_role_evidence(proposal.get("top_leaders") or [], llm_ok=llm_ok)
+    proposal["candidate_audit"]["reviewed_candidates"] = copy.deepcopy(reviewed_items)
     backups = [
         {**item, "review_status": "备选", "leader_role": None,
          "attribute_type": None, "selection_basis": "observation_only"}
@@ -360,7 +397,21 @@ def propose(
         "backup_count": len(backups),
         "excluded_count": sum(candidate_review_status(item) == "剔除" for item in reviewed_items),
     }
-    # 同花顺热股榜/游资龙虎榜/异动归因只读对照：仅在名单确定后附加，不参与准入、排序或 LLM 输入。
+    # Teacher material cannot affect the candidates, their model input, or the
+    # final role/rank. A context-rendering failure must not discard market results.
+    try:
+        notes = (load_teacher_notes(conn, date) if prefill.get("teacher_notes_deferred") is True
+                 else prefill.get("teacher_notes") or [])
+        proposal["teacher_comparison"] = {
+            "status": "complete",
+            "items": build_teacher_comparison(
+                proposal["top_leaders"] + proposal["backup_candidates"],
+                notes,
+            ),
+        }
+    except Exception:
+        proposal["teacher_comparison"] = {"status": "source_failed", "items": []}
+    # 同花顺热股榜/游资龙虎榜/异动归因只读对照：同样仅在名单确定后附加，不参与准入、排序或 LLM 输入。
     try:
         from analyzers.hithink_post_signals import (
             KEY as HITHINK_POST_KEY,

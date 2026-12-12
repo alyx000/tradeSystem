@@ -1,5 +1,15 @@
 # macOS launchd 部署（盘前/盘后 + 行业推荐定时推送）
 
+### 运行入口与推送设置（2026-12-12）
+
+使用 `scripts/project-python`。盘后主报告、涨停溢价回填、严重异动反馈、关注池日报、两融与指数联动、板块相关性、宏观快讯、盘前简报均暂停钉钉自动推送，继续原有采集和本地归档。观察池异动提醒暂停，核心关注的到价提醒保留。手动补跑遵守相同偏好。两日及每周交易复盘仅在本地交付，账本明细不外发。相关配置优先于下方历史说明。
+
+工作日 09:15、09:20、09:21、09:24 的竞价采样与正常交易时段分开。十分钟时槽保留封开板与题材扩散证据，盘后按事实日核对。盘中指数监控沿用各自的行情源、时段和回执。手动回验不补发历史。
+
+2026-12-12 [盘面跟踪](../../docs/market-followup.md)使用 `com.alyx.tradesystem.market-followup.plist` 和 `market-followup-runner.sh`，工作日 21:55 仅生成本地报告。日志为 `/tmp/tradesystem-market-followup.log`。休市跳过，错过时仅能补最近开放日的实时来源。
+
+2026-09-15 推送偏好：关闭「盘后数据报告」「涨停板次日溢价率回填」「严重异动反馈观察」「宏观快讯速读」四类钉钉自动推送，采集、计算与本地归档照常。`cmd_post` 主报告及 `cmd_evening` 溢价回填仅排除 dingtalk 渠道；`shock_feedback.run_for_post` 固定 `push=False`（含失败报告）；宏观快讯定时 runner 固定带 `--no-push`。其他报告、告警与其他渠道不变；手工 CLI 的显式推送能力保留，但 Agent 补跑上述报告须使用不推送模式，除非用户重新明确要求发送。此条优先于下文旧的自动推送说明。
+
 盘中价位登记与回执复用当前 180 秒 runner，无新任务。请保留共享数据目录中的 `price-rules.json` 和既有 `state.json`；正式检查才累计观测。操作见[盘中价位规则](../../docs/intraday-price-rules.md)。
 
 适用：用户本机长期开机的 macOS。如果在 VPS 上跑，看仓库 `deploy/systemd/`。
@@ -24,7 +34,7 @@
 - `string-yang-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 调 `python3 main.py string-yang daily`
 - `com.alyx.tradesystem.string-yang.plist` — 工作日 21:50 触发（LLM 融合主线板块/概念分支的串阳首阴股票池；只推已出现第一根阴线的确认票）
 - `today-runner.sh` — 包装脚本：cd 仓库根 → source 项目 env → 调 `python3 main.py pre|post`
-- `com.alyx.tradesystem.today-pre.plist` — 工作日 07:00 触发（盘前简报，含钉钉推送）
+- `com.alyx.tradesystem.today-pre.plist` — 工作日 07:00 采集并归档《盘前简报》，该报告已关闭钉钉推送。
 - `com.alyx.tradesystem.today-post.plist` — 工作日 20:00 触发（盘后报告，含钉钉推送）
 - `research-digest-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 判断 A 股交易日/交易日前一天 → 调 JS workflow
 - `com.alyx.tradesystem.research-digest.plist` — 每天 22:00 触发（runner 仅在 A 股交易日或 A 股交易日前一天继续执行；研报速读：A股研报评级[巨潮] + 美股 yfinance 评级 → Top3）
@@ -740,3 +750,43 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.board-break.plist
 2026-11-04收盘后监控调整（优先于此前泛亚有效期说明）：泛亚微透688386.SH的`fanya-micro-near-46-56-20261104-10`已移出DEFAULT_RULES，生产不再取数或触发该规则；保留历史常量/导出/显式隔离回归及正式历史状态，不重写账本，下线前守卫须确认没有该规则待发送事件；既有服务在下次有效检查会将已停用规则pending标过期、不补发。新增钧达股份A股002865.SZ的`junda-breakout-42-15-20261105-18`：严格>42.15元，2026-11-05～11-18含首尾共10个交易日、11月19日起停用。新增安图生物603658.SH的`antu-bio-breakout-39-44-20261105-1202`：严格>39.44元，2026-11-05～12-02含首尾共20个交易日、12月3日起停用；不替换或延长原动态五周均线附近规则，两规则独立身份/状态，同股合批取价。两条新价格规则均新浪实时、盘中每3分钟检查及钉钉；等于不触发，每个交易日首次已在线上提醒、当日持续在线上去重、回落至线下或相等后再突破可重推。复用现有完整交易日历、当日/10分钟/未来2分钟新鲜度及失败重试/到期保护，不改服务/行情源/调度/其它规则定义，不写SQLite/持仓/关注池/计划；部署保留两份正式状态账本，不发送真实测试消息。
 
 2026-11-04收盘后追加春立医疗A股（688236.SH）突破14.04元监控：`chunli-medical-breakout-14-04-20261105-18`，从下一开放日2026-11-05至11-18首尾包含，共10个交易日，11月19日起停用。新浪实时价格严格>14.04元，等于不触发；沿用盘中每3分钟检查及钉钉，每个交易日首次新鲜行情已在线上提醒、当日持续在线上去重、回落至相等或线下后再突破可重推。复用既有只读交易日历、新鲜度、失败重试及到期保护，不改服务/行情源/调度、不发送真实测试消息。泛亚下线、钧达及安图新价格规则和安图原五周均线规则保持；其它规则定义、正式两份账本、SQLite、持仓、关注池和计划不改。参数化测试同表追加春立，覆盖10开放日、严格边界、缺源/陈旧、去重/重入、失败重试和过期待发取消；不以模拟测试冒充实盘送达。
+
+## 低位换手再突破观察（工作日 20:45）
+
+模板 `com.alyx.tradesystem.bottom-rebreak.plist` 调用 `bottom-rebreak-runner.sh`，运行
+`python3 scripts/main.py bottom-rebreak daily`。它安排在 20:00 盘后任务之后运行，并依赖目标日 `daily_basic` / `adj_factor`；若事实尚未就绪则 `source_failed`、非零退出并告警，不把未完成扫描写成空池。全市场行情与证券宇宙两个全局硬源遇到瞬时失败各重试 1 次并记录次数。从命令起点计算的总预算为 10 分钟，超时保留已完成部分、标 `partial` 并非零退出，报告分别展示短名单数、逐票处理已返回数与行情/复权不可判项，避免无界占用 21:00 任务窗口。程序只读扫描，不写数据库、持仓池、关注池或计划层；
+默认把 Markdown 报告落在 `data/reports/bottom-rebreak/` 并推送钉钉，`--no-push` 可只落本地报告。
+
+首次安装或加载前须由用户确认；仓库仅提供模板，不自动复制到 `~/Library/LaunchAgents`。
+
+确认后可按以下步骤安装与验证：
+
+```bash
+chmod +x deploy/launchd/bottom-rebreak-runner.sh
+bash -n deploy/launchd/bottom-rebreak-runner.sh
+plutil -lint deploy/launchd/com.alyx.tradesystem.bottom-rebreak.plist
+cp deploy/launchd/com.alyx.tradesystem.bottom-rebreak.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.bottom-rebreak.plist
+launchctl list | grep tradesystem.bottom-rebreak
+launchctl start com.alyx.tradesystem.bottom-rebreak
+tail -100 /tmp/tradesystem-bottom-rebreak.log
+```
+
+卸载：
+
+```bash
+launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.bottom-rebreak.plist
+rm ~/Library/LaunchAgents/com.alyx.tradesystem.bottom-rebreak.plist
+```
+
+## 严重异动后续反馈观察（无独立 launchd）
+
+`shock-feedback` **不挂独立定时任务**，已折进 `main.py post`（工作日 20:00）末尾随盘后采集一并执行，
+与 `margin-index-correlation` 同一模式。这样安排是因为它的事件源 `stk_high_shock` 就在同一次
+`cmd_post` 的 `post_extended` 里落库——同批运行天然满足目标日新鲜度要求，比靠「定时点排在 post 之后」
+的隐式约定更可靠，也避免了 launchd + cmd_post 双入口重复触发。
+
+失败与主盘后流程隔离（`run_for_post` 内部不抛 `SystemExit`，只落报告并记日志）。
+需要手工补跑或历史校准时用 CLI：`python3 main.py shock-feedback daily --date YYYY-MM-DD [--dry-run|--no-push]`。
+
+2026-10-29 七天横盘不创新低故障修复：Tushare 镜像客户端固定向根地址按请求体接口名路由，兼容 SDK 1.4.25 追加接口路径的变化；HTTP/协议错误不得降成空表，初始化须返回有效目标日历。证券宇宙、日线和复权接口失败保留来源错误（隐藏上游账户链接），不再被 `rows:0` 覆盖；真实空结果仍接受原数量/覆盖硬门。手工补跑使用 `no-new-low daily --date YYYY-MM-DD --no-push --input-by USER`，定时入口请求者默认 `launchd`，报告记录 `input_by`。

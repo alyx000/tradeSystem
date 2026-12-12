@@ -5,7 +5,7 @@
   安装方式（将 SCRIPTS_DIR 替换为实际 scripts/ 路径后再 load）：
 
     SCRIPTS_DIR="$HOME/tradeSystem/scripts"
-    sed "s|__SCRIPTS_DIR__|$SCRIPTS_DIR|g" \
+    sed -e "s|__SCRIPTS_DIR__|$SCRIPTS_DIR|g" -e "s|__PYTHON3_PATH__|$SCRIPTS_DIR/project-python|g" \
         "$SCRIPTS_DIR/launchd/com.tradesystem.schedule.plist" \
         > "$HOME/Library/LaunchAgents/com.tradesystem.schedule.plist"
     launchctl load "$HOME/Library/LaunchAgents/com.tradesystem.schedule.plist"
@@ -21,7 +21,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <!-- python3 路径由安装脚本替换为 $(which python3) 的输出 -->
+        <!-- 由安装脚本填入仓库的 scripts/project-python 绝对路径 -->
         <string>__PYTHON3_PATH__</string>
         <string>main.py</string>
         <string>schedule</string>

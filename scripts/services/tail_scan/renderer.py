@@ -30,7 +30,8 @@ _DATA_NOTES = (
     "> 数据时效：涨幅/成交额/尾盘强度为 **T 实时快照**；主线为 **T-1** 口径；"
     "归属概念为扫描时当前快照（不是历史 as-of 快照）；T-1热概念命中为上一交易日资金流口径；"
     "主营是扫描时当前公开静态资料（不是历史 as-of 快照）；催化为截至扫描日近30自然日的本地证据；"
-    "产业链位置为程序 [判断]；盘中形态为单次快照代理（无分时数据）。\n"
+    "产业链位置为程序 [判断]；盘中形态为单次快照代理（无分时数据）；"
+    "均线5/144/233 为 **前复权**历史收盘与实时价比较（实时价或复权因子缺失时标 —）。\n"
 )
 
 
@@ -237,7 +238,8 @@ def _candidate_block(card: dict, pk_result: dict | None) -> str:
     lines = [
         f"- **{card.get('name','')}**（{card.get('code','')}）涨{_fmt(card.get('pct_chg'), 2, '%')} "
         f"成交{_fmt(card.get('amount_yi'), 2, '亿')} 近5日{_fmt(card.get('gain5'), 1, '%')} "
-        f"连涨{_fmt(card.get('up_days'), 0)}天"
+        f"连涨{_fmt(card.get('up_days'), 0)}天 "
+        f"均线{card.get('ma_position_label') or '—'}"
         f"{tag_s}{_rank_note(pk_result, card.get('code'))}\n"
     ]
     lines.extend(_render_concept_context(card))

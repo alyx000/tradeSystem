@@ -31,6 +31,20 @@ def test_http_failure_is_not_swallowed_as_empty_dataframe(monkeypatch):
     response.json.assert_not_called()
 
 
+def test_per_call_timeout_is_local_and_not_an_api_parameter(monkeypatch):
+    response=Mock();response.json.return_value={'code':0,'data':{'fields':[],'items':[]}}
+    post=Mock(return_value=response)
+    monkeypatch.setattr('providers.tushare_transport.requests.post',post)
+    client=TushareMirrorClient('fake')
+    client.query('ths_member',ts_code='885001.TI',_request_timeout=1.5)
+    assert post.call_args.kwargs['timeout']==1.5
+    assert '_request_timeout' not in post.call_args.kwargs['json']['params']
+    client.query('daily')
+    assert post.call_args.kwargs['timeout']==30
+    with pytest.raises(ValueError):client.query('daily',_request_timeout=0)
+    with pytest.raises(ValueError):client.query('daily',_request_timeout=31)
+
+
 @pytest.mark.parametrize("payload", [None, {}, {"code": 0},
     {"code": 0, "data": {"fields": "wrong", "items": []}}])
 def test_malformed_envelope_is_failure(monkeypatch, payload):

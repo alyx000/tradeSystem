@@ -57,6 +57,11 @@
           "description": "install deps and repo-local hooks"
         },
         {
+          "target": "bootstrap-python",
+          "command": "make bootstrap-python",
+          "description": "安装和核验项目 Python 环境"
+        },
+        {
           "target": "doctor",
           "command": "make doctor",
           "description": "print local toolchain and env status"
@@ -371,11 +376,6 @@
     {
       "title": "未分类",
       "items": [
-        {
-          "target": "bootstrap-python",
-          "command": "make bootstrap-python",
-          "description": "安装和核验项目 Python 环境"
-        },
         {
           "target": "commands-check",
           "command": "make commands-check",

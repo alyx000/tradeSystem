@@ -2,6 +2,8 @@
 （行业成交额÷全市场），volume-watch=「Top20 主线集中度」（Top20 内部占比）。"""
 from __future__ import annotations
 
+from utils.etf_flow import etf_previous_session, label_etf_flow
+
 from .analyzer import (
     ETF_JUMP_RATIO,
     GAIN_WINDOWS,
@@ -163,14 +165,15 @@ def _proxy_lines(proxy, date: str) -> list[str]:
     top = sorted(mf, key=lambda r: -r["net_amount_yi"])[:5]
     lines += [f"- {r['name']} 主力净流入 {r['net_amount_yi']:+.1f} 亿{PROXY_DISCLAIMER}"
               for r in top] or ["- 行业资金流缺失"]
-    # ETF:get_etf_flow 现有 watchlist 直出;shares_change=最近两条披露记录之差(日度语义)
-    for e in proxy.get("etf") or []:
+    etf = proxy.get("etf") or []
+    for e in label_etf_flow(etf, date, previous_session=etf_previous_session(date) if etf else None):
         total, chg = e.get("total_shares_billion"), e.get("shares_change_billion")
         anomaly = (" ⚠份额跳变(疑拆分/异常,勿直读)"
                    if total and chg and abs(chg) > abs(total) * ETF_JUMP_RATIO else "")
         chg_txt = f"{chg:+.2f}" if chg is not None else "-"
+        baseline = f"，对比数据日 {e['prev_date']}" if e["prev_date"] else ""
         lines.append(f"- ETF {e.get('name')}({e.get('code')}) 份额变动 "
-                     f"{chg_txt} 亿份{anomaly}{PROXY_DISCLAIMER}")
+                     f"{chg_txt} 亿份 · {e['date_label']}{baseline}{anomaly}{PROXY_DISCLAIMER}")
     m = proxy.get("margin")
     if m:
         # proxy 是原样持久化的外部 dict:硬索引遇缺键/None 会让 run_report 该日永炸

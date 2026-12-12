@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import logging
 import sys
@@ -32,8 +33,10 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     propose.add_argument("--date", default=None, help="交易日 YYYY-MM-DD（默认今天）")
     propose.add_argument("--push", action="store_true", help="生成后推送钉钉")
     propose.add_argument("--wait-ready", action="store_true", help="当日21:00至23:00每5分钟重试数据就绪检查，须配合--push")
-    propose.add_argument("--input-by", default="USER", help="生成请求者（定时任务为launchd）")
-    propose.add_argument("--no-llm", action="store_true", help="跳过 LLM 辅助理由")
+    llm_mode = propose.add_mutually_exclusive_group()
+    llm_mode.add_argument("--no-llm", action="store_true", help="跳过 LLM 复核")
+    llm_mode.add_argument("--refresh-llm", action="store_true", help="忽略相同输入的已验证结果，重新调用模型评选并保留版本")
+    propose.add_argument("--input-by", default="manual", help="请求者（记录运行日志）")
     propose.add_argument(
         "--max-candidates",
         type=_candidate_limit,
@@ -65,7 +68,7 @@ def handle_command(config: dict, args: argparse.Namespace) -> None:
 
 
 def _handle_propose(args: argparse.Namespace) -> None:
-    from api.routes.review import get_prefill
+    from api.routes.review import build_daily_leaders_prefill
     from api.deps import get_provider_registry
 
     date = args.date or now_shanghai().date().isoformat()
@@ -88,22 +91,27 @@ def _handle_propose(args: argparse.Namespace) -> None:
             input_by = getattr(args, "input_by", "USER")
             repaired = set()
             while True:
-                prefill = get_prefill(date, conn=conn)
+                prefill = build_daily_leaders_prefill(conn, date)
                 try:
                     return service.propose(
                         conn, date, prefill, no_llm=args.no_llm,
                         registry=registry, max_candidates=args.max_candidates,
                         require_ready=args.push, input_by=input_by,
+                        refresh_llm=getattr(args, "refresh_llm", False),
                     )
                 except SourceNotReady as exc:
                     if not wait or input_by != "launchd" or exc.key in repaired:
                         raise
                     from services.daily_leaders.recovery import recover_source
 
-                    if not recover_source(conn, date, exc, registry, input_by=input_by):
+                    try:
+                        if not recover_source(conn, date, exc, registry, input_by=input_by):
+                            raise
+                        repaired.add(exc.key)
+                        check_window(date)
+                    except TimeoutError as closed:
+                        closed.last_issue = exc
                         raise
-                    repaired.add(exc.key)
-                    check_window(date)
         finally:
             conn.close()
 
@@ -115,6 +123,13 @@ def _handle_propose(args: argparse.Namespace) -> None:
         if wait:
             check_window(date)
     except (DataNotReady, TimeoutError) as exc:
+        issue = getattr(exc, "last_issue", None)
+        if wait and getattr(args, "input_by", "USER") == "launchd" and issue is not None:
+            from services.daily_leaders.store import write_readiness_stop
+            try:
+                write_readiness_stop(date, args.input_by, issue, exc.attempts, now_shanghai())
+            except OSError as stop_error:
+                logging.getLogger(__name__).warning("停止回执写入失败 date=%s error=%s", date, type(stop_error).__name__)
         print(f"[daily-leaders] 停止：{exc}；未推送", file=sys.stderr)
         raise SystemExit(75) from exc
     markdown = renderer.render_markdown(proposal, compact=True)

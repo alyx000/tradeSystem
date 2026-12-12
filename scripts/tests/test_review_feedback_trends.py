@@ -1,12 +1,15 @@
 """反馈图的日期、样本与断线语义；与正式复盘入口联动。"""
 import copy
+import hashlib
+import json
 import sqlite3
 from datetime import date, timedelta
 
 import pytest
 
 from services.review_feedback_trends import (
-    _board_point, _calendar, _core_point, _panel, render_feedback_trends,
+    _board_point, _board_with_recovery, _calendar, _core_point, _core_with_recovery,
+    _panel, render_feedback_trends,
 )
 from tests.test_daily_review_html_report import DATE, _load_assembler, _write_chunks, _appendix, _table
 
@@ -35,6 +38,84 @@ def test_board_recomputes_percentage_and_mean_from_rows():
     point = _board_point(board(), DAYS)
     assert point["status"] == "ok"
     assert point["values"] == {"open": 1, "close": 2, "median": 2, "up_rate": 50}
+
+
+def recovered_board():
+    payload = board()
+    payload["recovery"] = {
+        "status": "complete", "recovered_at": "2026-10-26T20:00:00+08:00",
+        "original_status": "source_failed", "input_by": "USER",
+        "sources": [{"path": "sources/daily.json", "sha256": "a" * 64}],
+    }
+    return payload
+
+
+def test_board_uses_verified_recovery_without_rewriting_failed_archive():
+    failed = board()
+    failed["raw_data"]["board_break_feedback"].update(status="source_failed", details=[])
+    point = _board_with_recovery(failed, recovered_board(), DAYS)
+    assert point["status"] == "ok" and point["values"]["close"] == 2
+    assert "原状态 source_failed" in point["notes"][0]
+    assert failed["raw_data"]["board_break_feedback"]["status"] == "source_failed"
+
+
+def test_board_recovery_preserves_partial_candidate_gap_and_visible_evidence():
+    recovered = recovered_board()
+    recovered["raw_data"]["board_break_feedback"].update(
+        status="partial", break_candidate_count=3, errors=["1只断板候选缺少断板日行情"])
+    point = _board_with_recovery({}, recovered, DAYS)
+    assert point["status"] == "partial" and point["sample"] == 2
+    assert "断板核验 2/3" in point["notes"][-1]
+    html, gaps = render_feedback_trends({"board": [point]}, DAYS[2], kinds=("board",))
+    assert gaps and "历史补采" in html and "1只断板候选缺少断板日行情" in html
+    assert "核验证据" in html
+
+
+@pytest.mark.parametrize("mutation", ["wrong_date", "no_provenance", "failed", "empty_partial"])
+def test_board_does_not_use_unverified_or_failed_recovery(mutation):
+    recovered = recovered_board()
+    block = recovered["raw_data"]["board_break_feedback"]
+    if mutation == "wrong_date":
+        block["break_date"] = "2026-09-06"
+    elif mutation == "no_provenance":
+        recovered["recovery"]["sources"] = []
+    elif mutation == "failed":
+        block["status"] = "source_failed"
+    else:
+        block.update(status="partial", sample_count=0, details=[])
+    assert not _board_with_recovery({}, recovered, DAYS)["values"]
+
+
+def test_board_complete_archive_takes_precedence_and_partial_cannot_degrade():
+    original = board()
+    recovered = recovered_board()
+    recovered["raw_data"]["board_break_feedback"]["details"][0]["feedback_close_pct"] = 100
+    assert _board_with_recovery(original, recovered, DAYS)["values"]["close"] == 2
+    for payload in (original, recovered):
+        payload["raw_data"]["board_break_feedback"]["status"] = "partial"
+    assert _board_with_recovery(original, recovered, DAYS)["values"]["close"] == 2
+
+
+@pytest.mark.parametrize("mutation", ["none", "wrong_date", "wrong_count", "in_sample"])
+def test_saved_suspension_exclusion_requires_consistent_same_day_proof(mutation):
+    payload = recovered_board()
+    block = payload["raw_data"]["board_break_feedback"]
+    block.update(pre_suspension_candidate_count=3, excluded_suspended=[{
+        "code": "000003", "name": "停牌样本", "date": DAYS[1],
+        "source": "tushare:suspend_d", "full_day": True, "suspend_type": "S",
+    }])
+    if mutation == "wrong_date":
+        block["excluded_suspended"][0]["date"] = DAYS[0]
+    elif mutation == "wrong_count":
+        block["pre_suspension_candidate_count"] = 2
+    elif mutation == "in_sample":
+        block["excluded_suspended"][0]["code"] = "000001"
+    point = _board_point(payload, DAYS)
+    if mutation == "none":
+        assert point["status"] == "ok" and "候选 3" in point["notes"][0]
+        assert "排除 1" in point["notes"][0] and "有效断板 2" in point["notes"][0]
+    else:
+        assert point["status"] == "source_failed" and not point["values"]
 
 
 @pytest.mark.parametrize("field,value", [("break_date", "2026-09-06"), ("sample_count", 3), ("connected_count", 1), ("sample_count", True)])
@@ -72,6 +153,36 @@ def test_core_uses_whole_pool_and_preserves_partial():
     assert _core_point(payload, DAYS[2])["status"] == "partial"
     payload["status"] = "source_failed"
     assert not _core_point(payload, DAYS[2])["values"]
+
+
+@pytest.mark.parametrize("mutation", ["valid", "partial", "wrong_hash", "wrong_date", "bad_counts", "no_receipt"])
+def test_core_recovery_checks_digest_structure_and_preserves_partial(tmp_path, monkeypatch, mutation):
+    monkeypatch.setattr("services.review_feedback_trends.reconcile_report_file", lambda payload, *args: payload)
+    payload = core()
+    payload.update(generated_at="2026-10-26T21:30:00+08:00", historical_recalculation={
+        "original_report_preserved": True, "recomputed_at": "2026-10-26T21:30:00+08:00"})
+    if mutation == "partial":
+        payload["status"] = "partial"
+    elif mutation == "wrong_date":
+        payload["date"] = DAYS[1]
+    elif mutation == "bad_counts":
+        payload["summary"]["active_count"] = 999
+    elif mutation == "no_receipt":
+        payload.pop("historical_recalculation")
+    path = tmp_path / f"{DAYS[2]}.json"
+    path.write_text(json.dumps(payload))
+    path.with_suffix(".sha256").write_text("0" * 64 if mutation == "wrong_hash" else hashlib.sha256(path.read_bytes()).hexdigest())
+    point = _core_with_recovery({}, path, None, DAYS[2])
+    if mutation in ("valid", "partial"):
+        assert point["status"] == ("ok" if mutation == "valid" else "partial")
+        assert point["values"]["peak"] == 1
+        assert "历史重算" in point["notes"][0] and "原状态 missing-data" in point["notes"][0]
+    else:
+        assert point["status"] == "missing-data" and not point["values"]
+    original = core()
+    original["status"] = "partial"
+    kept = _core_with_recovery(original, path, None, DAYS[2])
+    assert kept["status"] == "partial" and not any("历史重算" in n for n in kept["notes"])
 
 
 def test_all_metric_failures_do_not_become_zero_peaks():
@@ -198,7 +309,7 @@ def test_compact_history_keeps_latest_fact_and_moves_original_svg_inside_one_evi
     from services.review_feedback_trends import compact_fragment
     point = _board_point(board(), DAYS)
     points = [point, {**point, 'date': DAYS[2], 'status': 'source_failed', 'values': {}, 'sample': None, 'total': None}]
-    html, _ = render_feedback_trends({'board': points}, DAYS[2])
+    html, _ = render_feedback_trends({'board': points}, DAYS[2], kinds=('board',))
     assert 'data-board-feedback-trend="v1"' in html
     assert 'data-feedback-compact="v1"' in html
     assert html.count('<details') == 1 and ' open' not in html
@@ -214,14 +325,12 @@ def test_compact_history_keeps_latest_fact_and_moves_original_svg_inside_one_evi
     assert '<svg' in body and '<table' in body and 'T-2 非ST连板' in body
 
 
-
 def test_compact_history_empty_day_is_not_inferred_zero_return():
     points = [{'date': DAYS[2], 'status': 'empty', 'sample': 0, 'total': 0, 'values': {}}]
-    html, _ = render_feedback_trends({'board': points}, DAYS[2])
+    html, _ = render_feedback_trends({'board': points}, DAYS[2], kinds=('board',))
     default = html[:html.index('<details')]
     assert '无样本' in default and '样本/分母 0/0' in default
     assert '开盘均值未计算' in default
-
 
 
 def test_compact_summary_first_number_is_actual_item_count_and_formal_contract_accepts(tmp_path):

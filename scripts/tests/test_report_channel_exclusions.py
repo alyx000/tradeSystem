@@ -44,3 +44,41 @@ def test_excluded_channel_is_skipped_without_disabling_later_reports(monkeypatch
     result = multi.send_report("post_market", "关注池日报", "其他通知")
     assert result == {"dingtalk": True, "discord": True}
     dingtalk.send_report.assert_called_once_with("post_market", "关注池日报", "其他通知")
+
+
+def test_evening_keeps_premium_collection_and_watchlist_notifications(monkeypatch):
+    from main import cmd_evening
+
+    monkeypatch.setattr("main.setup_providers", lambda config: MagicMock())
+    monkeypatch.setattr("db.connection.get_connection", lambda: MagicMock())
+    monkeypatch.setattr("utils.trade_date.ensure_trade_calendar", lambda *a: None)
+    monkeypatch.setattr("utils.trade_date.is_trade_day", lambda *a, **k: True)
+    monkeypatch.setattr("utils.trade_date.get_prev_trade_date", lambda *a: "2026-09-14")
+    premium = MagicMock()
+    premium.collect.return_value = {"first_board": {"open_up_rate": 67.4}}
+    premium.format_report.return_value = "溢价正文"
+    monkeypatch.setattr("collectors.PremiumCollector", lambda *a: premium)
+    watchlist = MagicMock()
+    watchlist.collect.return_value = {"tier1": [], "alerts": [{"message": "测试到价提醒"}]}
+    watchlist.format_report.return_value = "关注池正文"
+    monkeypatch.setattr("collectors.WatchlistCollector", lambda *a: watchlist)
+    exporter = MagicMock()
+    monkeypatch.setattr("generators.obsidian_export.ObsidianExporter", exporter)
+    multi = MagicMock()
+    multi._pushers = [MagicMock()]
+    monkeypatch.setattr("main.setup_pushers", lambda config: multi)
+
+    cmd_evening({}, "2026-09-15")
+
+    exporter.assert_not_called()
+    premium.collect.assert_called_once_with("2026-09-15", "2026-09-14")
+    multi.send_report.assert_any_call(
+        "post_market", "溢价率回填 2026-09-14", "溢价正文",
+        excluded_channels=("dingtalk",),
+    )
+    multi.send_report.assert_any_call(
+        "post_market", "关注池日报 2026-09-15", "关注池正文",
+        excluded_channels=("dingtalk",),
+    )
+    watchlist.collect.assert_called_once_with("2026-09-15")
+    multi.send_alert.assert_called_once_with("⚠ 关注池到价提醒 2026-09-15\n• 测试到价提醒")

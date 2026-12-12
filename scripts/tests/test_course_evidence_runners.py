@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 import pytest
+
 from tests.runner_python import install_project_python
 
 
@@ -39,7 +40,7 @@ def run_entry(tmp_path, entry, clock, exits, *, args=(), concurrent=False):
     tools = tmp_path / "scripts/tools"
     tools.mkdir(parents=True)
     install_project_python(tools.parent)
-    for name in (*STEPS, "course_opening_auction"):
+    for name in (*STEPS, "course_opening_auction","course_board_events","theme_intraday_breadth"):
         (tools / (name + ".py")).write_text(STUB)
     (tools.parent / "main.py").write_text(STUB)
     invocations = tmp_path / "invocations"
@@ -47,7 +48,7 @@ def run_entry(tmp_path, entry, clock, exits, *, args=(), concurrent=False):
     env = {
         "HOME": os.environ["HOME"], "TEST_INVOCATIONS": str(invocations),
         "TEST_EXITS": json.dumps(exits), "CHECK_CONCURRENT": str(int(concurrent)),
-        "TEST_EXPECTED_CALLS": str(len(STEPS) + int(clock.endswith("09 34"))),
+        "TEST_EXPECTED_CALLS": str(len(STEPS) + 1 + int(clock.endswith("09 34"))),
     }
     run = subprocess.run(["/bin/bash", str(runner), *args], env=env, capture_output=True,
                          text=True, timeout=12)
@@ -93,4 +94,11 @@ def test_macro_replay_uses_completed_weekday_archive(tmp_path, clock, args, exit
 
 def test_opening_auction_only_runs_in_first_intraday_slot(tmp_path):
     result, calls = run_entry(tmp_path, "intraday-events-runner.sh", "2026-11-27 5 09 42", {})
-    assert result == 0 and set(calls) == set(STEPS)
+    assert result == 0 and set(calls) == set(STEPS) | {"course_board_events","theme_intraday_breadth"}
+
+@pytest.mark.parametrize("minute",["15","20","21","24"])
+def test_auction_process_slots_run_only_preopen_collectors(tmp_path, minute):
+    status, calls = run_entry(tmp_path,"intraday-events-runner.sh","2026-11-27 5 09 "+minute,{})
+    assert status == 0
+    assert set(calls) == ({"course_opening_auction","theme_intraday_breadth"} if minute=="15" else {"course_opening_auction"})
+    assert calls["course_opening_auction"] == ["--date","2026-11-27","--process-slot","09:"+minute,"--input-by","launchd"]

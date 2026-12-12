@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import re
 import statistics
 from collections.abc import Mapping
 from pathlib import Path
@@ -145,6 +146,30 @@ def _code_set(rows: list | None) -> tuple[set[str], int]:
             continue
         codes.add(code)
     return codes, dirty
+
+
+def _verified_full_day_suspensions(registry, trade_date: str) -> dict[str, dict]:
+    """只豁免同日官方全日停牌；日内停牌、失败或脏快照不作豁免。"""
+    try:
+        result = registry.call("get_suspend_list", trade_date)
+        if not result.success or result.source != "tushare:suspend_d" or not isinstance(result.data, list):
+            return {}
+        seen, verified = set(), {}
+        for row in result.data:
+            if not isinstance(row, Mapping):
+                return {}
+            code = row.get("ts_code") or row.get("code")
+            if (not isinstance(code, str) or not re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", code)
+                    or code in seen or row.get("code", code) != code
+                    or not _quote_date_matches(row.get("trade_date"), trade_date)):
+                return {}
+            seen.add(code)
+            if row.get("suspend_type") == "S" and "suspend_timing" in row and row["suspend_timing"] in (None, ""):
+                verified[_bare_code(code)] = {"code": _bare_code(code), "date": trade_date,
+                    "source": result.source, "full_day": True, "suspend_type": "S"}
+        return verified
+    except Exception:
+        return {}
 
 
 def _mean(values: list[float]) -> float | None:
@@ -326,6 +351,8 @@ def collect_board_break_feedback(
             "dirty_break_limit_count": dirty_break_limit_count,
         }
     break_candidates = [row for row in connected if row["code"] not in break_limit_codes]
+    pre_suspension_candidate_count = len(break_candidates)
+    excluded_suspended: list[dict] = []
 
     break_confirmed: list[dict] = []
     missing_break_quotes: list[dict] = []
@@ -350,6 +377,15 @@ def collect_board_break_feedback(
                     **row,
                     "break_change_pct": round(quote["pct_chg"], 2),
                 })
+
+    if missing_break_quotes:
+        suspended = _verified_full_day_suspensions(registry, break_date)
+        excluded_suspended = [{"name": row["name"], **suspended[row["code"]]}
+                              for row in missing_break_quotes if row["code"] in suspended]
+        excluded_codes = {row["code"] for row in excluded_suspended}
+        # T-1 全日停牌不满足“有交易”的断板定义；不造行情、不计作零收益。
+        break_candidates = [row for row in break_candidates if row["code"] not in excluded_codes]
+        missing_break_quotes = [row for row in missing_break_quotes if row["code"] not in excluded_codes]
 
     current_limit_codes, dirty_current_limit_count = _code_set(current_limit_rows)
     current_down_codes, dirty_current_down_count = _code_set(current_down_rows)
@@ -458,6 +494,8 @@ def collect_board_break_feedback(
         "errors": errors,
         "empty_reason": empty_reason,
         "connected_count": len(connected),
+        "pre_suspension_candidate_count": pre_suspension_candidate_count,
+        "excluded_suspended": excluded_suspended,
         "break_candidate_count": len(break_candidates),
         "break_count": break_count,
         "break_coverage_pct": (

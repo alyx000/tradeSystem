@@ -56,6 +56,14 @@ def save_concentration(conn: sqlite3.Connection, record: dict) -> None:
     conn.commit()
 
 
+def update_source(conn: sqlite3.Connection, date: str, source: dict) -> None:
+    """仅更新已有快照的来源证据，由调用者管理事务。"""
+    conn.execute(
+        "UPDATE daily_volume_concentration SET source_json = ?, updated_at = datetime('now') WHERE date = ?",
+        (json.dumps(source, ensure_ascii=False), date),
+    )
+
+
 def _row_to_record(row: sqlite3.Row) -> dict:
     # gain_universe_json 为 v34 增列;老库经迁移 ALTER 补齐,缺列时(异常半迁移态)安全退 []。
     has_gain = "gain_universe_json" in row.keys()

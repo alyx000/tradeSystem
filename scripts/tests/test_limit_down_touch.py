@@ -173,6 +173,7 @@ def test_st_identity_and_high_limit_mismatch_fail_closed():
     with pytest.raises(ValueError,match="低高收"):
         compute(f)
 
+
 def test_only_verified_suspended_st_may_be_absent_from_st_list():
     facts = session()
     facts['universe'][4]['name'] = '*ST停牌'

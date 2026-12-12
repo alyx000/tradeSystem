@@ -566,11 +566,22 @@ def test_publish_include_base_digest_merges_base_and_huibo_markdown(tmp_path, mo
     rendered = Path(payload["markdown"]).read_text(encoding="utf-8")
     assert "基础研报" in rendered
     assert "慧博深读 Top1" in rendered
+    assert rendered.index("慧博深读 Top1") < rendered.index("基础研报") < rendered.index("基础A股")
     assert rendered.count("> 窗口 2026-06-03") == 1
     assert rendered.count("> 本报告基于公开机构评级数据整理") == 1
     assert "今日两市均无符合条件的评级变动" not in rendered
     assert payload["base_digest_error"] == ""
     assert payload["base_digest_duration_ms"] >= 0
+
+
+def test_merge_preserves_fallback_before_ranked_recommendation():
+    helper = _load_helper_module()
+    base = "# 研报速读\n\n> 报告日期 2026-11-22\n\n## 🏆 Top3 最值得读\n基础评级"
+    huibo = ("# 研报速读\n\n> ranker=fallback：timeout\n\n"
+             "## 📚 慧博深读 Top1\n1. 电子行业专题\n\n## 🏆 Top3 最值得读\n空模板")
+    md = helper._merge_base_and_huibo_markdown(base, huibo)
+    assert md.index("ranker=fallback") < md.index("电子行业专题") < md.index("基础评级")
+    assert md.count("## 🏆 Top3") == 1 and "空模板" not in md
 
 
 def test_publish_include_base_digest_omits_empty_huibo_base_sections(tmp_path, monkeypatch):

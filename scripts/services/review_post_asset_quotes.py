@@ -1,4 +1,4 @@
-"""从同一事实日的盘后归档展示跨资产报价。"""
+"""从同一事实日的盘后归档展示跨资产报价和 ETF 份额。"""
 from __future__ import annotations
 
 import math
@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from providers.sina_provider import POST_ASSET_MAX_AGE, POST_ASSET_SOURCE, POST_ASSET_SYMBOLS
+from services.review_etf_flow import render as render_etf_flow
 
 _INSTRUMENTS = {
     "brent": ("布伦特原油（CFD）", "美元/桶"),
@@ -45,12 +46,15 @@ def render(daily_dir: str | Path, fact_date: str) -> tuple[str, list[str]]:
     if not isinstance(envelope, dict):
         return "", []
     raw_data = envelope.get("raw_data")
-    if not isinstance(raw_data, dict) or "cross_asset_quotes" not in raw_data:
+    if not isinstance(raw_data, dict):
         return "", []  # 兼容接入前的盘后归档。
+    date_matches = str(envelope.get("date")) == fact_date
+    etf_html = render_etf_flow(raw_data, fact_date) if date_matches else ""
+    if "cross_asset_quotes" not in raw_data:
+        return etf_html, []
     block = raw_data["cross_asset_quotes"]
     if not isinstance(block, dict):
         block = {}
-    date_matches = str(envelope.get("date")) == fact_date
     has_source = date_matches and block.get("_source") == POST_ASSET_SOURCE
     fetched_at = block.get("_fetched_at")
     rows, gaps = [], []
@@ -80,6 +84,7 @@ def render(daily_dir: str | Path, fact_date: str) -> tuple[str, list[str]]:
         '<th scope="col">较源前值</th><th scope="col">报价时间（北京时间）</th></tr></thead>'
         '<tbody>' + "".join(rows) + '</tbody></table>'
         '<p>来源为新浪财经。布伦特采用 CFD 报价，'
-        'XAU/USD 采用新浪计算的现货参考价。</p>',
+        'XAU/USD 采用新浪计算的现货参考价。</p>'
+        + etf_html,
         gaps,
     )

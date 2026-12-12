@@ -651,9 +651,10 @@ def setup_providers(config: dict):
         AkshareProvider,
         TdxProvider,
         SinaProvider,
-        TonghuashunProvider,
-        EastmoneyProvider,
         HithinkProvider,
+        TonghuashunProvider,
+        TencentProvider,
+        EastmoneyProvider,
     )
 
     registry = ProviderRegistry()
@@ -701,13 +702,6 @@ def setup_providers(config: dict):
         except Exception as e:
             logger.warning("TDX provider 注册失败（平均股价 5 周线将缺失）：%s", e)
 
-    # 东方财富仅提供显式注册指数（当前中证2000），不替换新浪股票报价。
-    em_config = config.get("providers", {}).get("eastmoney", {})
-    if em_config.get("enabled", True):
-        em = EastmoneyProvider(em_config)
-        em.priority = em_config.get("priority", 5)
-        registry.register(em)
-
     # Hithink（同花顺开放平台扶摇：竞价/炸板兜底/热股榜/异动归因/游资龙虎榜；无 Key 时静默降级）
     hithink_config = config.get("providers", {}).get("hithink", {})
     if hithink_config.get("enabled", True):
@@ -720,6 +714,26 @@ def setup_providers(config: dict):
             registry.register(ht)
         except Exception as e:
             logger.warning("Hithink provider 注册失败：%s", e)
+
+    # Tencent（腾讯分笔成交：仅 get_stock_ticks；免费免 token，默认启用）
+    tencent_config = config.get("providers", {}).get("tencent", {})
+    if tencent_config.get("enabled", True):
+        try:
+            tc = TencentProvider(tencent_config)
+            tc.priority = tencent_config.get("priority", 6)
+            registry.register(tc)
+        except Exception as e:
+            logger.warning("Tencent provider 注册失败：%s", e)
+
+    # Eastmoney（中证2000行情和机构调研，内置串行限流；免费免 token，默认启用）
+    em_config = config.get("providers", {}).get("eastmoney", {})
+    if em_config.get("enabled", True):
+        try:
+            em = EastmoneyProvider(em_config)
+            em.priority = em_config.get("priority", 7)
+            registry.register(em)
+        except Exception as e:
+            logger.warning("Eastmoney provider 注册失败：%s", e)
 
     return registry
 
@@ -826,7 +840,7 @@ def cmd_prefetch_calendar(
         conn.close()
     coverage = coverage_receipt(result, required_days=7)
     payload = {
-        "status": coverage["status"],
+        **coverage,
         "message": (
             "宏观日历已更新"
             if coverage["status"] == "complete"
@@ -876,6 +890,13 @@ def cmd_pre(config: dict, target_date: str):
         from collectors import MarketCollector, HoldingsCollector, WatchlistCollector
         from generators import ReportGenerator
         from utils.trade_date import get_prev_trade_date
+
+        try:
+            from services.etf_flow_refresh import refresh_previous_etf_flow
+
+            refresh_previous_etf_flow(registry, target_date, input_by="pre_market")
+        except Exception as e:
+            logger.warning("ETF 份额盘前补采失败: %s", e)
 
         prev_date = get_prev_trade_date(registry, target_date)
         prev_prev_date = get_prev_trade_date(registry, prev_date) if prev_date else None
@@ -979,6 +1000,19 @@ def cmd_pre(config: dict, target_date: str):
     multi = setup_pushers(config)
     if multi._pushers:
         multi.send_report("pre_market", f"盘前简报 {target_date}", md_text)
+
+
+def _run_top20_feedback_for_post(target_date: str, registry) -> None:
+    """20:00盘后同批产出Top20反馈与趋势；失败隔离，不重复建provider。"""
+    try:
+        from services.top20_feedback_report import run_report
+        receipt = run_report(target_date, "system_post", registry=registry, collect_history=False)
+        if receipt["status"] in ("partial", "source_failed"):
+            logger.warning("Top20反馈来源缺口：%s", receipt)
+        else:
+            logger.info("Top20反馈：%s", receipt)
+    except Exception as exc:
+        logger.warning("Top20反馈失败（不影响盘后主流程）：%s", exc)
 
 
 def _run_volume_record_for_post(target_date: str, registry) -> None:
@@ -1149,7 +1183,8 @@ def cmd_post(config: dict, target_date: str):
     # 推送
     multi = setup_pushers(config)
     if multi._pushers:
-        multi.send_report("post_market", f"盘后数据报告 {target_date}", md_text)
+        multi.send_report("post_market", f"盘后数据报告 {target_date}", md_text,
+                          excluded_channels=("dingtalk",))
 
     # IngestService 快照采集：写入 market_fact_snapshots / raw_interface_payloads。
     # 必须重新进入 without_standard_http_proxy()：provider 的 HTTP 调用在「调用时」读 os.environ，
@@ -1174,6 +1209,8 @@ def cmd_post(config: dict, target_date: str):
     # 辅助任务失败不得阻断盘后报告、推送和其他派生任务。
     _run_regulatory_overview_for_post(config, target_date, registry)
 
+    _run_top20_feedback_for_post(target_date, registry)
+
     # new-high 只维护本地派生事实层与目标日报告，不推送；失败与主盘后流程隔离。
     _run_new_high_for_post(config, target_date, registry)
 
@@ -1186,7 +1223,17 @@ def cmd_post(config: dict, target_date: str):
     except Exception as e:
         logger.warning(f"两融×指数联动采集失败（不影响主流程）：{e}")
 
-    # 历史天量量额双口径：归档后推钉钉，沿用既有20:00调度并隔离失败。
+    # 折进盘后采集：严重异动个股的 T+N 反馈观察（不单独挂 launchd）。必须排在上面的
+    # post_extended 之后——事件源 stk_high_shock 就在那一步落库，同批运行天然满足目标日
+    # 新鲜度要求。交易日守卫由 cmd_post 上游已保证，故复用 registry 且不重复守卫。
+    # 失败隔离：run_for_post 内部不抛 SystemExit（那会绕过 except Exception 终止盘后流程）。
+    try:
+        from cli.shock_feedback import run_for_post as shock_feedback_for_post
+        shock_feedback_for_post(config, target_date, registry=registry)
+    except Exception as e:
+        logger.warning(f"严重异动反馈观察失败（不影响主流程）：{e}")
+
+    # 首次上市以来基线可能较慢，放在既有盘后派生任务之后；不新增调度或推送。
     _run_volume_record_for_post(target_date, registry)
 
 
@@ -1349,9 +1396,11 @@ def cmd_evening(config: dict, target_date: str):
 
     multi = setup_pushers(config)
     if multi._pushers and premium_report_text and premium_prev_date:
-        multi.send_report("post_market", f"溢价率回填 {premium_prev_date}", premium_report_text)
+        multi.send_report("post_market", f"溢价率回填 {premium_prev_date}", premium_report_text,
+                          excluded_channels=("dingtalk",))
     if multi._pushers and wl_report_text:
-        multi.send_report("post_market", f"关注池日报 {target_date}", wl_report_text)
+        multi.send_report("post_market", f"关注池日报 {target_date}", wl_report_text,
+                          excluded_channels=("dingtalk",))
     if multi._pushers and wl_alerts:
         alert_lines = [f"⚠ 关注池到价提醒 {target_date}"]
         for a in wl_alerts:
@@ -1943,7 +1992,7 @@ def build_parser() -> argparse.ArgumentParser:
     from cli.sector_crowding import register_subparser as register_sector_crowding_subparser
     register_sector_crowding_subparser(subparsers)
 
-    # market-timing (大盘择时观察:斐波那契变盘点 + 底分型)
+    # market-timing (大盘择时观察:斐波那契变盘点 + 日线底分型)
     from cli.market_timing import register_subparser as register_market_timing_subparser
     register_market_timing_subparser(subparsers)
 
@@ -1975,13 +2024,21 @@ def build_parser() -> argparse.ArgumentParser:
     from cli.string_yang import register_subparser as register_string_yang_subparser
     register_string_yang_subparser(subparsers)
 
-    # no-new-low：七天横盘不创新低扫描
-    from cli.no_new_low import register_subparser as register_no_new_low_subparser
-    register_no_new_low_subparser(subparsers)
-
     # pattern-scan (形态篇:主线板块内 多头排列+MACD零上+阳放阴缩+未加速 四条件共振)
     from cli.pattern_scan import register_subparser as register_pattern_scan_subparser
     register_pattern_scan_subparser(subparsers)
+
+    # bottom-rebreak (低位放量换手→缩量挖坑→均线收敛→再次突破)
+    from cli.bottom_rebreak import register_subparser as register_bottom_rebreak_subparser
+    register_bottom_rebreak_subparser(subparsers)
+
+    # no-new-low (最近8根有效K线：基准低点后连续7根不创新低 → LLM两两PK)
+    from cli.no_new_low import register_subparser as register_no_new_low_subparser
+    register_no_new_low_subparser(subparsers)
+
+    # shock-feedback (严重异动个股触发后的 T+N 反馈只读观察)
+    from cli.shock_feedback import register_subparser as register_shock_feedback_subparser
+    register_shock_feedback_subparser(subparsers)
 
     # daily-leaders (每日最票候选:预填+趋势池+老师观点→候选稿→确认写入复盘第5步)
     from cli.daily_leaders import register_subparser as register_daily_leaders_subparser
@@ -2003,13 +2060,17 @@ def build_parser() -> argparse.ArgumentParser:
     from cli.tail_scan import register_subparser as register_tail_scan_subparser
     register_tail_scan_subparser(subparsers)
 
-    # intraday-monitor (固定/动态MA单标的阈值 + 10点前百亿成交额涨停板横截面监控)
+    # intraday-monitor (每5分钟盘中阈值监控;当前科创50跌破1572首发告警)
     from cli.intraday_monitor import register_subparser as register_intraday_monitor_subparser
     register_intraday_monitor_subparser(subparsers)
 
     # intraday-summary (全市场半小时实时快照差分总结 + 钉钉)
     from cli.intraday_summary import register_subparser as register_intraday_summary_subparser
     register_intraday_summary_subparser(subparsers)
+
+    # dram-price (CFM 公开 DDR 报价 + DRAM 综合指数低频监控)
+    from cli.dram_price import register_subparser as register_dram_price_subparser
+    register_dram_price_subparser(subparsers)
 
     # low-price-effect (低价股赚钱效应历史补采 + 趋势图；无推送)
     from cli.low_price_effect import register_subparser as register_low_price_effect_subparser
@@ -2123,14 +2184,22 @@ def main():
     elif args.command == "string-yang":
         from cli import string_yang as string_yang_module
         string_yang_module.handle_command(config, args)
+    elif args.command == "pattern-scan":
+        from cli import pattern_scan as pattern_scan_module
+        pattern_scan_module.handle_command(config, args)
+    elif args.command == "bottom-rebreak":
+        from cli import bottom_rebreak as bottom_rebreak_module
+        exit_code = bottom_rebreak_module.handle_command(config, args)
+        if exit_code:
+            raise SystemExit(exit_code)
     elif args.command == "no-new-low":
         from cli import no_new_low as no_new_low_module
         exit_code = no_new_low_module.handle_command(config, args)
         if exit_code:
             raise SystemExit(exit_code)
-    elif args.command == "pattern-scan":
-        from cli import pattern_scan as pattern_scan_module
-        pattern_scan_module.handle_command(config, args)
+    elif args.command == "shock-feedback":
+        from cli import shock_feedback as shock_feedback_module
+        shock_feedback_module.handle_command(config, args)
     elif args.command == "daily-leaders":
         from cli import daily_leaders as daily_leaders_module
         daily_leaders_module.handle_command(config, args)
@@ -2156,6 +2225,11 @@ def main():
     elif args.command == "intraday-summary":
         from cli import intraday_summary as intraday_summary_module
         exit_code = intraday_summary_module.handle_command(config, args)
+        if exit_code:
+            raise SystemExit(exit_code)
+    elif args.command == "dram-price":
+        from cli import dram_price as dram_price_module
+        exit_code = dram_price_module.handle_command(config, args)
         if exit_code:
             raise SystemExit(exit_code)
     elif args.command == "low-price-effect":

@@ -127,6 +127,9 @@ def test_active_rank_prefers_newer_launch_within_same_height() -> None:
 
 
 def test_missing_height_window_marks_daily_result_partial(monkeypatch) -> None:
+    monkeypatch.setattr(service, "load_current_height", lambda *_args: {
+        "as_of": "2026-07-21", "source_status": "complete", "current_max_height": 6,
+    })
     monkeypatch.setattr(
         service,
         "load_history",
@@ -157,6 +160,7 @@ def test_missing_height_window_marks_daily_result_partial(monkeypatch) -> None:
     monkeypatch.setattr(service, "_industry_map", lambda _registry: ({}, None, ""))
 
     result = service.run_daily(None, None, "2026-07-21")
+    assert result["current_height"]["current_max_height"] == 6
 
     assert result["status"] == "partial"
     assert result["height_breakthrough"]["status"] == "missing_data"

@@ -30,7 +30,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     daily.add_argument("--dry-run", action="store_true", help="只打印，不落盘不推送")
     daily.add_argument("--no-push", action="store_true", help="落盘但不推送")
     daily.add_argument("--no-llm", action="store_true", help="跳过 LLM 两两 PK")
-    daily.add_argument("--input-by", default="launchd", help="请求者；Agent手动运行须显式USER")
+    daily.add_argument("--input-by", default="USER", help="请求者，定时任务显式使用 launchd")
     from cli.board_break_intraday import register
     register(sub)
 
@@ -51,7 +51,7 @@ def _run_daily(config: dict, args: argparse.Namespace) -> None:
     from main import setup_providers
     from utils.trade_date import is_non_trading_day
 
-    input_by = getattr(args, "input_by", "launchd")
+    input_by = getattr(args, "input_by", "USER")
     if not isinstance(input_by, str) or not input_by.strip():
         raise SystemExit("--input-by不能为空")
     logger.info("[board-break daily] input_by=%s", input_by)
@@ -89,13 +89,13 @@ def _run_daily(config: dict, args: argparse.Namespace) -> None:
         # 门1 效率复查：候选 <2 只时 run_pk 必短路 skipped、根本不碰 llm_runner，
         # 此时不再构造 runner（build_llm_runner 内部 resolve_config 会做一次
         # shutil.which("agy") 的 PATH 扫描，空候选日没必要白扫）；只按 len(scored)
-        # 门槛跳过构造，不改 run_pk 签名/契约，run_pk 仍让全部候选参赛。
+        # 门槛跳过构造，不改 run_pk 签名/契约，run_pk 自身的池截断逻辑不变。
         pk_result = None
         if not args.no_llm:
             llm_runner = pk.build_llm_runner() if len(scored) >= 2 else None
             pk_result = pk.run_pk(fact_cards, scored, llm_runner)
         md = renderer.render_daily(result, scored, pk_result)
-        md += "\n\n请求者：" + (getattr(args, "input_by", None) or "launchd") + "\n"
+        md += "\n\n请求者：" + input_by + "\n"
     finally:
         conn.close()
 
@@ -105,6 +105,11 @@ def _run_daily(config: dict, args: argparse.Namespace) -> None:
         return
     path = renderer.save_report(md, date)
     logger.info("[board-break daily] 报告已落盘 %s", path)
+    from services.board_break.rank_feedback import freeze_scheduled
+    try:
+        freeze_scheduled(path, date, md, input_by)
+    except OSError as exc:
+        logger.warning("[board-break daily] 排名原稿回执未保存 %s", type(exc).__name__)
     if args.no_push:
         return
     _push_to_dingtalk(f"断板反包观察清单 · {date}", renderer.render_push(result, scored, pk_result))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import hashlib
 
 from services.emotion_leader.history import discover_lifecycles, load_history
 
@@ -173,6 +174,34 @@ def test_target_limit_source_failure_is_not_reported_as_empty_day() -> None:
     assert any("涨停来源失败" in error for error in history["errors"])
 
 
+def test_history_uses_hashed_recovery_only_for_failed_legs_and_preserves_database(tmp_path):
+    conn = _connection()
+    day = "2026-07-21"
+    _add_day(conn, day, [_stock("000001", "甲公司", 4)])
+    original = json.dumps({"date": day, "raw_data": {
+        "limit_up": {"stocks": [_stock("000001", "甲公司", 4)]},
+        "limit_down": {"error": "timeout"},
+    }})
+    conn.execute("UPDATE daily_market SET raw_data=? WHERE date=?", (original, day))
+    for kind in ("U", "D"):
+        proof = {"status": "complete", "endpoint": "limit_list_d", "source": "tushare.xyz",
+                 "source_date": day, "params": {"trade_date": "20260721", "limit_type": kind},
+                 "input_by": "USER", "retrieved_at": "2026-10-26T20:00:00+08:00",
+                 "pages": [{"offset": 0, "rows": 1}],
+                 "rows": [{"ts_code": "000002.SZ", "name": "乙公司", "limit_times": 8,
+                           "trade_date": "20260721", "limit": kind}]}
+        path = tmp_path / f"limit_list_d-{day}-{kind}.json"
+        path.write_text(json.dumps(proof))
+        path.with_suffix(".sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+    history = load_history(conn, day, recovery_dir=tmp_path)
+    assert history["target_ok"] is True
+    assert history["snapshots"][0]["limit_rows"][0]["height"] == 4
+    assert history["snapshots"][0]["down_codes"] == {"000002.SZ"}
+    assert [r["limit_type"] for r in history["recovered_sources"]] == ["D"]
+    assert history["recovered_sources"][0]["original_errors"]
+    assert conn.execute("SELECT raw_data FROM daily_market").fetchone()[0] == original
+    (tmp_path / f"limit_list_d-{day}-D.sha256").write_text("broken")
+    assert load_history(conn, day, recovery_dir=tmp_path)["target_ok"] is False
 
 
 def test_subsequent_single_limit_refreshes_activity_without_changing_promotion():

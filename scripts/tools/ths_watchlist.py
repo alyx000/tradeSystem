@@ -1,0 +1,453 @@
+"""本机同花顺账号自选查询、单票删除及隔离联调。"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
+import fcntl
+from hashlib import sha256
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = ROOT / ".runtime/python/ths-watchlist"
+PROFILE = ROOT / "tmp/ths-watchlist"
+SDK_VERSION = "2.0.2"
+TIMEOUT = 15
+CODE = re.compile(r"[A-Z]{4}[A-Za-z0-9][A-Za-z0-9.\-]*", re.ASCII)
+
+
+class WatchlistError(Exception):
+    """CLI 可以安全展示的错误。"""
+
+
+@dataclass(frozen=True)
+class Security:
+    code: str
+    name: str = field(default="", compare=False)
+
+
+@dataclass(frozen=True)
+class Group:
+    id: int
+    name: str
+    securities: tuple[Security, ...]
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    watchlist: tuple[Security, ...]
+    groups: tuple[Group, ...]
+
+    def group_ids_for(self, code):
+        return tuple(group.id for group in self.groups if Security(code) in group.securities)
+
+
+def full_code(value):
+    value = value.strip()
+    value = value[:4].upper() + value[4:]
+    if not CODE.fullmatch(value):
+        raise ValueError("请从名单中使用同花顺完整证券代码，例如 USHA600519")
+    return value
+
+
+def security(item):
+    if isinstance(item, str):
+        return Security(full_code(item))
+    if isinstance(item, Mapping):
+        identity = item.get("security", item)
+        if isinstance(identity, Mapping):
+            code = identity.get("full_code")
+            if not isinstance(code, str):
+                market, ticker = identity.get("market"), identity.get("code")
+                if isinstance(market, str) and isinstance(ticker, str):
+                    code = market + ticker
+        else:
+            code = identity
+        if isinstance(code, str):
+            name = item.get("name")
+            if not isinstance(name, str) and isinstance(identity, Mapping):
+                name = identity.get("name")
+            return Security(full_code(code), name if isinstance(name, str) else "")
+    raise ValueError("无法识别证券记录")
+
+
+def securities(items):
+    if not isinstance(items, (list, tuple)):
+        raise ValueError("证券列表字段缺失或无法识别")
+    result = tuple(security(item) for item in items)
+    if len(set(result)) != len(result):
+        raise ValueError("证券记录重复，无法确认名单")
+    return result
+
+
+def positive_id(value):
+    if type(value) is int and value > 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value):
+        return int(value)
+    return None
+
+
+def read_snapshot(sdk):
+    watchlist = sdk.get_account_watchlist(timeout=TIMEOUT)
+    groups = sdk.get_account_watchlist_groups(timeout=TIMEOUT)
+    try:
+        stocks = securities([
+            row["value"] if set(row) == {"value"} else row
+            for row in watchlist.to_dict("records")
+        ])
+        watchlist_metadata = watchlist.attrs.get("thsdk", {}).get("metadata", {})
+        source_count = watchlist_metadata.get("count")
+        if watchlist_metadata.get("status_code") != 0 or type(source_count) is not int or source_count != len(stocks):
+            raise ValueError("自选数量与返回明细不一致")
+        parsed = []
+        for key, row in zip(groups.index, groups.to_dict("records")):
+            group_id = positive_id(row.get("group_id")) or positive_id(row.get("id"))
+            if groups.index.name == "group_key":
+                mapping_id = positive_id(key)
+                if group_id is not None and mapping_id is not None and group_id != mapping_id:
+                    raise ValueError("分组 ID 与返回索引不一致")
+                group_id = group_id or mapping_id
+            name = row.get("name")
+            if group_id is None or not isinstance(name, str) or not name:
+                raise ValueError("分组 ID 或名称缺失")
+            if "securities" not in row:
+                raise ValueError("证券列表字段缺失")
+            members = () if row["securities"] is None else securities(row["securities"])
+            parsed.append(Group(group_id, name, members))
+        group_ids = [group.id for group in parsed]
+        order = groups.attrs.get("thsdk", {}).get("metadata", {}).get("group_order")
+        if order != group_ids or len(set(group_ids)) != len(group_ids):
+            raise ValueError("分组顺序与返回明细不一致")
+        return Snapshot(stocks, tuple(parsed))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise WatchlistError(f"自选响应无法核验（{exc}）") from None
+
+
+def delete_plan(before, operation, code, group_id, requester):
+    groups = [group for group in before.groups if Security(code) in group.securities]
+    in_watchlist = Security(code) in before.watchlist
+    if operation == "remove-from-group":
+        target = next((group for group in groups if group.id == group_id), None)
+        if target is None:
+            raise WatchlistError("指定证券未出现在该分组，请重新查询分组 ID 和代码")
+        label = next(stock for stock in target.securities if stock.code == code)
+    else:
+        if not in_watchlist:
+            raise WatchlistError("指定证券未出现在全局自选")
+        label = next(stock for stock in before.watchlist if stock.code == code)
+    plan = {
+        "operation": operation,
+        "security": asdict(label),
+        "group_id": group_id,
+        "in_global_watchlist": in_watchlist,
+        "current_groups": [{"id": group.id, "name": group.name} for group in groups],
+        "input_by": requester,
+    }
+    digest = sha256(json.dumps([plan, asdict(before)], sort_keys=True).encode()).hexdigest()
+    return dict(plan, confirm=digest)
+
+
+def without_security(items, code):
+    return tuple(item for item in items if item.code != code)
+
+
+def matches_delete(before, after, operation, code, group_id):
+    if operation == "remove-from-group":
+        expected = tuple(
+            replace(group, securities=without_security(group.securities, code))
+            if group.id == group_id else group
+            for group in before.groups
+        )
+        return after == replace(before, groups=expected)
+
+    # 全局删除是否联动各分组，由实际回读确认。其他标的及分组必须一致。
+    if after.watchlist != without_security(before.watchlist, code):
+        return False
+    if tuple((g.id, g.name) for g in before.groups) != tuple((g.id, g.name) for g in after.groups):
+        return False
+    return all(
+        current.securities == previous.securities
+        or current.securities == without_security(previous.securities, code)
+        for previous, current in zip(before.groups, after.groups)
+    )
+
+
+def verify_write(sdk, write, matches, stage):
+    issue = None
+    try:
+        write()
+    except Exception as exc:
+        # 远端可能已提交，回读确认，避免再次发起写入。
+        issue = f"写入 {type(exc).__name__}"
+        code = getattr(exc, "code", None)
+        if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code):
+            issue += f"/{code}"
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.5)
+        try:
+            actual = read_snapshot(sdk)
+        except Exception as exc:
+            if issue is None:
+                issue = f"回读 {type(exc).__name__}"
+            continue
+        if matches(actual):
+            return actual
+    suffix = f"（{issue}）" if issue else ""
+    raise WatchlistError(f"{stage}的远端结果未能核验{suffix}，请重新查询后处理")
+
+
+def execute_delete(sdk, before, operation, code, group_id=None):
+    if operation == "remove-from-group":
+        def write():
+            sdk.remove_account_watchlist_group_securities(
+                group_id=group_id, securities=[code], timeout=TIMEOUT,
+            )
+    else:
+        def write():
+            sdk.remove_account_watchlist_securities(securities=[code], timeout=TIMEOUT)
+    return verify_write(
+        sdk, write, lambda after: matches_delete(before, after, operation, code, group_id),
+        "分组移出" if group_id is not None else "全局删除",
+    )
+
+
+def exercise_removals(sdk, before, code, name):
+    seeded = verify_write(
+        sdk,
+        lambda: sdk.add_account_watchlist_securities(
+            securities=[code], add_to_front=False, timeout=TIMEOUT,
+        ),
+        lambda after: after == replace(before, watchlist=before.watchlist + (Security(code),)),
+        "加入测试标的",
+    )
+
+    def test_group(after):
+        created = tuple(group for group in after.groups if group.name == name)
+        if len(created) != 1 or created[0].securities != (Security(code),):
+            return None
+        retained = tuple(group for group in after.groups if group.name != name)
+        return created[0] if replace(after, groups=retained) == seeded else None
+
+    grouped = verify_write(
+        sdk,
+        lambda: sdk.create_account_watchlist_group(name=name, securities=[code], timeout=TIMEOUT),
+        test_group,
+        "创建临时测试分组",
+    )
+    group = test_group(grouped)
+    execute_delete(sdk, grouped, "remove-from-group", code, group.id)
+    regrouped = verify_write(
+        sdk,
+        lambda: sdk.add_account_watchlist_group_securities(
+            group_id=group.id, securities=[code], timeout=TIMEOUT,
+        ),
+        lambda after: after == grouped,
+        "把测试标的放回临时分组",
+    )
+    removed = execute_delete(sdk, regrouped, "remove-global", code)
+    return group.id not in removed.group_ids_for(code)
+
+
+def clean_test(sdk, before, code, name):
+    current = read_snapshot(sdk)
+    temporary = tuple(group for group in current.groups if group.name == name)
+    if len(temporary) > 1 or any(group.securities not in ((), (Security(code),)) for group in temporary):
+        raise WatchlistError("临时分组包含意外变更")
+    retained = tuple(group for group in current.groups if group.name != name)
+    if Snapshot(without_security(current.watchlist, code), retained) != before:
+        raise WatchlistError("正式名单有变化，请手工核对测试数据")
+    if temporary:
+        current = verify_write(
+            sdk,
+            lambda: sdk.delete_account_watchlist_group(group_id=temporary[0].id, timeout=TIMEOUT),
+            lambda after: after == replace(current, groups=retained),
+            "清理临时分组",
+        )
+    if Security(code) in current.watchlist:
+        current = execute_delete(sdk, current, "remove-global", code)
+    if current != before:
+        raise WatchlistError("联调后正式名单比对未通过")
+
+
+def test_removals(sdk, before, code, requester, apply):
+    if Security(code) in before.watchlist or before.group_ids_for(code):
+        raise WatchlistError("测试标的已在全局自选或某个分组，操作取消")
+    if not apply:
+        return {"status": "test_preview", "code": code, "input_by": requester}
+    name = "CLI联调-" + uuid4().hex[:10]
+    print(f"测试标的 {code}，临时分组 {name}", file=sys.stderr, flush=True)
+    try:
+        removed_from_group = exercise_removals(sdk, before, code, name)
+    except WatchlistError as exc:
+        try:
+            clean_test(sdk, before, code, name)
+        except Exception:
+            raise WatchlistError(f"{exc}。请按测试代码和临时分组名回查，清理未能核验") from None
+        raise WatchlistError(f"{exc}。测试数据已清理，正式名单核对一致") from None
+    try:
+        clean_test(sdk, before, code, name)
+    except Exception:
+        raise WatchlistError("两种删除已回读，请按测试分组名回查，清理未能核验") from None
+    return {
+        "status": "test_verified", "code": code, "input_by": requester,
+        "verified": ["remove-from-group", "remove-global", "original_lists_restored"],
+        "global_delete_also_removed_from_test_group": removed_from_group,
+    }
+
+
+def command_parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("login", help="在本地终端扫码登录").add_argument("--input-by", required=True)
+    sub.add_parser("list", help="实时读取全局自选及所有分组").add_argument("--json", action="store_true")
+    sub.add_parser("check", help="检查独立 SDK 的版本和原生运行库")
+    for operation, help_text in (
+        ("remove-from-group", "从指定分组移出一只证券"),
+        ("remove-global", "从全局自选删除一只证券"),
+        ("test-removals", "用当前名单中不存在的测试标的验证两种删除"),
+    ):
+        command = sub.add_parser(operation, help=help_text)
+        command.add_argument("--code", required=True)
+        command.add_argument("--input-by", required=True)
+        if operation == "remove-from-group":
+            command.add_argument("--group-id", type=int, required=True)
+        if operation == "test-removals":
+            command.add_argument("--apply", action="store_true", help="执行隔离测试并清理测试数据")
+        else:
+            command.add_argument("--confirm", help="使用同一操作预览返回的确认值")
+    return parser
+
+
+def list_result(snapshot):
+    timestamp = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+    return dict(asdict(snapshot), retrieved_at=timestamp)
+
+
+def run_command(args, sdk):
+    before = read_snapshot(sdk)
+    if args.command == "list":
+        return list_result(before)
+    if args.command == "test-removals":
+        return test_removals(sdk, before, args.code, args.input_by, args.apply)
+    group_id = getattr(args, "group_id", None)
+    plan = delete_plan(before, args.command, args.code, group_id, args.input_by)
+    if not args.confirm:
+        return dict(plan, status="preview")
+    if args.confirm != plan["confirm"]:
+        raise WatchlistError("名单或操作参数已变化，请重新预览")
+    after = execute_delete(sdk, before, args.command, args.code, group_id)
+    plan.pop("confirm")
+    return dict(
+        plan, status="verified",
+        in_global_after=Security(args.code) in after.watchlist,
+        group_ids_after=after.group_ids_for(args.code),
+    )
+
+
+def session_exists(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077 or info.st_uid != os.getuid():
+        raise WatchlistError("账号会话必须为仅当前用户可读写的普通文件")
+    return True
+
+
+def require_scan():
+    raise WatchlistError("会话已失效，请在本地终端重新运行 login")
+
+
+def with_account(args):
+    import thsdk
+    from thsdk import _temporary_accounts
+
+    if args.command == "login" and not (sys.stdout.isatty() and sys.stdin.isatty()):
+        raise WatchlistError("请在本地终端执行 login，扫码信息只在终端显示")
+    os.umask(0o077)
+    PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = PROFILE.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise WatchlistError("同花顺会话目录必须由当前用户独占")
+    os.chdir(PROFILE)
+    with Path(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        session = Path("account.session")
+        exists = session_exists(session)
+        if args.command == "login":
+            if not thsdk.auth_qrcode() or not session_exists(session):
+                raise WatchlistError("扫码未生成可复用会话")
+            return {"status": "logged_in", "input_by": args.input_by}
+        if not exists:
+            raise WatchlistError("没有同花顺账号会话，请先运行 login")
+        # 固定版本在会话不可用时会借用临时账号，这里中止该分支。
+        _temporary_accounts.acquire_temporary_account = require_scan
+        if not thsdk.auth():
+            require_scan()
+        return run_command(args, thsdk)
+
+
+def main(argv=None):
+    parser = command_parser()
+    args = parser.parse_args(argv)
+    try:
+        if hasattr(args, "input_by") and not args.input_by.strip():
+            raise ValueError("--input-by 不能为空")
+        if hasattr(args, "code"):
+            args.code = full_code(args.code)
+        if getattr(args, "group_id", 1) <= 0:
+            raise ValueError("--group-id 必须是正整数")
+        if Path(sys.prefix) != RUNTIME:
+            python = RUNTIME / "bin/python"
+            if not python.is_file():
+                raise WatchlistError("同花顺专用 Python 环境未安装，见 README 的同花顺自选说明")
+            environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": "/tmp"}
+            os.execve(python, [str(python), "-I", str(Path(__file__).resolve()), *(argv or sys.argv[1:])], environment)
+
+        if metadata.version("thsdk") != SDK_VERSION:
+            raise WatchlistError(f"请安装已核验的 thsdk {SDK_VERSION}")
+        for variable in ("THS_USERNAME", "THS_PASSWORD", "THS_MAC", "THSDK_RUNTIME_PATH"):
+            os.environ.pop(variable, None)
+        if args.command == "check":
+            from thsdk._runtime import _RuntimeBridge
+
+            _RuntimeBridge()
+            result = {"status": "ready", "thsdk": SDK_VERSION}
+        else:
+            result = with_account(args)
+    except (WatchlistError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except Exception as exc:
+        # SDK 原始异常可能带会话信息，CLI 只展示类别。
+        print(f"同花顺操作未完成（{type(exc).__name__}），请检查连接、权限和登录会话", file=sys.stderr)
+        return 2
+    if args.command == "list" and not args.json:
+        print(f"拉取时间 {result['retrieved_at']}")
+        print(f"全局自选（{len(result['watchlist'])}）")
+        for stock in result["watchlist"]:
+            print(f"  {stock['code']} {stock['name']}".rstrip())
+        for group in result["groups"]:
+            print(f"[{group['id']}] {group['name']}（{len(group['securities'])}）")
+            for stock in group["securities"]:
+                print(f"  {stock['code']} {stock['name']}".rstrip())
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

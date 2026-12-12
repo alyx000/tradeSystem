@@ -32,6 +32,12 @@ SUPPORTED_SUFFIXES = {
 }
 IMAGE_SUFFIXES = SUPPORTED_SUFFIXES - {".pdf"}
 DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_TIMEOUT_SECONDS = 420
+DEFAULT_IMAGE_MAX_OUTPUT_TOKENS = 8192
+DEFAULT_PDF_MAX_OUTPUT_TOKENS = 32768
+DEFAULT_IMAGE_MAX_OUTPUT_CHARS = 20000
+DEFAULT_PDF_MAX_OUTPUT_CHARS = 200000
+CACHE_QUALITY_RULES_VERSION = 1
 DEFAULT_PROMPT = """请阅读这个交易相关图片或 PDF，并输出结构化结果。
 
 要求：
@@ -66,6 +72,10 @@ class PartialProcessingError(RuntimeError):
         self.results = results
         self.failures = failures
         super().__init__(f"{len(failures)} file(s) failed; see *.error.json")
+
+
+class GeminiOutputQualityError(RuntimeError):
+    """Raised when Gemini returns a technically successful but unusable result."""
 
 
 @dataclass(frozen=True)
@@ -122,6 +132,41 @@ def file_sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def gemini_output_limits(path: Path) -> tuple[int, int]:
+    if path.suffix.lower() in IMAGE_SUFFIXES:
+        return (
+            int(os.environ.get("DOCUMENT_INTAKE_IMAGE_MAX_OUTPUT_TOKENS", DEFAULT_IMAGE_MAX_OUTPUT_TOKENS)),
+            int(os.environ.get("DOCUMENT_INTAKE_IMAGE_MAX_OUTPUT_CHARS", DEFAULT_IMAGE_MAX_OUTPUT_CHARS)),
+        )
+    return (
+        int(os.environ.get("DOCUMENT_INTAKE_PDF_MAX_OUTPUT_TOKENS", DEFAULT_PDF_MAX_OUTPUT_TOKENS)),
+        int(os.environ.get("DOCUMENT_INTAKE_PDF_MAX_OUTPUT_CHARS", DEFAULT_PDF_MAX_OUTPUT_CHARS)),
+    )
+
+
+def validate_gemini_output(path: Path, text: str) -> None:
+    stripped = text.strip()
+    if len(stripped) < 40:
+        raise GeminiOutputQualityError(f"Gemini output too short ({len(stripped)} chars): {path}")
+
+    _, max_chars = gemini_output_limits(path)
+    if len(stripped) > max_chars:
+        raise GeminiOutputQualityError(
+            f"Gemini output too long ({len(stripped)} > {max_chars} chars), possible loop/hallucination: {path}"
+        )
+
+    if re.search(r"(.)\1{199,}", stripped, flags=re.DOTALL):
+        raise GeminiOutputQualityError(f"Gemini output contains a repeated-character loop: {path}")
+
+    lines = [re.sub(r"\s+", " ", line).strip() for line in stripped.splitlines() if line.strip()]
+    if len(lines) >= 12:
+        duplicate_ratio = 1 - (len(set(lines)) / len(lines))
+        if duplicate_ratio > 0.65:
+            raise GeminiOutputQualityError(
+                f"Gemini output has excessive repeated lines ({duplicate_ratio:.0%}): {path}"
+            )
 
 
 def source_fingerprint(path: Path) -> SourceFingerprint:
@@ -315,6 +360,9 @@ def metadata_payload(
         "structured_markdown": str(structured_path) if structured_path else None,
         "model": model or DEFAULT_MODEL if mode in {"gemini", "hybrid"} else None,
         "prompt_hash": prompt_hash(prompt) if mode in {"gemini", "hybrid"} else None,
+        "quality_rules_version": CACHE_QUALITY_RULES_VERSION,
+        "raw_sha256": file_sha256(raw_path) if raw_path and raw_path.is_file() else None,
+        "structured_sha256": file_sha256(structured_path) if structured_path and structured_path.is_file() else None,
     }
 
 
@@ -357,8 +405,24 @@ def completed_result(
             model,
             prompt,
         )
-        for key in ("source", "source_size", "source_mtime_ns", "source_sha256", "mode", "model", "prompt_hash"):
+        for key in (
+            "source",
+            "source_size",
+            "source_mtime_ns",
+            "source_sha256",
+            "mode",
+            "model",
+            "prompt_hash",
+            "quality_rules_version",
+            "raw_sha256",
+            "structured_sha256",
+        ):
             if existing.get(key) != expected.get(key):
+                return None
+        if mode in {"gemini", "hybrid"}:
+            try:
+                validate_gemini_output(path, structured_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, GeminiOutputQualityError):
                 return None
         return ProcessResult(
             source=path,
@@ -486,6 +550,7 @@ def run_gemini_document_understanding(
         full_prompt = prompt or DEFAULT_PROMPT
         if raw_text:
             full_prompt += "\n\n下面是本地抽取到的原文，作为辅助证据；请优先以文件视觉内容为准：\n" + raw_text[:30000]
+        max_output_tokens, _ = gemini_output_limits(path)
         payload = {
             "contents": [
                 {
@@ -496,7 +561,7 @@ def run_gemini_document_understanding(
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0, "maxOutputTokens": 65536},
+            "generationConfig": {"temperature": 0, "maxOutputTokens": max_output_tokens},
         }
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
@@ -505,10 +570,14 @@ def run_gemini_document_understanding(
             headers=api_key_headers(api_key, {"Content-Type": "application/json"}),
             method="POST",
         )
-        response = request_json(request, timeout=600)
+        response = request_json(
+            request,
+            timeout=int(os.environ.get("DOCUMENT_INTAKE_GEMINI_TIMEOUT_SECONDS", DEFAULT_GEMINI_TIMEOUT_SECONDS)),
+        )
         text = extract_gemini_text(response)
         if not text:
             raise RuntimeError(json.dumps(response, ensure_ascii=False)[:2000])
+        validate_gemini_output(path, text)
         return text
     finally:
         if not keep_remote_file and file_obj.get("name"):

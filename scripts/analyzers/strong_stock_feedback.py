@@ -438,23 +438,32 @@ def render_html(block, day, *, history=None):
         html += ['</tbody></table></div>']
     html.append('</details>')
     history_gap = None
+    down_gaps = []
     if history is not None:
         from analyzers.strong_stock_feedback_history import render_html as render_history
         fragment, history_gap = render_history(history)
         html.append(fragment)
+        if 'prior_limit_down' in history:
+            from services import review_prior_limit_down
+            down_html, down_gaps = review_prior_limit_down.render(history['prior_limit_down'], day)
+            html.append(down_html)
     html += ['</div>']
     gaps = ([description] if block['status'] not in {'complete','empty'} else []) + ([history_gap] if history_gap else [])
-    return '\n'.join(html), '；'.join(gaps) if gaps else None
+    return '\n'.join(html), '；'.join([*gaps, *down_gaps]) or None
 
 
 def html_signature(html, marker="data-strong-stock-feedback"):
     """只签名解析器实际遇到的模块；注释/script中的原文不能替代显示模块。"""
+    child_marker = {"data-strong-stock-feedback": "data-prior-limit-down-feedback",
+                    "data-index-repair": "data-due-market-conditions"}.get(marker)
     class Parser(HTMLParser):
         def __init__(self):
             super().__init__(convert_charrefs=True)
             self.blocks, self.active, self.depth = [], None, 0
 
         def handle_starttag(self, tag, attrs):
+            if self.active is None and child_marker in dict(attrs):
+                self.blocks.append([('orphan', child_marker)])
             if self.active is None and any(k == marker for k, _ in attrs):
                 self.active = []
                 self.blocks.append(self.active)

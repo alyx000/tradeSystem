@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sleep policy: 盘后只读观察任务，macOS 休眠期间错过可接受；不会唤醒机器补跑。 -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.alyx.tradesystem.bottom-rebreak</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/alyx/tradeSystem/deploy/launchd/bottom-rebreak-runner.sh</string>
+    </array>
+
+    <!-- 工作日 20:45：等待 20:00 post 落完 daily_basic/adj_factor 事实层，
+         并在 21:00 volume-watch 前留出约 15 分钟；真实 126 票 dry-run 2 分 44 秒。
+         本命令先用四个全市场日快照粗筛，再以两个 worker 验证短名单，
+         不与 22:45 的全量 pattern-scan 重叠。 -->
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>45</integer></dict>
+        <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>45</integer></dict>
+        <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>45</integer></dict>
+        <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>45</integer></dict>
+        <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>45</integer></dict>
+    </array>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/tradesystem-bottom-rebreak.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/tradesystem-bottom-rebreak.log</string>
+
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

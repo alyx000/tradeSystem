@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 from services.emotion_leader import constants as C
 from services.emotion_leader.tracking import annotate, load_tracking_calendar, open_dates, rank_key, tracking_view, should_archive
 from services.emotion_leader.history import discover_lifecycles, load_history
+from services.emotion_leader.height import load_current_height, current_height_from_payload
+from services.emotion_leader.recovery import read_recovered_limits
 from services.emotion_leader.metrics import fetch_metrics
 from services.emotion_leader.state import plan_incremental_refresh
 from services.emotion_leader.suspensions import load_suspensions, reconcile_suspensions
@@ -77,13 +79,28 @@ def run_daily(
     lookback_days: int = C.DEFAULT_LOOKBACK_DAYS,
     previous_report: dict | None = None,
     full_refresh: bool = False,
+    history_recovery_dir=None,
 ) -> dict:
-    history = load_history(conn, target_date, lookback_days=lookback_days)
+    history = load_history(conn, target_date, lookback_days=lookback_days,
+                           recovery_dir=history_recovery_dir)
+    current_height = load_current_height(conn, target_date)
+    if history_recovery_dir is not None and current_height["source_status"] != "complete":
+        try:
+            proof = read_recovered_limits(history_recovery_dir, target_date)
+            current_height = current_height_from_payload({
+                "date": target_date, "limit_up": {"stocks": proof["rows"]},
+            }, target_date)
+            current_height.update(recovered_at=proof["retrieved_at"], source_sha256=proof["source_sha256"],
+                                  source="tushare.xyz:limit_list_d:historical-recovery")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
     base = {
         "date": target_date,
         "generated_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds"),
         "lookback_days": lookback_days,
         "coverage": history["coverage"],
+        "current_height": current_height,
+        "recovered_sources": history.get("recovered_sources", []),
         "missing_dates": history["missing_dates"],
         "source_errors": list(history["errors"]),
         "definition": "非ST二连板自动发现；三板或当日连板高度前二自动晋级；复盘第5步人工核心合并",

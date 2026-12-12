@@ -90,6 +90,21 @@ def test_missing_quote_and_mapping_are_partial_not_zero():
     assert v['market']['up_count']==20 and set(v['sectors'])=={'未分类'}
 
 
+def test_legacy_delisted_sw_member_does_not_cancel_market_breadth():
+    q,b,st,sw=sources()
+    sw['T00018.SH']={'name':'上港集箱(退市)','sw_l2':'航运港口'}
+    v=m.calculate(q,b,st,sw,DAY,min_count=1)
+    assert v['status']=='complete' and v['market']==block()['market']
+    assert '航运港口' not in v['sectors']
+    # An unknown malformed membership, or a legacy code in actual quotes,
+    # remains a hard failure rather than silently weakening identity checks.
+    sw['T00018.SH']['name']='未核实名称'
+    assert m.calculate(q,b,st,sw,DAY,min_count=1)['status']=='source_failed'
+    sw['T00018.SH']['name']='上港集箱(退市)'
+    q[0]['ts_code']='T00018.SH'
+    assert m.calculate(q,b,st,sw,DAY,min_count=1)['status']=='source_failed'
+
+
 @pytest.mark.parametrize('field,value',[('market',{}),('rows',[]),('coverage',{}),('gaps','bad'),('status','ok')])
 def test_archive_tamper_is_rejected(field,value):
     v=block();v[field]=value
@@ -212,6 +227,10 @@ def test_collector_shares_full_quote_and_st_results_without_extra_quote_request(
     monkeypatch.setattr('analyzers.low_price_effect.collect_low_price_effect',low)
     monkeypatch.setattr(m,'collect',strength)
     monkeypatch.setattr('analyzers.ipo_effect.collect_ipo_effect',lambda *a,**kw:{'status':'source_failed'})
+    # 本测试只验证广度与低价模块共享来源，隔离其他独立采集链路。
+    monkeypatch.setattr('analyzers.sector_increment.collect',lambda *a,**kw:{'status':'source_failed'})
+    monkeypatch.setattr('analyzers.theme_launch.collect',lambda *a,**kw:{'status':'source_failed'})
+    monkeypatch.setattr('analyzers.strong_stock_feedback.collect',lambda *a,**kw:{'status':'source_failed'})
     monkeypatch.setattr('analyzers.StyleAnalyzer.analyze',lambda *a,**kw:{})
     monkeypatch.setattr('analyzers.NodeSignalAnalyzer.analyze',lambda *a,**kw:[])
     monkeypatch.setattr('analyzers.board_break_feedback.collect_board_break_feedback',lambda *a,**kw:{'status':'source_failed'})
@@ -291,7 +310,6 @@ def _visible_strength_html(fragment):
     return unescape(re.sub('<[^>]+>','',re.sub(r'<details\b.*?</details>','',fragment,flags=re.S)))
 
 
-
 def test_strength_visual_current_counts_and_stock_day_windows_stay_separate():
     conn,days=db()
     for i,d in enumerate(days):put(conn,d,block(d,50 if i%2 else 100))
@@ -308,7 +326,6 @@ def test_strength_visual_current_counts_and_stock_day_windows_stay_separate():
     assert 'role="img"' in fragment and '完整数值见近20开放日全市场表' in fragment
     assert report==before and r.render_markdown(report)==markdown and not gap
     conn.close()
-
 
 
 def test_strength_visual_breaks_lines_at_missing_days_and_labels_partial_coverage():
@@ -332,7 +349,6 @@ def test_strength_visual_breaks_lines_at_missing_days_and_labels_partial_coverag
     conn.close()
 
 
-
 def test_strength_visual_true_zero_is_a_point_but_no_history_has_no_chart():
     conn,days=db();q,b,st,sw=sources()
     for row in q:row.update(pct_chg=0.,close=100.)
@@ -348,7 +364,6 @@ def test_strength_visual_true_zero_is_a_point_but_no_history_has_no_chart():
     conn.close()
 
 
-
 def test_strength_visual_retains_both_complete_tables_and_closed_evidence():
     conn,_=db();report=m.history(conn,DAY,current=block())
     fragment,_=r.render_html(report,DAY)
@@ -360,7 +375,6 @@ def test_strength_visual_retains_both_complete_tables_and_closed_evidence():
     assert '<script' not in fragment and '<link' not in fragment
     with pytest.raises(ValueError):r.render_html(report,'2026-11-02')
     conn.close()
-
 
 
 def test_strength_points_expose_values_on_keyboard_focus_without_duplicate_title_text():
@@ -375,6 +389,7 @@ def test_strength_points_expose_values_on_keyboard_focus_without_duplicate_title
     assert '<title>近20开放日大涨大跌数量</title>' in fragment
     assert '<desc>' in fragment and '逐日数值可展开下方全市场表查看' in fragment
     conn.close()
+
 
 def test_halt_proof_requires_exact_day_and_no_quote():
     q, basic, st, mapping = sources()

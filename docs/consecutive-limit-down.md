@@ -1,6 +1,6 @@
 # 每个交易日盘后连续跌停个股数
 
-既有交易日20:00 `main.py post` 采集，在 `MarketCollector._enrich_limit_down_structure` 复用本次跌停名单，读取历史盘后归档与SSE交易日历。结果进入 `raw_data.consecutive_limit_down`，随原 `post-market.yaml` 与 `daily_market` 信封双写。盘后报告展示摘要及折叠名单；不新增任务、推送或业务表，不改历史归档。
+既有交易日20:00 `main.py post` 采集，在 `MarketCollector._enrich_limit_down_structure` 复用本次未复权日线与ST名单，按个股跌停价重建当日名单，读取历史盘后归档与SSE交易日历。结果进入 `raw_data.consecutive_limit_down`，随原 `post-market.yaml` 与 `daily_market` 信封双写。盘后报告展示摘要及折叠名单；不新增任务、推送或业务表，不改历史归档。
 
 ## 统计口径
 
@@ -13,14 +13,14 @@
 
 ## 来源范围和字段
 
-当前复用 `tushare:limit_list_d` / `akshare:stock_zt_pool_dtgc_em`。现有接口未提供全市场身份与分页覆盖证明，ST及北交所覆盖未核验，因此整个块标 `partial`，不宣称全市场完整。
+当前盘后使用 `tushare:daily+stk_limit`。校对事实日上市证券、收盘行情、当日跌停价、停牌及ST身份，按收盘等于跌停价生成名单。缺行情须有全天停牌证明，来源不齐记失败。向前核验优先读取价格核验过的归档，旧榜单或空档按该历史日期重取价格依据。仅在所需连续天数与边界完整时标 complete。旧版归档仍支持来源范围内的解释。
 
 | 字段 | 语义 |
 |---|---|
 | `count` | 当日来源名单内非ST连续≥2日数量；有待核非ST对象时为null |
 | `verified_count` | 已确认连续≥2日的非ST数量；来源/日历失败时为null |
 | `st_verified_count` | 已确认连续≥2日的ST数量，不代表完整ST总数 |
-| `market_count` | 全市场总数；当前覆盖未核验，保持null |
+| `market_count` | 已核对上市范围的非ST连续跌停数；名单未覆盖或连续数量待核时为null |
 | `rows` / `unknown_rows` | 已确认名单 / 连续性待核对象；含名称、代码、天数、精确标记、起始日、逐日证据 |
 | `evidence` / `calendar_days` | 原始逐日跌停名单 / 完整日历确认的开放日序列 |
 | `gaps` / `scope` | 来源覆盖和历史缺口；缺失不得补0 |

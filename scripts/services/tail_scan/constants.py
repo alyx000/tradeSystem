@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from services.concept_tags import CONTAINER_MAX_MEMBERS
+from utils.ma_position import MIN_LOOKBACK_NATURAL_DAYS
 
 # —— 筛选阈值（默认，可被 CLI --min-pct/--min-amount 覆盖）——
 DEFAULT_MIN_PCT = 7.0          # 涨幅 > 7%
@@ -12,7 +13,10 @@ IPO_NO_LIMIT_OPEN_DAYS = 5     # 上市后前 5 个开放日不套用常规涨�
 IPO_NO_LIMIT_MAX_NATURAL_DAYS = 30
 
 # —— 历史窗口 ——
-LOOKBACK_NATURAL_DAYS = 40     # 取历史日线的自然日窗口（够算 MA20 + 近5日涨幅 + 前高）
+LOOKBACK_NATURAL_DAYS = 40     # 原有指标窗口（MA20 + 近5日涨幅 + 前高）——切片口径，行为不变
+# 均线位置取数窗口：复用 utils 真源（由 FIB_MA_WINDOWS 推导，校准依据见该处注释）。
+# 一次拉长窗口再切片，不增加 provider 调用次数；原有指标仍吃 LOOKBACK_NATURAL_DAYS 切片。
+MA_POSITION_LOOKBACK_DAYS = MIN_LOOKBACK_NATURAL_DAYS
 GAIN_WINDOW = 5                # 近 N 日涨幅
 HIGH_WINDOW = 20               # 距前高回看交易日数
 TEACHER_LOOKBACK_DAYS = 7      # 老师观点回看自然日

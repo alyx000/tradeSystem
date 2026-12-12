@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.board_break_intraday import data, final_copy, llm, opening_comparison, service, store
+from services.board_break_intraday import data, eastmoney, llm, opening_comparison, service, store
 from providers.base import DataResult
 
 DAY='2026-11-12'
@@ -18,7 +18,7 @@ CODE='600715.SH'
 
 @pytest.fixture(autouse=True)
 def no_live_copy_generation(monkeypatch):
-    monkeypatch.setattr(final_copy, 'generate', lambda *args, **kwargs: (None, None))
+    monkeypatch.setattr(store.final_copy, 'generate', lambda *args, **kwargs: (None, None))
 
 
 def minutes(day=DAY,cutoff='09:40',price=10.5):
@@ -56,6 +56,51 @@ def test_minutes_reject_invalid(kind):
     if kind=='invalid_ohlc':rows[0]['high']=1
     if kind=='empty':rows=[]
     with pytest.raises(data.EvidenceError):data.normalize_minutes(rows,CODE,DAY,'09:40')
+
+
+def test_eastmoney_trends_fills_window_after_sina_and_tdx_fail(monkeypatch):
+    def closed_bar(stamp, lots=1):
+        return f'{stamp[:16]},10.50,10.50,10.50,10.50,{lots},{1050 * lots},10.50'
+
+    tail = data.expected_minutes(DAY, '14:50')
+    bars = ['2026-11-11 15:00,非目标日数据不用', closed_bar(DAY+' 09:30'),
+            *[closed_bar(t, lots=0 if t == tail[-1] else 1) for t in tail], closed_bar(DAY+' 14:51')]
+
+    def request(url, *, params, timeout, allow_redirects):
+        assert url == eastmoney.TRENDS_URL and params['secid'] == '1.600715' and not allow_redirects
+        assert timeout == eastmoney.TRENDS_TIMEOUT_SECONDS
+        return SimpleNamespace(status_code=200, content=b'raw', json=lambda: {
+            'rc': 0, 'data': {'code': CODE[:6], 'market': 1, 'trends': bars}})
+
+    def denied(*args):
+        raise data.EvidenceError('实时分钟权限不足')
+
+    monkeypatch.setattr(eastmoney.requests, 'get', request)
+    source = data.MarketSource.__new__(data.MarketSource)
+    source._tushare_minutes = denied
+    source.sina = SimpleNamespace(get_stock_minutes=lambda *args: DataResult(minutes(DAY, '14:50')[:-1], 'sina:1min'))
+    source.eastmoney = eastmoney
+    source.tdx = SimpleNamespace(get_stock_minutes=lambda *args, **kwargs: DataResult(
+        None, 'tdx:1min', error='非交易时段分钟'))
+    result = source.minutes(CODE, DAY, '14:50', 'live', realtime_diagnostic=True)
+    assert [row['time'] for row in result['rows']] == tail
+    assert result['source'] == eastmoney.TRENDS_SOURCE and result['excluded_rows'] == 2
+    assert result['rows'][0]['vol'] == 100 and result['rows'][0]['amount'] == 1050
+    assert result['rows'][-1]['vol'] == 0 and result['rows'][-1]['amount'] == 0
+    assert [row['source'] for row in result['attempts']] == ['tushare:rt_min_daily', 'sina:1min', 'tdx:1min']
+    assert result['raw_sha256'] and '原始响应SHA256=' in result['source_note']
+
+
+@pytest.mark.parametrize('code,market,day,error', [
+    ('600000', 1, DAY, '响应身份'), (CODE[:6], 0, DAY, '响应身份'),
+    (CODE[:6], 1, '2026-11-11', '未返回目标日'),
+])
+def test_eastmoney_trends_rejects_wrong_identity_or_stale_day(monkeypatch, code, market, day, error):
+    block = dict(code=code, market=market, trends=[day+' 09:31,10,10,10,10,1,1000,10'])
+    monkeypatch.setattr(eastmoney.requests, 'get', lambda *args, **kwargs: SimpleNamespace(
+        status_code=200, json=lambda: {'rc': 0, 'data': block}))
+    result = eastmoney.get_stock_trends(CODE, DAY)
+    assert not result.success and error in result.error
 
 
 @pytest.fixture

@@ -693,6 +693,8 @@ def _normalize_etf(records: list) -> list[dict]:
     for row in records or []:
         out.append({
             "code": row.get("code"), "name": row.get("name"),
+            "as_of_date": row.get("as_of_date"), "prev_date": row.get("prev_date"),
+            "is_lagged": row.get("is_lagged"),
             "total_shares_billion": row.get("total_shares_billion")
             if _finite_num(row.get("total_shares_billion")) else None,
             "shares_change_billion": row.get("shares_change_billion")

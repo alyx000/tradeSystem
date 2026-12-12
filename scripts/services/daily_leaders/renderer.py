@@ -29,6 +29,7 @@ KNOWN_LLM_FAILURE_REASONS = {
     "nonzero_exit",
     "quota_exhausted",
     "timeout",
+    "teacher_context_in_judgement",
     "unknown_error",
 }
 CANDIDATE_LIMIT_FIELDS = {
@@ -64,6 +65,37 @@ def _plain_evidence(value: Any) -> str:
     for char in ("\\", "`", "*", "_", "[", "]", "!"):
         text = text.replace(char, "\\" + char)
     return text
+
+
+def _render_evidence_details(item: dict[str, Any], *, include_teacher: bool = True) -> list[str]:
+    lines = []
+    teacher = item.get("teacher_evidence")
+    if include_teacher and isinstance(teacher, dict):
+        lines.append(f"- 老师观点范围：个股 {_plain_evidence(teacher.get('stock_status'))}；板块 {_plain_evidence(teacher.get('sector_status'))}")
+        for row in teacher.get("evidence") or []:
+            note = row.get("note") or {}
+            scope = "个股" if row.get("scope") == "stock" else "板块"
+            quote = row.get("quote") or "仅来源标签匹配，无对应正文原句"
+            lines.append(f"  - [老师观点] {scope}／{_plain_evidence(row.get('status'))} · "
+                         f"{_plain_evidence(note.get('date') or '日期缺失')} · "
+                         f"{_plain_evidence(note.get('teacher_name'))} · teacher_notes#{_plain_evidence(note.get('id'))}：{_plain_evidence(quote)}")
+    card = item.get("role_evidence")
+    if isinstance(card, dict):
+        capacity = card.get("capacity") or {}
+        complete = capacity.get("status") == "complete"
+        own_amount = capacity.get("amount_yi")
+        max_amount = capacity.get("max_amount_yi")
+        own_label = f"{own_amount} 亿" if own_amount is not None else "待核"
+        max_label = f"{max_amount} 亿" if max_amount is not None else "待核"
+        tie_label = ("最高额并列" if capacity.get("tied") else "最高额未并列") if complete else "并列状态待核"
+        max_scope = "候选最高" if complete else "已知样本最高"
+        lines.append(f"- 比较范围：[事实] 同板块已准入候选 {card.get('peer_count')} 只；不代表全板块覆盖。")
+        lines.append(f"- 容量对照：[事实] 本票 {own_label}／{max_scope} {max_label}；"
+                     f"{tie_label}；{'覆盖完整' if complete else '覆盖有缺口'}。")
+        lines.append("- 趋势证据：未计算，缺少可核验的多日日线证据。")
+    if item.get("role_evidence_gap"):
+        lines.append(f"- 属性证据缺口：[判断] {_plain_evidence(item['role_evidence_gap'])}")
+    return lines
 
 
 def _render_candidate_limit(candidate_limit: dict[str, Any]) -> str:
@@ -242,12 +274,13 @@ def render_markdown(proposal: dict[str, Any], *, compact: bool = False) -> str:
                 "> 候选依据：[判断] 历史最票仅作身份与曾入选对照，不独立产生当日候选；须重新命中当日复盘预填、涨幅强度或资金流领涨。",
             ]
         )
+    evidence_version = candidate_policy.get("evidence_version") if isinstance(candidate_policy, dict) else None
     lines.extend(
         [
             "",
             ("> 属性口径：[判断] 容量领先仅为同板块已准入候选内比较，不代表全板块第一；多日趋势未计算，不授予趋势中军。"
-             if compact and isinstance(candidate_policy, dict) and candidate_policy.get("evidence_version") == 1 else
-             "> 属性口径：[判断] 确定性兜底的“趋势中军”仅指同板块候选中的成交额容量领先，未验证趋势形态；仍需人工确认。"),
+             if evidence_version == 1 else
+             "> 旧版属性口径：[判断] 确定性兜底的“趋势中军”仅指同板块候选中的成交额容量领先，未验证趋势形态；仍需人工确认。"),
         ]
     )
     candidate_limit = proposal.get("candidate_limit") if isinstance(proposal.get("candidate_limit"), dict) else {}
@@ -297,8 +330,7 @@ def render_markdown(proposal: dict[str, Any], *, compact: bool = False) -> str:
                     llm_role,
                     attribute_type,
                 )
-                if role in LEADER_ROLES or (compact and role == "容量领先"
-                    and isinstance(candidate_policy, dict) and candidate_policy.get("evidence_version") == 1)
+                if role in LEADER_ROLES
             ),
             "未注明",
         )
@@ -381,11 +413,12 @@ def render_markdown(proposal: dict[str, Any], *, compact: bool = False) -> str:
                 f"- 清晰度：{clarity}",
                 f"- 位置：{position}",
                 f"- 新候选：{is_new}",
-                f"- 老师观点对照：{teacher_alignment}",
+                *([] if teacher_context_only else [f"- 老师观点对照：{teacher_alignment}"]),
             ]
         )
         if legacy_attribute:
             lines.append(f"- 历史属性：{legacy_attribute}")
+        lines.extend(_render_evidence_details(item, include_teacher=not teacher_context_only))
         if llm_rank and llm_display_role:
             lines.append(f"- LLM裁判：[判断] 排序 {llm_rank} / 最票属性 {llm_display_role}")
         elif llm_rank:
@@ -433,6 +466,18 @@ def render_markdown(proposal: dict[str, Any], *, compact: bool = False) -> str:
             else:
                 lines.extend(["", f"### 观察：{stock}｜{sector}",
                               "- 状态：[判断] 备选", f"- 降级原因：[判断] {reason}"])
+                lines.extend(_render_evidence_details(item, include_teacher=not teacher_context_only))
+
+    if teacher_context_only and not compact:
+        lines.extend(["", "## 老师观点对照（不参与评选）", "",
+                      "> 以下资料在名单确定后附加，仅供查阅；提及与否不影响排序、属性或风险标签。"])
+        comparison = proposal.get("teacher_comparison") or {}
+        if comparison.get("status") != "complete":
+            lines.append("- 对照资料缺失或读取失败，保留市场事实评选结果。")
+        else:
+            for item in comparison.get("items") or []:
+                lines.append(f"\n### {_plain_evidence(item.get('stock'))}｜{_plain_evidence(item.get('sector'))}")
+                lines.extend(_render_evidence_details(item))
 
     hithink_comp = proposal.get("hithink_comparison")
     if isinstance(hithink_comp, dict) and hithink_comp.get("items") and not compact:

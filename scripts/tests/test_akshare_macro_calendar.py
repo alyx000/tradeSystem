@@ -37,19 +37,20 @@ def test_single_day_empty_dataframe_is_healthy_empty():
     assert result.data == []
 
 
-def test_range_fails_closed_when_any_day_source_fails():
-    provider = _provider()
-    provider.get_macro_calendar = MagicMock(side_effect=[
-        DataResult(data=[], source="pytest"),
-        DataResult(data=None, source="pytest", error="source down"),
-        DataResult(
-            data=[{"event": "美国GDP", "time": "20:30"}],
-            source="pytest",
-        ),
-    ])
+def test_range_uses_verified_public_source(monkeypatch):
+    payload = {"events": [], "receipt": {"status": "complete", "covered_dates": ["2026-09-08"]}}
+    fetch = MagicMock(return_value=payload)
+    monkeypatch.setattr("providers.macro_calendar_source.fetch_calendar_range", fetch)
+    result = _provider().get_macro_calendar_range("2026-09-08", "2026-09-08")
+    assert result.success
+    assert result.data == payload
+    assert result.source == "wallstreetcn:macrodatas"
+    fetch.assert_called_once_with("2026-09-08", "2026-09-08")
 
-    result = provider.get_macro_calendar_range("2026-07-29", "2026-07-31")
 
-    assert result.success is False
-    assert result.data is None
+def test_calendar_range_rejects_invalid_source_receipt(monkeypatch):
+    fetch = MagicMock(side_effect=ValueError("2026-07-30 覆盖缺失"))
+    monkeypatch.setattr("providers.macro_calendar_source.fetch_calendar_range", fetch)
+    result = _provider().get_macro_calendar_range("2026-07-29", "2026-07-31")
+    assert not result.success and result.data is None
     assert "2026-07-30" in result.error

@@ -33,7 +33,7 @@ def _windows(raw: str) -> tuple[int, ...]:
     except ValueError as exc:
         raise argparse.ArgumentTypeError("必须为逗号分隔正整数") from exc
     if len(values) < 2 or any(v <= 0 for v in values):
-        raise argparse.ArgumentTypeError("必须至少提供两条正整数均量线,如 5,10")
+        raise argparse.ArgumentTypeError("必须至少提供两条正整数均额线,如 5,13")
     return values
 
 
@@ -44,7 +44,7 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     daily = sub.add_parser("daily", help="尾盘实时扫描并输出观察清单")
     daily.add_argument("--date", default=None, help="交易日 YYYY-MM-DD（只能是上海当日，默认今天）")
     daily.add_argument("--windows", type=_windows, default=C.DEFAULT_AMOUNT_WINDOWS,
-                       help="成交额均线周期，逗号分隔（默认 5,10）")
+                       help="成交额均线周期，逗号分隔（默认 5,13）")
     daily.add_argument("--top-n", type=_positive_int, default=C.DEFAULT_TOP_N,
                        help=f"最多展示数量（默认 {C.DEFAULT_TOP_N}）")
     daily.add_argument("--leader-lookback-days", type=_positive_int, default=C.DEFAULT_LEADER_LOOKBACK_DAYS,

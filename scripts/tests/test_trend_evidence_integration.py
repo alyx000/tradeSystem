@@ -107,3 +107,33 @@ def test_evidence_card_coverage_cap_is_visible(monkeypatch):
     assert result["research_coverage"]["not_collected"] == ["600012", "600013"]
     assert all(r["last_seen_date"] == "2026-07-29" for r in pool.list_pool(conn))  # 缺行情不能靠新证据推进日期。
     conn.close()
+
+
+def test_ma_uses_available_history_below_cluster_threshold():
+    from datetime import date, timedelta
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    init_schema(conn)
+    day = "2026-07-30"
+    pool.record(conn, code="600000", name="测试证券", sw_l2="半导体",
+                first_limit_date="2026-07-28", date="2026-07-29")
+    history = [dict(bars()[0], trade_date=(date(2026, 7, 1) - timedelta(days=i)).isoformat())
+               for i in range(80, 0, -1)] + bars()
+    requests = []
+
+    class Registry:
+        def call(self, method, *args):
+            data = {"get_limit_up_list": {"stocks": []}, "get_market_daily_changes": [],
+                    "get_stock_sw_industry_map": {"600000.SH": {"sw_l2": "半导体"}},
+                    "get_stock_daily_range": history}
+            if method == "get_stock_adj_factor_range":
+                requests.append(args)
+                data[method] = [dict(trade_date=b["trade_date"], adj_factor=1)
+                                for b in history if args[1] <= b["trade_date"] <= args[2]]
+            return SimpleNamespace(success=method in data, data=data.get(method), source="tushare:daily", error=None)
+
+    scanner.run_daily(conn, Registry(), day, main_line="l2")
+    snapshot = pool.get_active(conn, "600000")["last_signal"]["ma_position"]
+    assert len(requests) == 1 and requests[0][1] <= history[0]["trade_date"]
+    assert snapshot["ma5"]["value"] is not None and snapshot["ma144"]["value"] is None
+    conn.close()

@@ -159,13 +159,17 @@ def _compact(report, receipt, wanted, day):
     return slot, sample
 
 
-def batches(root, day, wanted):
+def batches(root, day, wanted, slots=None):
     by_slot, gaps = defaultdict(list), []
     folder = root / day
     for path in sorted(p for p in folder.glob('*') if p.is_dir()):
         report = None
         try:
             receipt = json.loads((path/'receipt.json').read_bytes())
+            if slots is not None and receipt.get('scheduled_at'):
+                stamp = datetime.fromisoformat(receipt['scheduled_at'])
+                if stamp.hour * 60 + stamp.minute not in slots:
+                    continue
             report = read_report(path, receipt)
             if (report.get('snapshot') or {}).get('interval_minutes') == 5:
                 continue
@@ -225,44 +229,97 @@ def point(members, halted, old, current):
                 price_status='complete' if len(prices)==eligible and prices else 'partial')
 
 
-def build(conn, root, day, input_by, now=None):
+def board_width(members, sample, ceilings, book_rows):
+    from utils.price_limit import limit_pct_for
+    from decimal import Decimal, ROUND_HALF_UP
+    out = {}
+    for code, name in members.items():
+        band = limit_pct_for(code, name)
+        if band not in (10, 20, 30):
+            continue
+        row = out.setdefault(str(int(band)), dict(expected=0, verified=0, at_limit=[], confirmed_queue=[],
+                                                   queue_unknown_at_limit=[], strongest_below_limit=[]))
+        row['expected'] += 1
+        q, limit = sample['stocks'].get(code), ceilings.get(code)
+        if not q or not limit:
+            continue
+        expected = (Decimal(str(q['pre_close'])) * (1+Decimal(str(band))/100)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+        if Decimal(str(limit)) != expected or q['price'] > limit:
+            continue
+        row['verified'] += 1
+        if q['price'] == limit:
+            row['at_limit'].append(code)
+            b = book_rows.get(code, {})
+            queue_amount = b.get('buy_queue_amount_yuan')
+            if (b.get('quote_at') == q['quote_at'] and b.get('up_limit') == limit
+                    and isinstance(queue_amount, (int,float)) and not isinstance(queue_amount,bool) and queue_amount > 0):
+                row['confirmed_queue'].append(code)
+            else:
+                row['queue_unknown_at_limit'].append(code)
+        elif band == 20:
+            row['strongest_below_limit'].append(dict(code=code, pct=round(100*(q['price']/q['pre_close']-1), 3)))
+    for r in out.values():
+        r['strongest_below_limit'] = sorted(r['strongest_below_limit'], key=lambda x:-x['pct'])[:5]
+    return out
+
+
+def build(conn, root, day, input_by, now=None, *, freeze=False, live_slot=None, roster=None):
     now = (now or datetime.now(TZ)).astimezone(TZ)
     result = dict(schema=SCHEMA, trade_date=day, input_by=input_by, status='source_failed',
                   groups={}, requested=[], batches=[], gaps=[], overlap={})
     cal = calendar(conn, day)
-    if not cal['is_open'] or day > now.date().isoformat() or (day == now.date().isoformat() and now.hour < 15):
+    if not cal['is_open'] or day > now.date().isoformat() or (day == now.date().isoformat() and now.hour < 15 and not freeze and live_slot is None):
         result.update(status='skipped', gaps=['休市或本日尚未收盘'])
         return result
     prior = result['previous_date'] = cal['previous']
-    cutoff = datetime.fromisoformat(day+'T09:30:00+08:00')
-    try:
-        entry, _, _ = load_entry_before(root/'data/handwritten-review'/prior, cutoff)
-        meta = entry['meta']
-        requests, basis = tracked._requests(entry)
-        selection = {k: meta[k] for k in ('date', 'recorded_at', 'source_sha256', 'supplement_sha256')}
-        if selection['date'] != prior:
-            raise ValueError('前夜选题日期不符')
-    except ERRORS as exc:
-        result['gaps'].append(f'前夜选题未核验：{exc}')
-        return result
-    result['selection'] = dict(selection, basis=basis, requests=requests)
-    if not requests:
-        result['status'] = 'empty'
-        return result
+    if roster is not None:
+        if (not _checked(roster) or roster.get('trade_date') != day or roster.get('previous_date') != prior
+                or roster.get('purpose') != 'preopen_members' or roster.get('status') not in ('complete','partial','empty')):
+            raise ValueError('冻结名单日期、状态或摘要无效')
+        result.update({k:roster[k] for k in ('requested','groups','selection','gaps')})
+        result['roster_sha256'] = roster['sha256']
+        if roster['status'] == 'empty':
+            return dict(result, status='empty')
+    else:
+        cutoff = min(now, datetime.fromisoformat(day+'T09:15:00+08:00'))
+        try:
+            entry, _, _ = load_entry_before(root/'data/handwritten-review'/prior, cutoff)
+            meta = entry['meta']
+            requests, basis = tracked._requests(entry)
+            selection = {k: meta[k] for k in ('date', 'recorded_at', 'source_sha256', 'supplement_sha256')}
+            if selection['date'] != prior:
+                raise ValueError('前夜选题日期不符')
+        except ERRORS as exc:
+            result['gaps'].append(f'前夜选题未核验：{exc}')
+            return result
+        result['selection'] = dict(selection, basis=basis, requests=requests)
+        if not requests:
+            result['status'] = 'empty'
+            return result
+        groups = result['groups']
+        try:
+            raw, source = previous_archive(conn, prior, cutoff)
+            result['membership_archive'] = source
+            result['requested'], official = concept_groups(raw, prior, requests, cutoff)
+            groups.update(official)
+        except ERRORS as exc:
+            result['gaps'].append(f'前一开放日的概念成员来源无法核验：{exc}')
+        if len(requests) != sum(r['status']=='verified' for r in result['requested']):
+            result['gaps'].append('部分事前题材的概念身份或前一开放日完整成员缺失')
+        try:
+            if basis == 'handwritten_theme_table':
+                from services.course_theme_roster import table_groups
+                groups.update(table_groups(conn, prior, cutoff, entry, selection))
+            elif freeze:
+                from services.course_theme_roster import earlier_named_groups
+                groups.update(earlier_named_groups(conn, prior, cutoff, entry, selection, requests))
+            else:
+                groups.update(named_groups(root/'data/reports/course-core-minutes'/(day+'.json'), day, prior, datetime.fromisoformat(day+'T09:30:00+08:00'), selection))
+        except ERRORS as exc:
+            result['gaps'].append(str(exc))
     groups = result['groups']
-    try:
-        raw, source = previous_archive(conn, prior, cutoff)
-        result['membership_archive'] = source
-        result['requested'], official = concept_groups(raw, prior, requests, cutoff)
-        groups.update(official)
-    except ERRORS as exc:
-        result['gaps'].append(f'前一开放日的概念成员来源无法核验：{exc}')
-    if len(requests) != sum(r['status']=='verified' for r in result['requested']):
-        result['gaps'].append('部分事前题材的概念身份或前一开放日完整成员缺失')
-    try:
-        groups.update(named_groups(root/'data/reports/course-core-minutes'/(day+'.json'), day, prior, cutoff, selection))
-    except ERRORS as exc:
-        result['gaps'].append(str(exc))
+    if freeze:
+        return dict(result, status=('partial' if result['gaps'] else 'complete') if groups else 'source_failed')
     shared = defaultdict(list)
     for key, group in groups.items():
         for code in group['members']:
@@ -271,18 +328,41 @@ def build(conn, root, day, input_by, now=None):
     result['unique_members'] = len(shared)
     halted = load_suspensions(conn, day)
     result['verified_full_day_halt_evidence'] = {c: halted[c] for c in shared if c in halted}
-    samples, gaps = batches(root/'data/reports/intraday-events', day, set(shared))
+    wanted_slots = None if live_slot is None else {live_slot, live_slot-10}
+    samples, gaps = batches(root/'data/reports/intraday-events', day, set(shared), wanted_slots) if wanted_slots else batches(root/'data/reports/intraday-events', day, set(shared))
+    display_slots = sorted(i for i in samples if live_slot is None or i == live_slot)
     result['gaps'].extend(gaps)
     result['batches'] = [dict(slot=f'{i//60:02d}:{i%60:02d}', **{k:s[k] for k in ('captured_at','batch','sha256','source')})
-                         for i,s in sorted(samples.items())]
-    result['missing_slots'] = [f'{i//60:02d}:{i%60:02d}' for i in SLOTS if i not in samples]
+                         for i in display_slots for s in [samples[i]]]
+    result['missing_slots'] = [f'{i//60:02d}:{i%60:02d}' for i in (SLOTS if live_slot is None else [live_slot]) if i not in samples]
+    from services.intraday_events.limit_down_book import _read
+    base = root/'data/reports/limit-up-orderbook'
+    try:
+        reference = _read(base/'references'/(day+'.json'), day) or {}
+        book = _read(base/(day+'.json'), day) or {}
+    except ERRORS:
+        reference, book = {}, {}
+    ceilings = reference.get('ceilings', {})
+    if not ceilings or not book:
+        result['gaps'].append('逐股当日限价或同批封单盘口证据缺失')
+    books = {b['batch']:b for b in book.get('batches', [])}
+    result['board_width_sources'] = dict(references_sha256=digest(reference) if reference else None, orderbook_sha256=digest(book) if book else None)
     for group in groups.values():
-        group['series'] = [point(group['members'], halted, samples.get(i-10), s) for i,s in sorted(samples.items())]
-    partial_point = any(p['price_status'] != 'complete' or
+        series = group['series'] = []
+        for i in display_slots:
+            snap = samples[i]
+            p = point(group['members'], halted, samples.get(i-10), snap)
+            batch = books.get(snap['batch'], {})
+            p['board_width'] = board_width(group['members'], snap, ceilings,
+                                          batch.get('rows', {}) if batch.get('report_sha256') == snap['sha256'] else {})
+            p['board_width_status'] = 'complete' if p['board_width'] and all(
+                r['expected']==r['verified'] and not r['queue_unknown_at_limit'] for r in p['board_width'].values()) else 'partial'
+            series.append(p)
+    partial_point = any(p['price_status'] != 'complete' or p['board_width_status'] != 'complete' or
                         (i not in (SLOTS[0], SLOTS[12]) and p['full_amount_delta_yuan'] is None)
-                        for g in groups.values() for i, p in zip(sorted(samples), g['series']))
+                        for g in groups.values() for i, p in zip(display_slots, g['series']))
     result['status'] = 'partial' if result['gaps'] or result['missing_slots'] or not groups or partial_point else 'complete'
-    if not samples:
+    if not display_slots:
         result['status'] = 'source_failed'
         result['gaps'].append('当日无可核验的十分钟快照')
     return result

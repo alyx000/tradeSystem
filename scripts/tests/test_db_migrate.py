@@ -848,3 +848,22 @@ def test_fresh_v39_factor_score_schema_has_columns_indexes_and_append_only_trigg
         "trg_factor_score_requests_no_update",
         "trg_factor_score_requests_no_delete",
     } <= triggers
+
+
+def test_ma_columns_backfilled_on_old_market_timing_table(tmp_path):
+    """老 market_timing_signal（无 ma_state_json/ma_events_json）经 migrate → 版本无关兜底补列。"""
+    conn = get_connection(tmp_path / "old_mt.db")
+    migrate(conn)
+    # 模拟老表：重建为缺两列的最小结构（版本号保持最新 → 走版本无关兜底而非版本门）
+    conn.execute("DROP TABLE market_timing_signal")
+    conn.execute(
+        "CREATE TABLE market_timing_signal ("
+        "trade_date TEXT NOT NULL, index_code TEXT NOT NULL, fractal_status TEXT, "
+        "PRIMARY KEY (trade_date, index_code))"
+    )
+    conn.commit()
+
+    migrate(conn)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(market_timing_signal)").fetchall()}
+    assert {"ma_state_json", "ma_events_json"} <= cols
+    conn.close()

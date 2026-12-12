@@ -1,4 +1,4 @@
-"""CLI: 大盘择时观察（斐波那契变盘点 + 底分型，盘后 EOD 只读派生信号）。
+"""CLI: 大盘择时观察（斐波那契变盘点 + 日线底分型，盘后 EOD 只读派生信号）。
 
   market-timing daily    [--date] [--pivot-index CODE --pivot-date DATE] [--no-push] [--dry-run]
   market-timing signals  [--date] [--index CODE] [--limit N] [--json]
@@ -26,7 +26,7 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
-    mt = subparsers.add_parser("market-timing", help="大盘择时观察(变盘点+底分型)")
+    mt = subparsers.add_parser("market-timing", help="大盘择时观察(变盘点+日线底分型)")
     sub = mt.add_subparsers(dest="market_timing_command")
 
     daily = sub.add_parser("daily", help="扫描+落库+渲染+推钉钉")

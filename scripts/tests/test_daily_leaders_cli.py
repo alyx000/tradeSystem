@@ -25,6 +25,8 @@ def test_parse_propose():
         "--no-llm",
         "--max-candidates",
         "12",
+        "--input-by",
+        "USER",
     ])
     assert args.command == "daily-leaders"
     assert args.daily_leaders_command == "propose"
@@ -32,6 +34,7 @@ def test_parse_propose():
     assert args.push is True
     assert args.no_llm is True
     assert args.max_candidates == 12
+    assert args.input_by == "USER"
 
 
 def test_parse_propose_defaults_to_hard_cap():

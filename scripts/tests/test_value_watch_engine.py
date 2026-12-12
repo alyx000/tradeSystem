@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime
 
 from services.value_watch import engine
-from services.value_watch.config import LOGIC_VERSION
+from services.value_watch.config import BASIS_WINDOW, KEY_VERSIONS
 
 
 def _series(*closes, start="2026-01-05"):
@@ -30,20 +30,47 @@ def test_drawdown_crossing_creates_enter_event():
     enters = [e for e in events if e.kind == "enter"]
     assert len(enters) == 1
     ev = enters[0]
-    assert ev.key.startswith(f"v{LOGIC_VERSION}:drawdown:801780.SI:10:")
+    assert ev.key.startswith(f"v{KEY_VERSIONS['drawdown']}:drawdown:801780.SI:10:")
     assert ev.active
     assert snap["current_drawdown_pct"] >= 10
 
 
 def test_drawdown_two_episodes_after_recross():
-    # 16%→12%→7%→11%：修复(7% < 10-2 迟滞线)后再穿越 → 两个 10 档 episode + 一个 exit
-    closes = _series(*([100] * 3 + [84, 88, 93, 89]))
+    # 16%→12%→创新高(基准刷新)→11%：修复且基准换人后再穿越 → 两 episode + 一 exit
+    closes = _series(*([100] * 3 + [84, 88, 101, 90]))
     snap, events = engine.drawdown_events("X", closes, [10])
     enters = [e for e in events if e.kind == "enter"]
     exits = [e for e in events if e.kind == "exit"]
     assert len(enters) == 2 and len(exits) == 1
     assert exits[0].parent_key == enters[0].key
     assert not enters[0].active and enters[1].active   # 第一个已结束,第二个进行中
+
+
+def test_drawdown_exit_requires_basis_refresh():
+    """基准刷新门（用户 2026-07-25 采纳）：回撤读数变浅但滚动高点仍是进入时那个，
+    不算本轮结束——实证 2025-11-11 判离开、22 个交易日后 2025-12-10 又进入，
+    中间最浅仅 7.14%，板块从未脱离该轮回撤却被拆成两个 episode。"""
+    # dd: 16% → 5%（远低于迟滞线 8%）但基准恒为首日 100 未被超越 → 不得 exit
+    closes = _series(*([100] * 3 + [84, 95]))
+    _, events = engine.drawdown_events("X", closes, [10])
+    enters = [e for e in events if e.kind == "enter"]
+    assert len(enters) == 1 and enters[0].active
+    assert [e for e in events if e.kind == "exit"] == []
+
+
+def test_drawdown_exit_when_basis_rolls_out_of_window():
+    """基准刷新门有界：旧高点滚出 BASIS_WINDOW 后基准必然换人，episode 可正常关闭
+    （否则 dd 长期 <8% 的 episode 会永挂）。"""
+    # 首日 100 冲高后横在 95：dd=5% 一直 <8%，但基准锁在首日；
+    # 待首日滚出 120 交易日窗口，基准换成 95 → dd=0 且基准已刷新 → exit
+    closes = _series(*([100, 84] + [95] * (BASIS_WINDOW + 5)))
+    _, events = engine.drawdown_events("X", closes, [10])
+    exits = [e for e in events if e.kind == "exit"]
+    assert len(exits) == 1
+    # 恰好在首日滚出窗口那天关闭：早一天基准仍锁首日,门不开
+    assert exits[0].occurred_date == closes[BASIS_WINDOW]["date"]
+    assert exits[0].facts["entry_basis_date"] == closes[0]["date"]
+    assert exits[0].facts["recovered_basis_date"] != closes[0]["date"]
 
 
 def test_drawdown_hysteresis_no_boundary_chatter():
@@ -73,7 +100,8 @@ def test_drawdown_same_day_two_buckets():
 
 
 def test_drawdown_exit_occurred_on_recovery_day():
-    closes = _series(*([100] * 3 + [88, 93]))   # 12% → 7%(低于迟滞线 8%)修复
+    # 12% → 创新高 101(基准刷新)且 dd=0 低于迟滞线 → 当日 exit
+    closes = _series(*([100] * 3 + [88, 101]))
     _, events = engine.drawdown_events("X", closes, [10])
     ex = [e for e in events if e.kind == "exit"][0]
     assert ex.occurred_date == closes[-1]["date"]
@@ -160,7 +188,7 @@ def test_scarcity_signal_fires_and_key_shape():
     snap, events = engine.scarcity_replay("600436.SH", _signal_weeks())
     signals = [e for e in events if e.kind == "enter"]
     assert signals, "构造序列应触发 signal"
-    assert signals[0].key.startswith(f"v{LOGIC_VERSION}:scarcity_signal:600436.SH:")
+    assert signals[0].key.startswith(f"v{KEY_VERSIONS['scarcity']}:scarcity_signal:600436.SH:")
     assert snap["state"] == "signaled"
     assert signals[-1].active
 
@@ -193,5 +221,60 @@ def test_scarcity_two_week_invalidate_then_resignal_new_key():
     snap, events = engine.scarcity_replay("600436.SH", weeks)
     exits = [e for e in events if e.kind == "exit"]
     assert len(exits) == 1
-    assert exits[0].parent_key.startswith(f"v{LOGIC_VERSION}:scarcity_signal:")
+    assert exits[0].parent_key.startswith(f"v{KEY_VERSIONS['scarcity']}:scarcity_signal:")
     assert snap["state"] == "watching"
+
+
+# ── 事件键族版本隔离（门2 2026-07-25 high finding） ─────────────
+
+def _all_family_events():
+    """三族各产出至少一个事件，用于键前缀对照。"""
+    _, dd = engine.drawdown_events("X", _series(*([100] * 3 + [84])), [10])
+    _, ladder = engine.ladder_events("K", "N", 9.0, _series(*[9.0, 10.5]))
+    _, scarcity = engine.scarcity_replay("600436.SH", _signal_weeks())
+    assert dd and ladder and scarcity, "用例前提：三族都应产出事件"
+    return {"drawdown": dd, "ladder": ladder, "scarcity": scarcity}
+
+
+def test_event_key_prefix_follows_own_family_version():
+    for family, evs in _all_family_events().items():
+        want = f"v{KEY_VERSIONS[family]}:"
+        assert all(e.key.startswith(want) for e in evs), family
+
+
+def test_bumping_one_family_leaves_other_families_keys_untouched(monkeypatch):
+    """核心不变量：改一族口径 bump 其版本时，另两族键必须逐字不变——否则历史账本
+    压不住它们，永久 active 的 ladder enter 与 signaled 期间的 scarcity signal
+    会被当新事件重推钉钉（全局单一版本时的真实缺陷，本用例即其回归）。"""
+    before = {f: [e.key for e in evs] for f, evs in _all_family_events().items()}
+
+    for bumped in ("drawdown", "ladder", "scarcity"):
+        patched = dict(KEY_VERSIONS)
+        patched[bumped] += 1
+        monkeypatch.setattr(engine, "KEY_VERSIONS", patched)
+        after = {f: [e.key for e in evs] for f, evs in _all_family_events().items()}
+        for family in before:
+            if family == bumped:
+                assert after[family] != before[family], f"{bumped} 自身键应随 bump 变化"
+            else:
+                assert after[family] == before[family], f"bump {bumped} 污染了 {family}"
+        monkeypatch.undo()
+
+
+def test_legacy_ledger_suppresses_unbumped_families_after_drawdown_bump(monkeypatch):
+    """端到端回归：drawdown 单独 bump 后，历史账本（含 bump 前全部三族键）
+    仍须压住未改口径的 ladder/scarcity，只让 drawdown 重新评价。"""
+    from services.value_watch import notify
+
+    legacy = {e.key for evs in _all_family_events().values() for e in evs}
+
+    patched = dict(KEY_VERSIONS)
+    patched["drawdown"] += 1
+    monkeypatch.setattr(engine, "KEY_VERSIONS", patched)
+    now = _all_family_events()
+
+    unchanged = now["ladder"] + now["scarcity"]
+    assert notify.select_candidates(unchanged, legacy) == []
+    # 唯一被重新评价的是 drawdown 族
+    assert notify.select_candidates(now["drawdown"], legacy) == [
+        e for e in now["drawdown"] if e.kind == "enter" and e.active]

@@ -99,6 +99,38 @@ def _quotes_for_hit_and_miss():
     return out
 
 
+def test_default_scanner_fetches_12_completed_days_and_uses_live_amount():
+    from services.ma_breakout import renderer
+
+    quotes = _quotes_for_hit_and_miss()
+    for date in ["2026-05-27", "2026-05-28", "2026-05-29"]:
+        quotes[date] = [_row("600001.SH", 10.0, 100.0, name="命中股份")]
+    requested_history = []
+
+    class RecordingRegistry(FakeRegistry):
+        def call(self, name, *args):
+            if name == "get_market_daily_quotes":
+                requested_history.append(args[0])
+            return super().call(name, *args)
+
+    summary = scanner.run_daily(
+        RecordingRegistry(quotes), "2026-06-12", min_target_quote_rows=1,
+        former_leaders={"600001": {"name": "命中股份"}},
+    )
+    assert summary["status"] == "ok"
+    assert summary["windows"] == [5, 13]
+    assert set(requested_history) == set(quotes) - {"2026-06-12"}
+    assert len(requested_history) == 12
+    assert summary["matched_count"] == 1
+    candidate = summary["candidates"][0]
+    assert candidate["today_amount"] == 180.0  # 实时元已转换为日线千元
+    assert candidate["amount_mas"]["13"] == (100.0 * 12 + 180.0) / 13
+    markdown = renderer.render_daily(summary)
+    assert "MA5 / MA13" in markdown
+    assert "MA13额" in markdown
+    assert "MA10" not in markdown
+
+
 def test_run_daily_returns_only_ma4_amount_breakout_hits():
     reg = FakeRegistry(
         _quotes_for_hit_and_miss(),

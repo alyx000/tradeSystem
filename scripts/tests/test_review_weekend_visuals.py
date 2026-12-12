@@ -14,6 +14,9 @@ from services.review_identity_flows import build_identity_flows
 from services.review_chart_market import build_chart_market, load_chart_market
 from tests.test_review_sector_visuals import inputs
 from tests.test_daily_review_html_report import _index_intraday_manifest, _write_chunks, _load_assembler
+from tests.test_daily_review_html_report import (
+    _shock_feedback_state, _board_break_feedback_state, _style_board_break_feedback_state,
+)
 from tests.test_daily_review_visuals import js
 
 R, F = '2026-11-01', '2026-10-30'
@@ -31,6 +34,20 @@ def make_db(path, records):
     with sqlite3.connect(path) as conn:
         conn.execute('CREATE TABLE trade_calendar(date TEXT PRIMARY KEY,is_open INTEGER,exchange TEXT)')
         conn.executemany('INSERT INTO trade_calendar VALUES(?,?,?)', [(d,n,'SSE') for d,n in records])
+
+
+def write_weekend_chunks(path):
+    """The report is Sunday; realized shock/board feedback remains Friday evidence."""
+    chunks = _write_chunks(path, date=R)
+    source = chunks['s456']
+    body = source.read_text()
+    for fragment in (_shock_feedback_state, _board_break_feedback_state,
+                     _style_board_break_feedback_state):
+        prior = fragment(date=R)
+        assert body.count(prior) == 1
+        body = body.replace(prior, fragment(date=F))
+    source.write_text(body)
+    return chunks
 
 
 def fixtures():
@@ -181,7 +198,7 @@ def test_minute_sidecar_and_formal_render_accept_verified_weekend(tmp_path):
     assembler=_load_assembler();ctx=closed_context();payload=_index_intraday_manifest(report_date=F)
     payload.update(report_date=R,visual_context=ctx)
     assembler._validate_index_intraday_manifest_payload(payload,R)
-    _write_chunks(tmp_path,date=R)
+    write_weekend_chunks(tmp_path)
     html=assembler.render_report(tmp_path,R,index_intraday_manifest=payload,visual_context=ctx)
     parsed=assembler._parse_report(html)
     assert parsed.visual_context==ctx
@@ -230,7 +247,7 @@ def test_explicit_archived_minutes_bind_review_date_without_mutating_source(tmp_
 
 
 def test_context_json_round_trip_and_tampering_do_not_bypass_calendar(tmp_path):
-    assembler=_load_assembler();ctx=closed_context();_write_chunks(tmp_path,date=R)
+    assembler=_load_assembler();ctx=closed_context();write_weekend_chunks(tmp_path)
     minute=_index_intraday_manifest(report_date=F);minute.update(report_date=R,visual_context=ctx)
     html=assembler.render_report(tmp_path,R,index_intraday_manifest=minute,visual_context=ctx)
     with pytest.raises(assembler.ReportValidationError,match='独立核验'):
@@ -265,7 +282,7 @@ def test_feedback_duplicate_identity_and_boolean_count_fail_closed():
 def test_cli_uses_selected_calendar_and_explicit_archived_minutes(tmp_path):
     assembler = _load_assembler()
     chunks = tmp_path / 'chunks'
-    paths = _write_chunks(chunks, date=R)
+    paths = write_weekend_chunks(chunks)
     from tests.test_daily_review_html_report import _new_high_manifest, _write_new_high_manifest, _capacity_manifest, _write_capacity_manifest
     _write_new_high_manifest(chunks, date=R, payload=_new_high_manifest(report_date=R, as_of=F))
     _write_capacity_manifest(chunks, date=R, payload=_capacity_manifest(report_date=R, as_of=F))

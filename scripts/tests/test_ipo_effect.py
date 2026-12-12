@@ -213,6 +213,7 @@ def test_existing_launchd_is_single_2000_post_schedule():
     assert {(s["Weekday"], s["Hour"], s["Minute"]) for s in schedules} == {(d, 20, 0) for d in range(1, 6)}
     assert config["ProgramArguments"][-1] == "post"
 
+
 def test_verified_halt_removed_from_ipo_denominator():
     q, b, s = inputs()
     halted = q.pop(1)

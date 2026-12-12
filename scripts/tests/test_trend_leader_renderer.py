@@ -361,6 +361,50 @@ def test_render_pool_empty(conn):
     assert "池为空" in out or "无在池" in out
 
 
+# ── 5/144/233 均线位置标注 ──
+
+def test_render_daily_shows_ma_position_for_entered(conn):
+    pool.record(conn, code="600552", name="凯盛科技", sw_l2="玻璃玻纤",
+                first_limit_date="2026-06-12", date="2026-06-12",
+                signal_json={"entry_trigger": "涨停",
+                             "ma_position": {"ma5": {"above": True}, "ma144": {"above": True},
+                                             "ma233": {"above": False}}})
+    md = renderer.render_daily(conn, _summary(entered=["600552"], exited=[], in_pool_signals=[]))
+    assert "均线5/144/233" in md
+    assert "5↑ 144↑ 233↓" in md
+
+
+def test_render_daily_ma_position_missing_shows_dash(conn):
+    """老池行无 ma_position 字段 → 显示 —，不崩、不伪造。"""
+    pool.record(conn, code="600552", name="凯盛科技", sw_l2="玻璃玻纤",
+                first_limit_date="2026-06-12", date="2026-06-12",
+                signal_json={"entry_trigger": "涨停"})
+    md = renderer.render_daily(conn, _summary(entered=["600552"], exited=[], in_pool_signals=[]))
+    assert "| 涨停 | — |" in md
+
+
+def test_render_daily_in_pool_signal_shows_ma_position(conn):
+    pool.record(conn, code="300750", name="宁德时代", sw_l2="电池",
+                first_limit_date="2026-06-09", date="2026-06-09")
+    pool.touch(conn, "300750", date="2026-06-12",
+               signal_json={"ma_position": {"ma5": {"above": False}, "ma144": {"above": True},
+                                         "ma233": {"above": True}}})
+    md = renderer.render_daily(conn, _summary(
+        entered=[], exited=[],
+        in_pool_signals=[{"code": "300750", "shrink_pullback_buy": True,
+                          "near_ma5": False, "overheat": False}]))
+    assert "5↓ 144↑ 233↑" in md
+
+
+def test_render_daily_ma_position_tolerates_legacy_string_row(conn):
+    """历史池行若存的是旧的展示串（本次改结构前写入的），原样显示、不崩。"""
+    pool.record(conn, code="600552", name="凯盛科技", sw_l2="玻璃玻纤",
+                first_limit_date="2026-06-12", date="2026-06-12",
+                signal_json={"entry_trigger": "涨停", "ma_position": "5↑ 144↓ 233↓"})
+    md = renderer.render_daily(conn, _summary(entered=["600552"], exited=[], in_pool_signals=[]))
+    assert "5↑ 144↓ 233↓" in md
+
+
 def test_research_cards_use_names_and_preserve_failure_status(conn):
     from copy import deepcopy
     _seed(conn)

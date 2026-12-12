@@ -102,13 +102,6 @@ def test_compact_confirmation_preserves_unconfirmable_states(legacy):
         assert "请重新生成候选稿" in md
 
 
-def test_compact_preserves_capacity_role_from_evidence_versioned_archive():
-    proposal = _proposal()
-    proposal["candidate_policy"] = {"evidence_version": 1}
-    proposal["top_leaders"][0]["leader_role"] = "容量领先"
-    assert "｜[判断] 容量领先**" in render_markdown(proposal, compact=True)
-
-
 def test_render_markdown_contains_labels_and_confirmation_instruction():
     proposal = _proposal()
     proposal["top_leaders"][0]["llm_rank"] = 1
@@ -941,13 +934,14 @@ def test_llm_prompt_uses_semantic_roles_not_board_types():
     proposal = _proposal()
 
     def runner(prompt):
-        assert "趋势中军|连板核心|前排活跃|弹性前排|备选|剔除" in prompt
+        assert "趋势中军|容量领先|连板核心|前排活跃|弹性前排|备选|剔除" in prompt
         assert '"role": "趋势中军|小票弹性（连板）|20cm' not in prompt
         assert "10cm/20cm/30cm 只作为 board_type 事实" in prompt
         assert "同一板块、同一 role 只选最好一个" in prompt
         assert "总结果不是程序最终约束" in prompt
         assert "排序优先级依次为：涨停/涨幅强度、成交额、板块主线审美" in prompt
-        assert "概念资金流和老师观点只作为辅助证据" in prompt
+        assert "老师观点不参与准入、排序、属性或风险判断" in prompt
+        assert "概念资金流只作为市场背景辅助证据" in prompt
         assert "走势引领|容量中军|分支核心" not in prompt
         return {
             "688041 海光信息|半导体": {
@@ -1744,3 +1738,10 @@ def test_render_markdown_verified_disabled_proposal_describes_fallback():
 
     assert "LLM 复核已主动跳过" in md
     assert "确定性板块/属性规则兜底收敛" in md
+
+
+def test_compact_preserves_capacity_role_from_evidence_versioned_archive():
+    proposal = _proposal()
+    proposal["candidate_policy"] = {"evidence_version": 1}
+    proposal["top_leaders"][0]["leader_role"] = "容量领先"
+    assert "｜[判断] 容量领先**" in render_markdown(proposal, compact=True)

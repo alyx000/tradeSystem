@@ -273,7 +273,10 @@ def _normalize_auto_event(ev: dict) -> dict:
         "expected": _s(ev.get("expected")),
         "prior": _s(ev.get("prior")),
         "actual": _s(ev.get("actual")),
-        "source": "auto",
+        "source": _s(ev.get("source")) or "auto",
+        "source_url": _s(ev.get("source_url")),
+        "source_id": _s(ev.get("source_id")),
+        "fetched_at": _s(ev.get("fetched_at")),
     }
 
 
@@ -287,6 +290,7 @@ class CalendarPrefetchResult:
     total_count: int
     coverage_end: str | None
     events: tuple[dict, ...]
+    receipt: dict | None = None
 
 
 def prefetch_calendar_result(
@@ -307,13 +311,17 @@ def prefetch_calendar_result(
 
     r = registry.call("get_macro_calendar_range", from_date, to_date)
     fetched: list[dict] = []
-    if r.success and isinstance(r.data, list):
-        fetched = [
-            norm
-            for ev in r.data
-            if isinstance(ev, dict)
-            if (norm := _normalize_auto_event(ev))["date"] and norm["event"]
-        ]
+    receipt = {"status": "source_failed", "from_date": from_date, "to_date": to_date,
+               "covered_dates": [], "errors": [str(r.error or "缺少逐日覆盖收据")]}
+    if r.success:
+        payload = r.data
+        rows = payload.get("events", []) if isinstance(payload, dict) else payload
+        if isinstance(payload, dict) and isinstance(payload.get("receipt"), dict):
+            receipt = payload["receipt"]
+        if isinstance(rows, list):
+            fetched = [norm for ev in rows if isinstance(ev, dict)
+                       if (norm := _normalize_auto_event(ev))["date"] and norm["event"]
+                       and from_date <= norm["date"] <= to_date]
     else:
         logger.warning(f"get_macro_calendar_range 失败或无数据: {r.error}")
 
@@ -339,7 +347,9 @@ def prefetch_calendar_result(
         key=lambda item: (item.get("date", ""), item.get("time", ""), item.get("event", "")),
     )
     body = yaml.safe_dump(
-        {"events": merged_list},
+        # events 保持既有累积同步契约；报告只消费 snapshot_events 本批快照，
+        # 防止已撤销/改名/移期的旧自动条目污染当前完整覆盖收据。
+        {"events": merged_list, "snapshot_events": fetched, "receipt": receipt},
         allow_unicode=True,
         default_flow_style=False,
         sort_keys=False,
@@ -373,6 +383,7 @@ def prefetch_calendar_result(
         total_count=len(merged_list),
         coverage_end=coverage_end,
         events=tuple(fetched),
+        receipt=receipt,
     )
 
 
@@ -1781,9 +1792,11 @@ class MarketCollector:
                 "error": "缺少上一交易日，无法校验 USD/CNY 1Y C-Swap 定盘日期",
             }
 
-        # 风险指标：VIX + 美债10年期
+        # 风险指标：VIX + 美债10年期 + 中债10/30年期
+        # 中债为「内部锚定」维度（出处：体系课第11课 大类资产观察），与美债同段展示；
+        # 无实时源，取到的是最近有效交易日收盘值，由报告按 as_of 标注。
         risk_indicators = {}
-        for name in ["vix", "us10y"]:
+        for name in ["vix", "us10y", "cn10y", "cn30y"]:
             r = self.registry.call("get_global_index", name)
             if r.success:
                 risk_indicators[name] = r.data

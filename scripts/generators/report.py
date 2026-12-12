@@ -15,6 +15,7 @@ from services.post_feedback import FEEDBACK_KEYS, source_digest
 from utils.post_archive import archive_lock, atomic_write_archive, read_archive
 from utils import is_st_stock
 from generators.sector_rhythm import rhythm_streak, rhythm_window_cells, signed_pct
+from utils.etf_flow import etf_previous_session, label_etf_flow
 from utils.hk_indices import hk_indices_view
 from utils.sector_fund_flow import fund_flow_rows_view
 from utils.fx_validation import (
@@ -863,7 +864,7 @@ class ReportGenerator:
             lines.extend(report_lines(detail))
 
         # ---- P0 情绪 / 资金增强 ----
-        section_idx = _render_p0_market_enhancements(lines, raw_data, section_idx)
+        section_idx = _render_p0_market_enhancements(lines, raw_data, section_idx, date=date)
 
         # ---- 持仓表现 ----
         if holdings_data:
@@ -992,12 +993,6 @@ class ReportGenerator:
             strong_history = build_strong_history(self.daily_dir, date, current=raw_data['strong_stock_feedback'])
             lines.append(render_strong_feedback(raw_data['strong_stock_feedback'], date, history=strong_history))
             section_idx += 1
-
-        from analyzers.sector_core_linkage import build as build_core_linkage, render_markdown as render_core_linkage
-        core_linkage = build_core_linkage(self.daily_dir, date, current_raw=raw_data)
-        lines.append(f"\n## {_roman(section_idx)}、板块核心联动观察\n")
-        lines.append(render_core_linkage(core_linkage))
-        section_idx += 1
 
         from analyzers.market_strength import load as load_market_strength, view as strength_view
         from analyzers.market_strength_report import render_markdown as render_market_strength
@@ -1367,9 +1362,9 @@ def _generate_auto_analysis(raw_data: dict) -> list[str]:
     lu = raw_data.get("limit_up", {})
     ld = raw_data.get("limit_down", {})
     lu_count = lu.get("count", 0)
-    ld_count = ld.get("count", 0)
+    ld_count = ld.get("count_ex_st", ld.get("count"))
     if lu_count:
-        desc = f"涨停 {lu_count}家，跌停 {ld_count}家"
+        desc = f"涨停 {lu_count}家，跌停 " + (f"{ld_count}家" if ld_count is not None else "待核")
         seal = lu.get("seal_rate_pct")
         if seal is not None:
             desc += f"，封板率 {seal}%"
@@ -1468,7 +1463,9 @@ def _finite_float(value) -> float | None:
     return f if math.isfinite(f) else None
 
 
-def _render_p0_market_enhancements(lines: list[str], raw_data: dict, section_idx: int) -> int:
+def _render_p0_market_enhancements(
+    lines: list[str], raw_data: dict, section_idx: int, *, date: str | None = None,
+) -> int:
     limit_step_rows = raw_data.get("limit_step", {}).get("data", []) or []
     # 连板天梯排除 ST：tushare limit_step 含大量 ST 连板（ST 长期连板会霸榜），剔除后才反映真实情绪高度。
     # 提前过滤并用 ladder_rows 参与 has_any：避免"当日 limit_step 全为 ST"时仍生成空的「情绪与资金增强」章节。
@@ -1485,7 +1482,11 @@ def _render_p0_market_enhancements(lines: list[str], raw_data: dict, section_idx
     # etf_flow 在 raw_data 顶层（非 {data: [...]} 包裹）；仅保留份额变动可安全解析为有限数的条目，
     # 预解析为 (row, chg) 避免渲染时重复 float() 并隔离脏数据（如 AkShare 历史占位符字符串）
     etf_rows = []
-    for r in (raw_data.get("etf_flow") or []):
+    rows = raw_data.get("etf_flow") or []
+    requested_date = date or raw_data.get("date")
+    if rows and requested_date:
+        rows = label_etf_flow(rows, requested_date, previous_session=etf_previous_session(requested_date))
+    for r in rows:
         chg = _finite_float(r.get("shares_change_billion"))
         if chg is not None:
             etf_rows.append((r, chg))
@@ -1590,16 +1591,14 @@ def _render_p0_market_enhancements(lines: list[str], raw_data: dict, section_idx
         # 按份额变动绝对值降序（净申购与净赎回中变动最大者均靠前，便于一眼看到资金异动）
         ordered = sorted(etf_rows, key=lambda rc: abs(rc[1]), reverse=True)
         lines.append("### ETF 净申购（份额变动）\n")
-        lines.append("| ETF | 份额变动(亿份) | 当前份额(亿份) |")
-        lines.append("|------|--------------|---------------|")
+        lines.append("| ETF | 份额变动(亿份) | 当前份额(亿份) | 份额日期 | 对比数据日 |")
+        lines.append("|------|--------------|---------------|----------|------------|")
         for row, chg in ordered[:8]:
-            # 主源 tushare:fund_share 只给份额（total_shares_billion），不给元规模；
-            # 故列改为"当前份额"，读 total_shares_billion，兼容 akshare 旧字段 fund_size_billion 兜底
-            size = row.get("total_shares_billion")
-            if size is None:
-                size = row.get("fund_size_billion")
-            size_str = f"{size}" if size is not None else "-"
-            lines.append(f"| {row.get('name', row.get('code', ''))} | {chg:+.2f} | {size_str} |")
+            shares = _finite_float(row.get("total_shares_billion"))
+            shares_str = str(shares) if shares is not None else "-"
+            label = row.get("date_label", "份额日期未核验")
+            lines.append(f"| {row.get('name', row.get('code', ''))} | {chg:+.2f} | {shares_str} | "
+                         f"{label} | {row.get('prev_date') or '-'} |")
         lines.append("")
 
     return section_idx
@@ -1767,6 +1766,7 @@ def _render_style_factors(lines: list, raw_data: dict, section_idx: int) -> int:
             f"，价差 {cap_pref.get('spread', 0):+.2f}%）\n"
         )
 
+    # 断板股次日赚钱效应（逐股明细仍由独立反馈章节承载）
     if board_break:
         lines.append("### 断板股次日赚钱效应（T-2 连板 → T-1 断板 → T 反馈）\n")
         status = board_break.get("status")

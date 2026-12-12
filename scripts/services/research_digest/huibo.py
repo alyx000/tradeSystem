@@ -457,7 +457,7 @@ def build_role_runner(prompt_runner):
 
 
 def cleanup_storage(
-    raw_dir: str | Path,
+    raw_dir: str | Path | None,
     summary_dir: str | Path,
     *,
     raw_retention_days: int = 30,
@@ -469,7 +469,7 @@ def cleanup_storage(
     now = now or datetime.now()
     raw_cutoff = now - timedelta(days=raw_retention_days)
     summary_cutoff = now - timedelta(days=summary_retention_days)
-    raw_files = _expired_files(Path(raw_dir), raw_cutoff)
+    raw_files = _expired_files(Path(raw_dir), raw_cutoff) if raw_dir is not None else []
     summary_files = _expired_files(Path(summary_dir), summary_cutoff)
     if not dry_run:
         for p in raw_files + summary_files:

@@ -1,0 +1,64 @@
+"""低位换手再突破观察器阈值。
+
+时序来自用户提供的义翘神州课程片段；原文只有定性描述。以下数值是为了让程序可判定而
+设的首版观察参数，不冒充老师原话，报告必须把它们标成 [判断] 口径。
+"""
+
+# 粗筛同时回看 T0 与确认窗口，避免只看确认日导致前一日准备信号丢失。
+PREFILTER_DAYS = 4
+# 默认不以涨幅/成交额截断形态；用户显式传入时才作为性能筛选，并在报告提示可能降召回。
+DEFAULT_MIN_PCT = 0.0
+DEFAULT_MIN_AMOUNT_YI = 0.0
+MIN_MARKET_ROWS = 4000
+
+# 本地 raw_interface_payloads 的 daily_basic + adj_factor 用于宽松技术粗筛。
+# 40 根覆盖 MA30 与前一日/5日前比较余量；粗筛刻意比最终门宽，避免误杀。
+COARSE_HISTORY_DAYS = 40
+COARSE_MA_SPREAD_MAX = 0.05
+COARSE_MIN_CROSSED_MAS = 2
+COARSE_VOLUME_RATIO_MIN = 1.0
+MIN_COARSE_JOIN_COVERAGE = 0.95
+MIN_CROSS_SOURCE_COVERAGE = 0.95
+MIN_IDENTITY_COVERAGE = 0.95
+GLOBAL_SOURCE_ATTEMPTS = 2
+
+# 430 自然日通常覆盖约 280 个交易日，给 250 日位置与最近形态留出余量。
+RANGE_LOOKBACK_DAYS = 430
+MIN_HISTORY_BARS = 250
+
+# 相对低位与空头起点。
+POSITION_WINDOW = 250
+LOW_POSITION_MAX = 0.35
+DRAWDOWN_FROM_HIGH_MIN = 0.25
+START_MA_WINDOWS = (5, 10, 20, 30, 55)
+MIN_BEARISH_PAIRS = 3
+START_MA_SPREAD_MIN = 0.05
+
+# 低点后的放量上推与平台突破。
+PUSH_MIN_BARS = 3
+PUSH_MAX_BARS = 20
+PLATFORM_LOOKBACK_BARS = 20
+PUSH_GAIN_MIN = 0.15
+PUSH_VOLUME_RATIO_MIN = 1.50
+
+# 缩量坑与均线粘合。
+PIT_MIN_BARS = 4
+PIT_MAX_BARS = 25
+PIT_VOLUME_RATIO_MAX = 0.75
+PIT_DRAWDOWN_MIN = 0.03
+PIT_RETRACE_MAX = 0.618
+CONVERGENCE_MA_WINDOWS = (5, 10, 20, 30)
+MA_SPREAD_MAX = 0.03
+MA20_FLAT_LOOKBACK = 5
+MA20_FLAT_MAX = 0.02
+
+# 一阳穿多线与确认。
+MIN_CROSSED_MAS = 3
+SETUP_VOLUME_RATIO_MIN = 1.20
+CONFIRM_MAX_BARS = 3
+CONFIRM_VOLUME_RATIO_MIN = 1.20
+
+# 短名单远端验证总预算；超时后保留已完成前缀并标 partial，避免撞上 21:00 任务。
+MAX_RUN_SECONDS = 600.0
+
+REPORT_DIR = "data/reports/bottom-rebreak"

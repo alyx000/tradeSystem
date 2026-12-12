@@ -175,6 +175,19 @@ def test_enrich_adds_first_coverage_signal_from_title():
     assert items[0]["signals"][0] == "首次覆盖"  # 置首
 
 
+def test_viewpoint_as_of_date_and_historical_first_coverage():
+    day = "2026-11-22"
+    ratings = [{"stock_code": "002140", "institution": "甲", "rating_change": "维持"}]
+    future = {"title": "下一份报告", "date": "2026-11-23"}
+    history = {"title": "首次覆盖专题", "date": "2019-07-31", "institution": "乙"}
+    reg = FakeReg({"get_research_report_list": _res(ratings),
+                   "get_research_reports": _res([future, history])})
+    item, = collector.collect_cn(reg, day)
+    assert item["viewpoint"] == history
+    assert "首次覆盖" not in item["signals"]
+    assert collector._pick_viewpoint([future], day) is None
+
+
 def test_enrich_first_coverage_not_false_matched_by_首次():
     """收紧：标题含"首次"但非"首次覆盖"（首次盈利/首次进入指数）→ 不误判为首次覆盖。"""
     rows = [{"stock_code": "600001", "stock_name": "X", "institution": "中信",

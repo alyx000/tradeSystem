@@ -13,7 +13,7 @@ from services.handwritten_review import (
 DAY = '2026-11-05'
 
 
-def inputs(tmp_path, raw='1105\n样本甲+2.25；另记-0.75\n', body='未核验；不是0。'):
+def inputs(tmp_path, raw='1105\n襄阳+1.33；另记-0.4\n', body='未核验；不是0。'):
     source = tmp_path / 'input.txt'
     source.write_bytes(raw.encode('utf-8'))
     supplement = tmp_path / 'input.md'
@@ -22,7 +22,7 @@ def inputs(tmp_path, raw='1105\n样本甲+2.25；另记-0.75\n', body='未核验
 
 
 def test_round_trip_preserves_bytes_and_audit(tmp_path):
-    raw = b'1105\r\n\xe7\xa4\xba\xe4\xbe\x8b42\r\n'
+    raw = b'1105\r\n\xe6\xb6\xa8\xe5\x81\x9c84\r\n'
     source, supplement = inputs(tmp_path)
     source.write_bytes(raw)
     archive = tmp_path / 'archive'
@@ -112,7 +112,7 @@ def test_corrupt_receipt_isolated_in_reader(tmp_path, metadata):
 
 def test_html_escapes_source_and_table_text_and_keeps_unknowns(tmp_path):
     source, supplement = inputs(tmp_path, raw='<script>alert(1)</script>',
-                                body='| 对象 | 结果 |\n| --- | --- |\n| <img src=x onerror=x> | 待核； +2.25／-0.75冲突 |')
+                                body='| 对象 | 结果 |\n| --- | --- |\n| <img src=x onerror=x> | 待核；+1.33／-0.4冲突 |')
     archive = tmp_path / 'archive'
     import_entry(archive, DAY, source, supplement, 'USER')
     receipt = build_reader(archive, 'USER')

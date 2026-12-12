@@ -31,6 +31,7 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') today $MODE start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 trade_date="$(TZ=Asia/Shanghai date +%F)"
 if [ "$MODE" = pre ]; then
+    ./scripts/project-python scripts/tools/theme_intraday_breadth.py --date "$trade_date" --freeze --save --input-by launchd || echo "[pre] 题材名单暂缺"
     exec ./scripts/project-python scripts/main.py pre --date "$trade_date"
 fi
 
@@ -49,9 +50,12 @@ run_post_step() {
 run_post_step market scripts/main.py post --date "$trade_date"
 run_post_step core_minutes scripts/tools/course_core_minutes.py --date "$trade_date" --input-by launchd --retry-previous
 run_post_step opening_auction scripts/tools/course_opening_auction.py --date "$trade_date" --input-by launchd
+run_post_step board_events scripts/tools/course_board_events.py --date "$trade_date" --input-by launchd
 run_post_step theme_breadth scripts/tools/theme_intraday_breadth.py --date "$trade_date" --input-by launchd --save
+run_post_step theme_minutes scripts/tools/theme_intraday_breadth.py --date "$trade_date" --input-by launchd --minutes --save
 run_post_step cross_market scripts/tools/course_cross_market.py --replay-day --date "$trade_date" --input-by launchd
 run_post_step broad_etf scripts/tools/broad_etf_minutes.py --replay-day --date "$trade_date" --input-by launchd
 run_post_step domestic_futures scripts/tools/domestic_index_futures.py --date "$trade_date" --input-by launchd
 run_post_step bank_broker scripts/tools/bank_broker_intraday.py --date "$trade_date" --input-by launchd --save
+run_post_step chinext_weights scripts/tools/chinext_weights.py daily --date "$trade_date" --input-by launchd
 exit "$post_status"

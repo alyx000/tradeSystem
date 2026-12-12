@@ -1251,7 +1251,14 @@ def get_prefill(date: str, conn: sqlite3.Connection = Depends(get_db_conn)):
     return build_review_prefill(conn, date)
 
 
-def build_review_prefill(conn: sqlite3.Connection, date: str) -> dict[str, Any]:
+def build_daily_leaders_prefill(conn: sqlite3.Connection, date: str) -> dict[str, Any]:
+    """Market-only internal entry; keep the public review endpoint unchanged."""
+    return build_review_prefill(conn, _validate_date(date), include_teacher_notes=False)
+
+
+def build_review_prefill(
+    conn: sqlite3.Connection, date: str, *, include_teacher_notes: bool = True,
+) -> dict[str, Any]:
     """构造复盘预填载荷；调用方负责先校验日期，函数本身不依赖 FastAPI。"""
     market = Q.get_daily_market(conn, date)
     market_for_signals = dict(market) if market else None
@@ -1269,17 +1276,9 @@ def build_review_prefill(conn: sqlite3.Connection, date: str) -> dict[str, Any]:
     themes = Q.get_active_themes_as_of(conn, date)
     calendar = Q.get_calendar_range(conn, date, date)
 
-    next_td = Q.get_next_trade_date(conn, date)
-    if next_td:
-        note_end = next_td
-    else:
-        note_end = (_date.fromisoformat(date) + timedelta(days=3)).isoformat()
-    notes = conn.execute(
-        "SELECT n.*, t.name as teacher_name FROM teacher_notes n "
-        "JOIN teachers t ON n.teacher_id = t.id "
-        "WHERE n.date >= ? AND n.date < ? ORDER BY n.created_at DESC",
-        (date, note_end),
-    ).fetchall()
+    from services.review_teacher_context import load_teacher_notes
+
+    notes = load_teacher_notes(conn, date) if include_teacher_notes else []
     prev_review = Q.get_prev_daily_review(conn, date)
 
     # 近 N 天行业信息/行业笔记（来自 industry_info 表）
@@ -1358,6 +1357,7 @@ def build_review_prefill(conn: sqlite3.Connection, date: str) -> dict[str, Any]:
         "avg_5d_amount": avg_5d,
         "avg_20d_amount": avg_20d,
         "teacher_notes": [dict(n) for n in notes],
+        **({"teacher_notes_deferred": True} if not include_teacher_notes else {}),
         "emotion_cycle": emotion,
         "main_themes": themes,
         "holdings": holdings,

@@ -8,7 +8,7 @@ PLIST_SRC="$(cd "$(dirname "$0")" && pwd)/com.tradesystem.schedule.plist"
 PLIST_DST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 SCRIPTS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-PYTHON3_PATH="$(command -v python3)"
+PYTHON3_PATH="$SCRIPTS_DIR/project-python"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
     echo "卸载 $LABEL ..."
@@ -18,6 +18,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     exit 0
 fi
 
+"$PYTHON3_PATH" --require-ready --version
 echo "安装 $LABEL"
 echo "  scripts 目录: $SCRIPTS_DIR"
 echo "  python3 路径: $PYTHON3_PATH"

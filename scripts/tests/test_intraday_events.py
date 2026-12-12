@@ -930,14 +930,15 @@ def test_formal_delivery_uses_accepted_same_direction_price(service_env, monkeyp
     assert ('上次已接收的同向提醒在 10:10，现价较当时高 4.21%' in messages[1]) == first_accepted
 
 
-def test_weekday_launch_calendar_matches_the_24_shanghai_slots():
+def test_weekday_launch_calendar_matches_market_and_auction_slots():
     import plistlib
     folder = Path(__file__).resolve().parents[2] / 'deploy/launchd'
     plist = plistlib.loads((folder/'com.alyx.tradesystem.intraday-events.plist').read_bytes())
     intervals = plist['StartCalendarInterval']
-    assert len(intervals) == 120
+    assert len(intervals) == 140
     expected = {(day, t // 60, t % 60) for day in range(1, 6)
                 for start in [572, 782] for t in range(start, start + 120, 10)}
+    expected.update((day,9,minute) for day in range(1,6) for minute in (15,20,21,24))
     assert {(i['Weekday'], i['Hour'], i['Minute']) for i in intervals} == expected
     assert not plist['KeepAlive'] and not plist['RunAtLoad'] and 'StartInterval' not in plist
     assert Path(plist['ProgramArguments'][0]).name == 'intraday-events-runner.sh'

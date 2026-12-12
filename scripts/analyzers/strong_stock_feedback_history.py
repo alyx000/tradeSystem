@@ -132,6 +132,9 @@ def build(daily_dir, day, *, current=None, db_path=None):
     cache = {}
     block = sf._view(current,day) if current is not None else _snapshot(daily_dir,day,cache)
     result = dict(schema=SCHEMA,date=day,calendar_status='source_failed',history=[],windows=[],note=NOTE)
+    if db_path is not None:
+        from services import review_prior_limit_down
+        result['prior_limit_down'] = review_prior_limit_down.load(daily_dir, db_path, day)
     # 未经日历确认严格上一开放日，不发布任何来源身份分组。原单日反馈独立保留。
     result['current'] = _point(sf._base(day),day,None,daily_dir,cache)
     try:

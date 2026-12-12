@@ -10,13 +10,15 @@ import sqlite3
 
 from . import limit_down, repo
 
-# 表格用的逐指数字段（市场级列单独放 context，不在每行重复）
+# 表格用的逐指数字段（市场级列单独放 context，不在每行重复）。
+# JSON 列由 repo.list_signals 解析成结构后原样透出，此处只做「DB 列名 → payload 键名」改名。
 _SIGNAL_FIELDS = (
     "index_code", "index_name", "close", "change_pct",
     "swing_pivot_date", "swing_pivot_type", "swing_pivot_price",
     "fib_day_count", "fib_hit", "fib_near",
     "fractal_status", "fractal_low_date", "fractal_low_price", "fractal_confirm_date",
 )
+_JSON_FIELD_ALIASES = {"ma_state_json": "ma_state", "ma_events_json": "ma_events"}
 
 
 def build_daily_payload(conn: sqlite3.Connection, date: str) -> dict:
@@ -41,7 +43,15 @@ def build_daily_payload(conn: sqlite3.Connection, date: str) -> dict:
         "limit_down_fact": down_fact,
         "recorded_limit_down": limit_down.recorded_fact(rows, date),
     }
-    signals = [{k: r.get(k) for k in _SIGNAL_FIELDS} for r in rows]
+    signals = []
+    for r in rows:
+        sig = {k: r.get(k) for k in _SIGNAL_FIELDS}
+        # 周/月均线状态（课程方向判断框架）：老数据缺列/损坏 → repo 已归一为 None，
+        # 前端按"暂无"处理；events 空态统一给 [] 便于前端直接 map。
+        for col, alias in _JSON_FIELD_ALIASES.items():
+            sig[alias] = r.get(col)
+        sig["ma_events"] = sig["ma_events"] or []
+        signals.append(sig)
     return {
         "date": date,
         "available": True,

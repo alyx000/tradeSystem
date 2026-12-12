@@ -3,9 +3,10 @@ from .tushare_provider import TushareProvider
 from .akshare_provider import AkshareProvider
 from .tdx_provider import TdxProvider
 from .sina_provider import SinaProvider
-from .tonghuashun_provider import TonghuashunProvider
-from .eastmoney_provider import EastmoneyProvider
 from .hithink_provider import HithinkProvider
+from .tonghuashun_provider import TonghuashunProvider
+from .tencent_provider import TencentProvider
+from .eastmoney_provider import EastmoneyProvider
 from .registry import ProviderRegistry
 
 __all__ = [
@@ -15,8 +16,9 @@ __all__ = [
     "AkshareProvider",
     "TdxProvider",
     "SinaProvider",
-    "TonghuashunProvider",
-    "EastmoneyProvider",
     "HithinkProvider",
+    "TonghuashunProvider",
+    "TencentProvider",
+    "EastmoneyProvider",
     "ProviderRegistry",
 ]

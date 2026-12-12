@@ -392,6 +392,49 @@ def list_raw_interface_daily_payloads(
     return out
 
 
+def get_raw_interface_daily_payloads_for_dates(
+    conn: sqlite3.Connection,
+    *,
+    interface_name: str,
+    biz_dates: list[str],
+) -> list[dict]:
+    """按给定业务日读取逐日最新 canonical payload，不扫描无关日期的大 JSON。
+
+    返回结构与 :func:`list_raw_interface_daily_payloads` 相同；同一 ``biz_date`` 仍按
+    ``inserted_at DESC, id DESC`` 选最新一份，调用方给出的历史日期不会受“最近 N 日”
+    窗口影响。
+    """
+    dates = sorted(set(biz_dates))
+    if not dates:
+        return []
+    placeholders = ",".join("?" for _ in dates)
+    fetched = conn.execute(
+        f"""
+        SELECT biz_date, status, row_count, payload_json
+        FROM (
+            SELECT biz_date, status, row_count, payload_json,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY biz_date
+                       ORDER BY inserted_at DESC, id DESC
+                   ) AS rn
+            FROM raw_interface_payloads
+            WHERE interface_name = ?
+              AND biz_date IN ({placeholders})
+        )
+        WHERE rn = 1
+        ORDER BY biz_date DESC
+        """,
+        (interface_name, *dates),
+    ).fetchall()
+    out: list[dict] = []
+    for row in fetched:
+        status = row["status"]
+        rows = _extract_raw_payload_rows(row["payload_json"]) if status == "success" else []
+        out.append({"biz_date": row["biz_date"], "status": status,
+                    "row_count": row["row_count"], "rows": rows})
+    return out
+
+
 def raw_interface_biz_dates(
     conn: sqlite3.Connection,
     *,

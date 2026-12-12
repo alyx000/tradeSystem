@@ -23,6 +23,7 @@ from services.sector_crowding import service as sc_service
 from services.trend_leader import pool as tl_pool
 from services.trend_leader.signals import signal_hits as tl_signal_hits
 from services.volume_concentration import service as vc_service
+from utils.etf_flow import etf_previous_session, label_etf_flow
 from utils.hk_indices import hk_indices_view
 from utils.sector_fund_flow import fund_flow_rows_view
 
@@ -808,6 +809,10 @@ def get_post_market_envelope(date: str, conn: sqlite3.Connection = Depends(get_r
                 section["sector_fund_flow"] = fund_flow_rows_view(section["sector_fund_flow"])
             if isinstance(section.get("hk_indices"), dict):
                 section["hk_indices"] = hk_indices_view(section["hk_indices"])
+            if "etf_flow" in section:
+                section["etf_flow"] = label_etf_flow(
+                    section["etf_flow"], date, previous_session=etf_previous_session(date, conn=conn),
+                )
     out["available"] = True
     out.setdefault("date", date)
     return _sanitize_non_finite(out)
