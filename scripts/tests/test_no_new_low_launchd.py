@@ -18,7 +18,7 @@ def test_runner_contract_and_redacted_env():
     assert RUNNER.exists() and os.access(RUNNER, os.X_OK)
     subprocess.run(["bash", "-n", str(RUNNER)], check=True)
     text = RUNNER.read_text(encoding="utf-8")
-    assert "exec /usr/bin/python3 scripts/main.py no-new-low daily" in text
+    assert "exec ./scripts/project-python scripts/main.py no-new-low daily" in text
     assert text.index("set -a") < text.index('source "$REPO_ROOT/scripts/.env"') < text.index("set +a")
     for variable in ("DINGTALK_WEBHOOK_TOKEN", "DINGTALK_WEBHOOK_SECRET", "TUSHARE_TOKEN"):
         assert f"${{{variable}:+set}}" in text

@@ -35,7 +35,7 @@ if [ "$#" -eq 0 ]; then
         echo "[opening-auction-brief] 等待 ${wait_sec}s 至 09:25:35 撮合终态落稳"
         sleep "$wait_sec"
     fi
-    exec /Users/alyx/tradeSystem/scripts/project-python scripts/tools/opening_auction_brief.py --push --wait-ready --input-by launchd
+    exec ./scripts/project-python scripts/tools/opening_auction_brief.py --push --wait-ready --input-by launchd
 fi
 
-exec /Users/alyx/tradeSystem/scripts/project-python scripts/tools/opening_auction_brief.py "$@"
+exec ./scripts/project-python scripts/tools/opening_auction_brief.py "$@"

@@ -24,4 +24,4 @@ fi
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') string-yang daily start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} ANTIGRAVITY_BIN=${ANTIGRAVITY_BIN:+set} AGY_BIN=${AGY_BIN:+set}"
 
-exec /usr/bin/python3 scripts/main.py string-yang daily
+exec ./scripts/project-python scripts/main.py string-yang daily

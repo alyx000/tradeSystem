@@ -36,4 +36,4 @@ set +a
 echo "===== $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z') intraday-monitor start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
-exec /usr/bin/python3 scripts/main.py intraday-monitor check --json --input-by launchd
+exec ./scripts/project-python scripts/main.py intraday-monitor check --json --input-by launchd

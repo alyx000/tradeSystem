@@ -19,7 +19,7 @@ echo "===== $(TZ=Asia/Shanghai /bin/date '+%Y-%m-%d %H:%M:%S %Z') holdings-check
 
 # 5. 本任务仅落本地归档、不推钉钉
 if [ "$#" -eq 0 ]; then
-    exec /Users/alyx/tradeSystem/scripts/project-python scripts/tools/holdings_checkup.py --input-by launchd
+    exec ./scripts/project-python scripts/tools/holdings_checkup.py --input-by launchd
 fi
 
-exec /Users/alyx/tradeSystem/scripts/project-python scripts/tools/holdings_checkup.py "$@"
+exec ./scripts/project-python scripts/tools/holdings_checkup.py "$@"

@@ -62,7 +62,7 @@ class TestRunner:
             assert f"${{{var}:-" not in text, "不得用 :- 默认值展开，会打印真值"
 
     def test_uses_absolute_python(self):
-        assert "exec /usr/bin/python3 scripts/main.py pattern-scan daily" in RUNNER.read_text(encoding="utf-8")
+        assert "exec ./scripts/project-python scripts/main.py pattern-scan daily" in RUNNER.read_text(encoding="utf-8")
 
 
 class TestPlist:

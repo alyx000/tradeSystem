@@ -36,4 +36,4 @@ set +a
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') pattern-scan daily start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set}"
 
-exec /usr/bin/python3 scripts/main.py pattern-scan daily
+exec ./scripts/project-python scripts/main.py pattern-scan daily

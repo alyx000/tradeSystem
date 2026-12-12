@@ -19,4 +19,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') tail-scan start ====="
 # 5. 凭据存在性诊断（只判存在不打值，规避把 token/secret echo 进 /tmp/*.log）
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
-exec /usr/bin/python3 scripts/main.py tail-scan daily "$@"
+exec ./scripts/project-python scripts/main.py tail-scan daily "$@"

@@ -4,34 +4,39 @@ on:
   push:
     paths:
       - 'scripts/**'
-      - 'web/package.json'
-      - 'web/package-lock.json'
+      - 'web/package*.json'
       - 'deploy/launchd/**'
+      - '.python-version'
       - 'Makefile'
       - 'check.sh'
+      - 'dev.sh'
       - 'docs/commands.md'
+      - 'docs/commands.json'
       - '.githooks/pre-push'
       - '.github/workflows/scripts-check.yml'
   pull_request:
     paths:
       - 'scripts/**'
-      - 'web/package.json'
-      - 'web/package-lock.json'
+      - 'web/package*.json'
       - 'deploy/launchd/**'
+      - '.python-version'
       - 'Makefile'
       - 'check.sh'
+      - 'dev.sh'
       - 'docs/commands.md'
+      - 'docs/commands.json'
       - '.githooks/pre-push'
       - '.github/workflows/scripts-check.yml'
 
 jobs:
   scripts-check:
-    runs-on: ubuntu-latest
+    # 部署契约用到 macOS 的 plutil，与实际 launchd 主机同平台验证。
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version-file: '.python-version'
           cache: 'pip'
           cache-dependency-path: scripts/requirements.txt
       - uses: actions/setup-node@v4
@@ -39,22 +44,8 @@ jobs:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
-      - name: Install dependencies for DOM tests
+      - run: npm ci --include=dev
         working-directory: web
-        run: npm ci --include=dev
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r scripts/requirements.txt
-      - run: bash check.sh --scripts
-
-  launchd-check:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install launchd test dependencies
-        run: python -m pip install -c scripts/requirements.txt pytest PyYAML python-dotenv
-      - name: Validate all launchd templates with native plutil
-        run: plutil -lint deploy/launchd/*.plist
-      - run: python -m pytest -q scripts/tests/test_*launchd.py
+      - run: plutil -lint deploy/launchd/*.plist
+      - run: make bootstrap-python PYTHON_BASE=python
+      - run: make check-scripts

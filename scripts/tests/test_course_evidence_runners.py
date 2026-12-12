@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 import pytest
+from tests.runner_python import install_project_python
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +38,7 @@ def run_entry(tmp_path, entry, clock, exits, *, args=(), concurrent=False):
     runner.write_text(script)
     tools = tmp_path / "scripts/tools"
     tools.mkdir(parents=True)
+    install_project_python(tools.parent)
     for name in (*STEPS, "course_opening_auction"):
         (tools / (name + ".py")).write_text(STUB)
     (tools.parent / "main.py").write_text(STUB)

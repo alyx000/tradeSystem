@@ -372,6 +372,11 @@
       "title": "未分类",
       "items": [
         {
+          "target": "bootstrap-python",
+          "command": "make bootstrap-python",
+          "description": "安装和核验项目 Python 环境"
+        },
+        {
           "target": "commands-check",
           "command": "make commands-check",
           "description": "verify docs/commands.md is up to date"

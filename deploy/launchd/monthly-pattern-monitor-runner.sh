@@ -35,4 +35,4 @@ set +a
 echo "===== $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z') monthly-pattern monitor-daily start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set}"
 
-exec /usr/bin/python3 scripts/main.py monthly-pattern monitor-daily
+exec ./scripts/project-python scripts/main.py monthly-pattern monitor-daily

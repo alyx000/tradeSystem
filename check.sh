@@ -3,10 +3,6 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "[check] verifying command index..."
-cd "$repo_root"
-make commands-check
-
 run_web=false
 run_scripts=false
 
@@ -28,6 +24,16 @@ else
         ;;
     esac
   done
+fi
+
+echo "[check] verifying command index..."
+cd "$repo_root"
+if [[ "$run_scripts" == true ]]; then
+  backend_python="$("$repo_root/scripts/project-python" --require-ready -c 'import sys; print(sys.executable)')"
+  make commands-check COMMANDS_PYTHON="$backend_python"
+else
+  # 纯前端 CI 只使用标准库核验命令索引。
+  make commands-check COMMANDS_PYTHON=python3
 fi
 
 if [[ "$run_web" == true ]]; then

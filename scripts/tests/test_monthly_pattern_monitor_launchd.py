@@ -57,7 +57,7 @@ class TestRunner:
 
     def test_uses_absolute_python_and_dedicated_command(self):
         assert (
-            "exec /usr/bin/python3 scripts/main.py "
+            "exec ./scripts/project-python scripts/main.py "
             "monthly-pattern monitor-daily"
         ) in RUNNER.read_text(encoding="utf-8")
 

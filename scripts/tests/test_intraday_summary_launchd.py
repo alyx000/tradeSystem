@@ -26,7 +26,7 @@ def test_runner_contract():
     assert "093[0-5]" in text and "150[0-5]" in text
     assert "DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set}" in text
     assert "DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}" in text
-    assert "exec /usr/bin/python3 scripts/main.py intraday-summary run --json" in text
+    assert "exec ./scripts/project-python scripts/main.py intraday-summary run --json" in text
 
 
 def test_runner_syntax():

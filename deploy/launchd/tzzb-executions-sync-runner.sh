@@ -20,12 +20,7 @@ fi
 
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') tzzb-executions-sync start (silent, dingtalk=off) ====="
 
-PYTHON_BIN="python3"
-if [ -x "./scripts/project-python" ]; then
-    PYTHON_BIN="./scripts/project-python"
-fi
-
-exec "$PYTHON_BIN" scripts/automations/tzzb_executions_sync.py \
+exec ./scripts/project-python scripts/automations/tzzb_executions_sync.py \
     --lookback-days 5 \
     --account default \
     --input-by launchd

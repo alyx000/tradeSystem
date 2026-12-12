@@ -21,4 +21,4 @@ fi
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') monthly-pattern daily start ====="
 echo "[env] TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
-exec /usr/bin/python3 scripts/main.py monthly-pattern daily --input-by launchd
+exec ./scripts/project-python scripts/main.py monthly-pattern daily --input-by launchd

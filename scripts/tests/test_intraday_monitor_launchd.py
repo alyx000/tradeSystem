@@ -42,7 +42,7 @@ def test_runner_contract():
     assert 'if [ "$SHANGHAI_WEEKDAY" -gt 5 ]; then' in text
     assert "DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set}" in text
     assert "DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}" in text
-    assert "exec /usr/bin/python3 scripts/main.py intraday-monitor check --json" in text
+    assert "exec ./scripts/project-python scripts/main.py intraday-monitor check --json" in text
 
 
 def test_runner_uses_the_checkout_that_contains_it():

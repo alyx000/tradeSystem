@@ -31,7 +31,7 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') today $MODE start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 trade_date="$(TZ=Asia/Shanghai date +%F)"
 if [ "$MODE" = pre ]; then
-    exec /usr/bin/python3 scripts/main.py pre --date "$trade_date"
+    exec ./scripts/project-python scripts/main.py pre --date "$trade_date"
 fi
 
 # 常规盘后先落成分与行情。后续各项独立保存证据，返回首个非零退出码。
@@ -39,7 +39,7 @@ post_status=0
 run_post_step() {
     local step="$1" status=0
     shift
-    /usr/bin/python3 "$@" || status=$?
+    ./scripts/project-python "$@" || status=$?
     echo "[post] date=$trade_date step=$step exit=$status"
     if [ "$post_status" -eq 0 ]; then
         post_status=$status

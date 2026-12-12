@@ -36,7 +36,7 @@ else
     LOOKBACK=24
 fi
 
-/usr/bin/python3 scripts/main.py macro-flash run --no-push --lookback-hours "$LOOKBACK" "$@"
+./scripts/project-python scripts/main.py macro-flash run --no-push --lookback-hours "$LOOKBACK" "$@"
 if [ "$#" -eq 0 ] && [ "$weekday" -le 5 ]; then
-    /usr/bin/python3 scripts/tools/theme_catalysts.py --archive --date "$trade_date" --input-by launchd
+    ./scripts/project-python scripts/tools/theme_catalysts.py --archive --date "$trade_date" --input-by launchd
 fi

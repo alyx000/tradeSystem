@@ -4,6 +4,7 @@ import shutil
 import subprocess
 
 import pytest
+from tests.runner_python import install_project_python
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +22,7 @@ def test_today_runner_runs_requested_collectors(tmp_path, mode, statuses, expect
     shutil.copy(ROOT / "deploy/launchd/today-runner.sh", runner)
     tools = tmp_path / "scripts/tools"
     tools.mkdir(parents=True)
+    install_project_python(tools.parent)
     trace = tmp_path / "calls"
     paths = [tools.parent / "main.py", tools / "course_core_minutes.py",
              tools / "course_opening_auction.py", tools / "theme_intraday_breadth.py",

@@ -32,6 +32,5 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') sector-correlation daily start ====="
 # 5. 凭据存在性诊断（${VAR:+set} 只判存在不打值，规避 /tmp/*.log 泄漏）
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set}"
 
-# /usr/bin/python3 绝对路径：按 launchd-deploy.md 规范保证版本可预测；依赖装在
-# system python user-site（与 volume-watch runner 同款，dry-run 实证 tushare/pandas 可用）。
-exec /usr/bin/python3 scripts/main.py sector-correlation daily --no-push --input-by launchd
+# 复用项目已核验的解释器。
+exec ./scripts/project-python scripts/main.py sector-correlation daily --no-push --input-by launchd

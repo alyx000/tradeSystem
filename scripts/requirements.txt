@@ -1,23 +1,31 @@
+# 后端直接依赖在本地与 CI 共用；首次切换沿用现行采集与渲染版本。
 # 数据采集
-tushare>=1.4.0
-akshare>=1.12.0
-yfinance>=0.2.40       # 海外指数与美股机构评级数据源
-pytdx>=1.72            # 通达信直连，平均股价880003与微盘股880823（最近800根日线）（TdxProvider）
+yfinance==1.2.0        # 美港股行情与机构评级
+pandas==2.3.3
+numpy==2.0.2
+tushare==1.4.25
+akshare==1.18.49
+pytdx==1.72            # 通达信直连，平均股价880003与微盘股880823（最近800根日线）（TdxProvider）
 
 # 工具
-pyyaml>=6.0
-python-dotenv>=1.0.0
-requests>=2.31.0
-Markdown>=3.5         # 盘中扫描本地 HTML 报告
-matplotlib>=3.8.0      # 历史趋势 PNG（无界面后端）
+pyyaml==6.0.3
+python-dotenv==1.2.1
+requests==2.32.5
+openpyxl==3.1.5          # 国证月度成分权重 XLSX
+xlrd==2.0.2            # 国证当日成分与已披露权重 XLS
+matplotlib==3.9.4
+Pillow==11.3.0
+pypdf==6.14.2
+Markdown==3.9         # 盘中扫描本地 HTML 预览
 
 # 定时任务
-apscheduler>=3.10.0
+apscheduler==3.11.2
 
 # Web 后端
-fastapi>=0.115.0
-uvicorn>=0.34.0
+fastapi==0.128.8
+uvicorn==0.39.0
 
 # 测试
-pytest>=8.0.0
-httpx>=0.28.0
+pytest==8.4.2
+httpx==0.28.1
+reportlab==4.4.9        # PDF 归档校验用例

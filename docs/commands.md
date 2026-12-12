@@ -108,6 +108,7 @@
 
 | 命令 | 说明 |
 |------|------|
+| `make bootstrap-python` | 安装和核验项目 Python 环境 |
 | `make commands-check` | verify docs/commands.md is up to date |
 | `make commands-doc` | regenerate docs/commands.md from Makefile |
 | `make commands-open` | open commands center in browser |

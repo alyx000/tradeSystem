@@ -1,0 +1,30 @@
+#!/bin/sh
+# 从任意目录启动项目 Python。存量安装可显式保留旧入口，检查和新安装要求依赖已就绪。
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+runtime="$root/.runtime/python"
+require_ready=false
+if [ "${1:-}" = "--require-ready" ]; then
+    require_ready=true
+    shift
+fi
+
+if [ -L "$runtime/current" ]; then
+    # 固定本次进程及其子进程所用的版本，避免运行中重新安装导致混用环境。
+    if env_dir=$(CDPATH= cd -P -- "$runtime/current" && pwd) &&
+        [ -f "$env_dir/.requirements-sha256" ] && [ -x "$env_dir/bin/python" ]; then
+        unset PYTHONHOME PYTHONPATH
+        VIRTUAL_ENV="$env_dir"
+        PATH="$env_dir/bin:$PATH"
+        export VIRTUAL_ENV PATH
+        if [ "$require_ready" = true ]; then
+            "$env_dir/bin/python" -I "$root/scripts/bootstrap_python.py" --check-ready
+        fi
+        exec "$env_dir/bin/python" "$@"
+    fi
+elif [ ! -e "$runtime/current" ] && [ "$require_ready" = false ] && [ -f "$runtime/legacy-system-python" ]; then
+    echo "[运行环境] 首次切换待完成，本次沿用 /usr/bin/python3。" >&2
+    exec /usr/bin/python3 "$@"
+fi
+echo "[运行环境] 项目 Python 尚未就绪，请在仓库根目录执行 make bootstrap-python。" >&2
+exit 1

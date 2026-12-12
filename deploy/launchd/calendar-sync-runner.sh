@@ -25,7 +25,7 @@ fi
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') calendar-sync start ====="
 echo "[env] TUSHARE_TOKEN=${TUSHARE_TOKEN:+set}"
 
-exec /usr/bin/python3 scripts/main.py prefetch-calendar \
+exec ./scripts/project-python scripts/main.py prefetch-calendar \
     --days 14 \
     --input-by launchd_calendar_sync \
     --json \

@@ -24,4 +24,4 @@ fi
 
 # 时间戳前缀方便排障
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') recommend $MODE start ====="
-exec /usr/bin/python3 scripts/main.py recommend "$MODE"
+exec ./scripts/project-python scripts/main.py recommend "$MODE"

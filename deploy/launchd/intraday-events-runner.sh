@@ -18,22 +18,22 @@ fi
 set +a
 echo "[intraday-events] 计划 ${planned}；DingTalk token=${DINGTALK_WEBHOOK_TOKEN:+set} secret=${DINGTALK_WEBHOOK_SECRET:+set}"
 # 同槽采样并行发起，各自记录实际收到行情的时间。
-/usr/bin/python3 scripts/tools/intraday_events.py --interval-minutes 10 --push --input-by launchd --scheduled-at "$planned" &
+./scripts/project-python scripts/tools/intraday_events.py --interval-minutes 10 --push --input-by launchd --scheduled-at "$planned" &
 market_pid=$!
-/usr/bin/python3 scripts/tools/theme_catalysts.py --scheduled-at "$planned" --input-by launchd &
+./scripts/project-python scripts/tools/theme_catalysts.py --scheduled-at "$planned" --input-by launchd &
 catalyst_pid=$!
-/usr/bin/python3 scripts/tools/course_cross_market.py --scheduled-at "$planned" --input-by launchd &
+./scripts/project-python scripts/tools/course_cross_market.py --scheduled-at "$planned" --input-by launchd &
 cross_market_pid=$!
-/usr/bin/python3 scripts/tools/broad_etf_minutes.py --scheduled-at "$planned" --input-by launchd &
+./scripts/project-python scripts/tools/broad_etf_minutes.py --scheduled-at "$planned" --input-by launchd &
 etf_pid=$!
 auction_pid=""
 large_bearish_pid=""
 if [ "$hour" = "09" ] && [ "$slot_minute" -eq 32 ]; then
-    /usr/bin/python3 scripts/tools/course_opening_auction.py --date "$day" --scheduled-at "$planned" --input-by launchd &
+    ./scripts/project-python scripts/tools/course_opening_auction.py --date "$day" --scheduled-at "$planned" --input-by launchd &
     auction_pid=$!
 fi
 if [ "$hour" = "09" ] && [ "$slot_minute" -eq 42 ]; then
-    /usr/bin/python3 scripts/tools/opening_large_bearish.py --date "$day" --push --input-by launchd &
+    ./scripts/project-python scripts/tools/opening_large_bearish.py --date "$day" --push --input-by launchd &
     large_bearish_pid=$!
 fi
 

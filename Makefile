@@ -1,8 +1,13 @@
-.PHONY: help bootstrap doctor check check-web check-scripts hooks-install dev dev-api dev-web commands-doc commands-check dashboard-open search-open commands-open plan-open knowledge-open ingest-open teachers-open holdings-open watchlist-open calendar-open industry-open db-init db-sync db-reconcile holdings holdings-refresh watchlist notes-search db-search market-open market-json market-envelope review-open review-prefill pre post regulatory ingest-list ingest-run-post ingest-run-interface ingest-inspect ingest-health ingest-reconcile wechat-teacher-should-run wechat-teacher-doctor wechat-teacher-collect wechat-teacher-show plan-draft plan-show-draft plan-confirm plan-diagnose plan-review knowledge-list knowledge-add-note knowledge-draft-from-asset knowledge-draft-from-teacher-note today-open today-close today-pre today-post today-regulatory today-evening today-watchlist today-obsidian today-ingest-inspect today-ingest-health recommend-daily recommend-daily-dry recommend-weekly recommend-weekly-dry recommend-trace volume-watch-daily volume-watch-daily-dry volume-watch-trend macro-flash macro-flash-dry macro-flash-show macro-flash-doctor morning-brief-daily morning-brief-daily-dry value-watch-daily value-watch-daily-dry value-watch-report new-high-daily new-high-daily-dry new-high-trend new-high-backfill string-yang-daily string-yang-daily-dry pattern-scan-daily pattern-scan-daily-dry research-digest research-digest-dry earnings-digest earnings-digest-dry
+PYTHON_BASE ?= python$(shell cat .python-version)
+PROJECT_PYTHON := $(CURDIR)/scripts/project-python
+COMMANDS_PYTHON ?= $(PROJECT_PYTHON)
+
+.PHONY: help bootstrap bootstrap-python doctor check check-web check-scripts hooks-install dev dev-api dev-web commands-doc commands-check dashboard-open search-open commands-open plan-open knowledge-open ingest-open teachers-open holdings-open watchlist-open calendar-open industry-open db-init db-sync db-reconcile holdings holdings-refresh watchlist notes-search db-search market-open market-json market-envelope review-open review-prefill pre post regulatory ingest-list ingest-run-post ingest-run-interface ingest-inspect ingest-health ingest-reconcile wechat-teacher-should-run wechat-teacher-doctor wechat-teacher-collect wechat-teacher-show plan-draft plan-show-draft plan-confirm plan-diagnose plan-review knowledge-list knowledge-add-note knowledge-draft-from-asset knowledge-draft-from-teacher-note today-open today-close today-pre today-post today-regulatory today-evening today-watchlist today-obsidian today-ingest-inspect today-ingest-health recommend-daily recommend-daily-dry recommend-weekly recommend-weekly-dry recommend-trace volume-watch-daily volume-watch-daily-dry volume-watch-trend macro-flash macro-flash-dry macro-flash-show macro-flash-doctor morning-brief-daily morning-brief-daily-dry value-watch-daily value-watch-daily-dry value-watch-report new-high-daily new-high-daily-dry new-high-trend new-high-backfill string-yang-daily string-yang-daily-dry pattern-scan-daily pattern-scan-daily-dry research-digest research-digest-dry earnings-digest earnings-digest-dry
 
 help:
 	@echo "Available targets:"
 	@echo "  make bootstrap     - install deps and repo-local hooks"
+	@echo "  make bootstrap-python - 安装和核验项目 Python 环境"
 	@echo "  make doctor        - print local toolchain and env status"
 	@echo "  make check         - run web + scripts checks"
 	@echo "  make check-web     - run web checks only"
@@ -78,20 +83,22 @@ help:
 	@echo "  make new-high-trend / new-high-backfill - 前复权历史新高趋势读取 / 近5年回填"
 	@echo "  make hooks-install - enable repo-local git hooks"
 
-bootstrap:
-	python3 -m pip install -r scripts/requirements.txt
+bootstrap-python:
+	"$(PYTHON_BASE)" scripts/bootstrap_python.py
+
+bootstrap: bootstrap-python
 	cd web && npm install
 	$(MAKE) hooks-install
 	@echo "Bootstrap complete. Next: make check"
 
 doctor:
-	@echo "python: $$(python3 --version 2>/dev/null || echo missing)"
 	@echo "node:   $$(node --version 2>/dev/null || echo missing)"
 	@echo "npm:    $$(npm --version 2>/dev/null || echo missing)"
-	@python3 -c "import pytest; print('pytest: installed')" 2>/dev/null || echo "pytest: missing"
 	@test -f scripts/.env && echo "scripts/.env: present" || echo "scripts/.env: missing"
 	@test -f scripts/.env.example && echo "scripts/.env.example: present" || echo "scripts/.env.example: missing"
 	@echo "git hooksPath: $$(git config --get core.hooksPath 2>/dev/null || echo unset)"
+	@"$(PROJECT_PYTHON)" --require-ready -c 'import sys; print("python:", sys.version.split()[0], sys.executable)' || exit 1
+	@"$(PROJECT_PYTHON)" --require-ready scripts/bootstrap_python.py --verify
 
 check:
 	bash check.sh
@@ -103,16 +110,16 @@ check-scripts:
 	bash check.sh --scripts
 
 commands-doc:
-	python3 scripts/generate_command_index.py
+	"$(COMMANDS_PYTHON)" scripts/generate_command_index.py
 
 commands-check:
-	python3 scripts/generate_command_index.py --check
+	"$(COMMANDS_PYTHON)" scripts/generate_command_index.py --check
 
 dev:
 	bash dev.sh
 
 dev-api:
-	cd scripts && python3 -m uvicorn api.main:app --reload --port 8000
+	cd scripts && "$(PROJECT_PYTHON)" -m uvicorn api.main:app --reload --port 8000
 
 dev-web:
 	cd web && npm run dev
@@ -151,30 +158,30 @@ industry-open:
 	open "http://localhost:5173/industry"
 
 db-init:
-	cd scripts && python3 main.py db init
+	cd scripts && "$(PROJECT_PYTHON)" main.py db init
 
 db-sync:
-	cd scripts && python3 main.py db sync
+	cd scripts && "$(PROJECT_PYTHON)" main.py db sync
 
 db-reconcile:
-	cd scripts && python3 main.py db reconcile
+	cd scripts && "$(PROJECT_PYTHON)" main.py db reconcile
 
 holdings:
-	cd scripts && python3 main.py db holdings-list
+	cd scripts && "$(PROJECT_PYTHON)" main.py db holdings-list
 
 holdings-refresh:
-	cd scripts && python3 main.py db holdings-refresh --date "$${DATE:-$$(date +%F)}" --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py db holdings-refresh --date "$${DATE:-$$(date +%F)}" --json
 
 watchlist:
-	cd scripts && python3 main.py db watchlist-list
+	cd scripts && "$(PROJECT_PYTHON)" main.py db watchlist-list
 
 notes-search:
 	@test -n "$$KEYWORD" || (echo "Usage: make notes-search KEYWORD=主线 [FROM=YYYY-MM-DD] [TO=YYYY-MM-DD]" && exit 2)
-	cd scripts && python3 main.py db query-notes --keyword "$$KEYWORD" $${FROM:+--from "$$FROM"} $${TO:+--to "$$TO"}
+	cd scripts && "$(PROJECT_PYTHON)" main.py db query-notes --keyword "$$KEYWORD" $${FROM:+--from "$$FROM"} $${TO:+--to "$$TO"}
 
 db-search:
 	@test -n "$$KEYWORD" || (echo "Usage: make db-search KEYWORD=情绪 [FROM=YYYY-MM-DD] [TO=YYYY-MM-DD]" && exit 2)
-	cd scripts && python3 main.py db db-search --keyword "$$KEYWORD" $${FROM:+--from "$$FROM"} $${TO:+--to "$$TO"}
+	cd scripts && "$(PROJECT_PYTHON)" main.py db db-search --keyword "$$KEYWORD" $${FROM:+--from "$$FROM"} $${TO:+--to "$$TO"}
 
 market-open:
 	open "http://localhost:5173/market/$${DATE:-$$(date +%F)}"
@@ -192,101 +199,101 @@ review-prefill:
 	curl -fsS "http://localhost:8000/api/review/$${DATE:-$$(date +%F)}/prefill"
 
 pre:
-	cd scripts && python3 main.py pre
+	cd scripts && "$(PROJECT_PYTHON)" main.py pre
 
 post:
-	cd scripts && python3 main.py post
+	cd scripts && "$(PROJECT_PYTHON)" main.py post
 
 # 行业推荐定时推送（钉钉机器人）
 recommend-daily:
-	cd scripts && python3 main.py recommend daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py recommend daily
 
 recommend-daily-dry:
-	cd scripts && python3 main.py recommend daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py recommend daily --dry-run
 
 recommend-weekly:
-	cd scripts && python3 main.py recommend weekly
+	cd scripts && "$(PROJECT_PYTHON)" main.py recommend weekly
 
 recommend-weekly-dry:
-	cd scripts && python3 main.py recommend weekly --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py recommend weekly --dry-run
 
 # 成交额 Top20 板块集中度监控
 volume-watch-daily:
-	cd scripts && python3 main.py volume-watch daily --input-by "$${INPUT_BY:-USER}"
+	cd scripts && "$(PROJECT_PYTHON)" main.py volume-watch daily --input-by "$${INPUT_BY:-USER}"
 
 volume-watch-daily-dry:
-	cd scripts && python3 main.py volume-watch daily --dry-run --input-by "$${INPUT_BY:-USER}"
+	cd scripts && "$(PROJECT_PYTHON)" main.py volume-watch daily --dry-run --input-by "$${INPUT_BY:-USER}"
 
 volume-watch-trend:
-	cd scripts && python3 main.py volume-watch trend
+	cd scripts && "$(PROJECT_PYTHON)" main.py volume-watch trend
 
 # 宏观快讯速读(金十源:归档+钉钉,只归档不入库)
 macro-flash:
-	cd scripts && python3 main.py macro-flash run
+	cd scripts && "$(PROJECT_PYTHON)" main.py macro-flash run
 
 macro-flash-dry:
-	cd scripts && python3 main.py macro-flash run --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py macro-flash run --dry-run
 
 macro-flash-show:
-	cd scripts && python3 main.py macro-flash show
+	cd scripts && "$(PROJECT_PYTHON)" main.py macro-flash show
 
 macro-flash-doctor:
-	cd scripts && python3 main.py macro-flash doctor
+	cd scripts && "$(PROJECT_PYTHON)" main.py macro-flash doctor
 
 morning-brief-daily:
-	cd scripts && python3 main.py morning-brief daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py morning-brief daily
 
 morning-brief-daily-dry:
-	cd scripts && python3 main.py morning-brief daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py morning-brief daily --dry-run
 
 # 价值投资条件监控(红利回撤/卖出阶梯/稀缺周线,teacher_notes#391)
 value-watch-daily:
-	cd scripts && python3 main.py value-watch daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py value-watch daily
 
 value-watch-daily-dry:
-	cd scripts && python3 main.py value-watch daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py value-watch daily --dry-run
 
 value-watch-report:
-	cd scripts && python3 main.py value-watch report
+	cd scripts && "$(PROJECT_PYTHON)" main.py value-watch report
 
 # 前复权历史新高统计
 new-high-daily:
-	cd scripts && python3 main.py new-high daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py new-high daily
 
 new-high-daily-dry:
-	cd scripts && python3 main.py new-high daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py new-high daily --dry-run
 
 new-high-trend:
-	cd scripts && python3 main.py new-high trend
+	cd scripts && "$(PROJECT_PYTHON)" main.py new-high trend
 
 new-high-backfill:
-	cd scripts && python3 main.py new-high backfill
+	cd scripts && "$(PROJECT_PYTHON)" main.py new-high backfill
 
 # 主线板块串阳首阴股票池
 string-yang-daily:
-	cd scripts && python3 main.py string-yang daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py string-yang daily
 
 string-yang-daily-dry:
-	cd scripts && python3 main.py string-yang daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py string-yang daily --dry-run
 
 # 形态篇选股形态观察清单（主线板块内四条件共振）
 pattern-scan-daily:
-	cd scripts && python3 main.py pattern-scan daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py pattern-scan daily
 
 pattern-scan-daily-dry:
-	cd scripts && python3 main.py pattern-scan daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py pattern-scan daily --dry-run
 
 research-digest:
-	cd scripts && python3 main.py research-digest daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py research-digest daily
 
 research-digest-dry:
-	cd scripts && python3 main.py research-digest daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py research-digest daily --dry-run
 
 earnings-digest:
-	cd scripts && python3 main.py earnings-digest daily
+	cd scripts && "$(PROJECT_PYTHON)" main.py earnings-digest daily
 
 earnings-digest-dry:
-	cd scripts && python3 main.py earnings-digest daily --dry-run
+	cd scripts && "$(PROJECT_PYTHON)" main.py earnings-digest daily --dry-run
 
 # 行业推荐日报 + Raindrop Workshop 埋点（dry-run，不推钉钉/不调 LLM）；用 .venv-raindrop 的 python3.12
 recommend-trace:
@@ -295,30 +302,30 @@ recommend-trace:
 		../.venv-raindrop/bin/python main.py recommend daily --dry-run
 
 ingest-list:
-	cd scripts && python3 main.py ingest list-interfaces
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest list-interfaces
 
 ingest-run-post:
-	cd scripts && python3 main.py ingest run --stage post_core --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest run --stage post_core --date "$$(date +%F)"
 
 ingest-run-interface:
 	@test -n "$$NAME" || (echo "Usage: make ingest-run-interface NAME=block_trade [DATE=YYYY-MM-DD]" && exit 2)
-	cd scripts && python3 main.py ingest run-interface --name "$$NAME" --date "$${DATE:-$$(date +%F)}" --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest run-interface --name "$$NAME" --date "$${DATE:-$$(date +%F)}" --json
 
 ingest-inspect:
-	cd scripts && python3 main.py ingest inspect --date "$${DATE:-$$(date +%F)}" $${STAGE:+--stage "$$STAGE"} $${INTERFACE:+--interface "$$INTERFACE"} --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest inspect --date "$${DATE:-$$(date +%F)}" $${STAGE:+--stage "$$STAGE"} $${INTERFACE:+--interface "$$INTERFACE"} --json
 
 ingest-health:
-	cd scripts && python3 main.py ingest health --date "$${DATE:-$$(date +%F)}" --days "$${DAYS:-7}" --limit "$${LIMIT:-10}" $${STAGE:+--stage "$$STAGE"} --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest health --date "$${DATE:-$$(date +%F)}" --days "$${DAYS:-7}" --limit "$${LIMIT:-10}" $${STAGE:+--stage "$$STAGE"} --json
 
 ingest-reconcile:
-	cd scripts && python3 main.py ingest reconcile --stale-minutes "$${STALE_MINUTES:-5}" --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest reconcile --stale-minutes "$${STALE_MINUTES:-5}" --json
 
 wechat-teacher-should-run:
 	@test -n "$$PHASE" || (echo "Usage: make wechat-teacher-should-run PHASE=post-market|pre-trading-eve [DATE=YYYY-MM-DD]" && exit 2)
-	cd scripts && python3 main.py wechat-teacher-feed should-run --phase "$$PHASE" --date "$${DATE:-$$(date +%F)}" --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py wechat-teacher-feed should-run --phase "$$PHASE" --date "$${DATE:-$$(date +%F)}" --json
 
 wechat-teacher-doctor:
-	cd scripts && python3 main.py wechat-teacher-feed doctor --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py wechat-teacher-feed doctor --json
 
 wechat-teacher-collect:
 	@test -n "$$PHASE" || (echo "Usage: make wechat-teacher-collect PHASE=post-market|pre-trading-eve INPUT_BY=codex_automation [DATE=YYYY-MM-DD] [FORCE=1] [CACHED_ONLY=1] [DRY_RUN=1]" && exit 2)
@@ -328,70 +335,70 @@ wechat-teacher-collect:
 	case "$${CACHED_ONLY:-}" in ""|0|false|no) ;; 1|true|yes) set -- "$$@" --cached-only ;; *) echo "CACHED_ONLY must be 0/1/false/true/no/yes" >&2; exit 2 ;; esac; \
 	case "$${DRY_RUN:-}" in ""|0|false|no) ;; 1|true|yes) set -- "$$@" --dry-run ;; *) echo "DRY_RUN must be 0/1/false/true/no/yes" >&2; exit 2 ;; esac; \
 	cd scripts; \
-	python3 main.py wechat-teacher-feed collect --phase "$$PHASE" --date "$${DATE:-$$(date +%F)}" --input-by "$$INPUT_BY" "$$@" --json
+	"$(PROJECT_PYTHON)" main.py wechat-teacher-feed collect --phase "$$PHASE" --date "$${DATE:-$$(date +%F)}" --input-by "$$INPUT_BY" "$$@" --json
 
 wechat-teacher-show:
-	cd scripts && python3 main.py wechat-teacher-feed show --date "$${DATE:-$$(date +%F)}" $${PHASE:+--phase "$$PHASE"} --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py wechat-teacher-feed show --date "$${DATE:-$$(date +%F)}" $${PHASE:+--phase "$$PHASE"} --json
 
 plan-draft:
-	cd scripts && python3 main.py plan draft --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py plan draft --date "$$(date +%F)"
 
 plan-show-draft:
-	cd scripts && python3 main.py plan show-draft --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py plan show-draft --date "$$(date +%F)"
 
 plan-confirm:
 	@test -n "$$DRAFT_ID" || (echo "Usage: make plan-confirm DRAFT_ID=draft_xxx [DATE=YYYY-MM-DD]" && exit 2)
-	cd scripts && python3 main.py plan confirm --date "$${DATE:-$$(date +%F)}" --draft-id "$$DRAFT_ID"
+	cd scripts && "$(PROJECT_PYTHON)" main.py plan confirm --date "$${DATE:-$$(date +%F)}" --draft-id "$$DRAFT_ID"
 
 plan-diagnose:
 	@test -n "$$PLAN_ID" || (echo "Usage: make plan-diagnose PLAN_ID=plan_xxx" && exit 2)
-	cd scripts && python3 main.py plan diagnose --date "$${DATE:-$$(date +%F)}" --plan-id "$$PLAN_ID" --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py plan diagnose --date "$${DATE:-$$(date +%F)}" --plan-id "$$PLAN_ID" --json
 
 plan-review:
 	@test -n "$$PLAN_ID" || (echo "Usage: make plan-review PLAN_ID=plan_xxx [DATE=YYYY-MM-DD]" && exit 2)
-	cd scripts && python3 main.py plan review --date "$${DATE:-$$(date +%F)}" --plan-id "$$PLAN_ID"
+	cd scripts && "$(PROJECT_PYTHON)" main.py plan review --date "$${DATE:-$$(date +%F)}" --plan-id "$$PLAN_ID"
 
 knowledge-list:
-	cd scripts && python3 main.py knowledge list
+	cd scripts && "$(PROJECT_PYTHON)" main.py knowledge list
 
 knowledge-add-note:
-	cd scripts && python3 main.py knowledge add-note --title "资讯摘录" --content "机器人回流，关注 002594.SZ"
+	cd scripts && "$(PROJECT_PYTHON)" main.py knowledge add-note --title "资讯摘录" --content "机器人回流，关注 002594.SZ"
 
 knowledge-draft-from-asset:
 	@test -n "$$ASSET_ID" || (echo "Usage: make knowledge-draft-from-asset ASSET_ID=asset_xxx" && exit 2)
-	cd scripts && python3 main.py knowledge draft-from-asset --asset-id "$$ASSET_ID" --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py knowledge draft-from-asset --asset-id "$$ASSET_ID" --date "$$(date +%F)"
 
 knowledge-draft-from-teacher-note:
 	@test -n "$$NOTE_ID" || (echo "Usage: make knowledge-draft-from-teacher-note NOTE_ID=42" && exit 2)
-	cd scripts && python3 main.py knowledge draft-from-teacher-note --note-id "$$NOTE_ID" --date "$${DATE:-$$(date +%F)}"
+	cd scripts && "$(PROJECT_PYTHON)" main.py knowledge draft-from-teacher-note --note-id "$$NOTE_ID" --date "$${DATE:-$$(date +%F)}"
 
 today-open: today-pre
 
 today-close: today-post
 
 today-pre:
-	cd scripts && python3 main.py pre --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py pre --date "$$(date +%F)"
 
 today-post:
-	cd scripts && python3 main.py post --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py post --date "$$(date +%F)"
 
 today-regulatory:
-	cd scripts && python3 main.py regulatory --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py regulatory --date "$$(date +%F)"
 
 today-evening:
-	cd scripts && python3 main.py evening --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py evening --date "$$(date +%F)"
 
 today-watchlist:
-	cd scripts && python3 main.py watchlist --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py watchlist --date "$$(date +%F)"
 
 today-obsidian:
-	cd scripts && python3 main.py obsidian --date "$$(date +%F)"
+	cd scripts && "$(PROJECT_PYTHON)" main.py obsidian --date "$$(date +%F)"
 
 today-ingest-inspect:
-	cd scripts && python3 main.py ingest inspect --date "$$(date +%F)" --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest inspect --date "$$(date +%F)" --json
 
 today-ingest-health:
-	cd scripts && python3 main.py ingest health --date "$$(date +%F)" --days 7 --json
+	cd scripts && "$(PROJECT_PYTHON)" main.py ingest health --date "$$(date +%F)" --days 7 --json
 
 hooks-install:
 	git config core.hooksPath .githooks
