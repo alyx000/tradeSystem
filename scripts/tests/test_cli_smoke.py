@@ -225,6 +225,13 @@ ALL_SKILL_COMMANDS = (
 )
 
 ARCHITECTURE_COMMANDS = [
+    ["backtest", "list", "--json"],
+    ["backtest", "inspect", "--strategy", "board-break"],
+    ["backtest", "run", "--strategy", "board-break", "--start", "2026-11-26",
+     "--end", "2026-12-11", "--engine", "rqalpha", "--no-push", "--input-by", "USER", "--json"],
+    ["backtest", "optimize", "--strategy", "board-break", "--config", "experiment.yaml",
+     "--no-push", "--input-by", "USER", "--json"],
+    ["backtest", "compare", "--runs", "RUN_ID_1", "RUN_ID_2", "--json"],
     # 基础盘前/盘后与 legacy 常驻调度器
     ["prefetch-calendar", "--input-by", "pytest"],
     ["prefetch-calendar", "--days", "14", "--from", "2026-07-29",
