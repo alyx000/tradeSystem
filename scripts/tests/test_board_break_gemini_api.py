@@ -93,3 +93,19 @@ def test_usage_allowlist_and_price(monkeypatch):
     assert gemini_api.estimate_usd({}) is None
     assert gemini_api.estimate_usd(dict(usage, cachedContentTokenCount=1001)) is None
     assert gemini_api.estimate_usd(dict(usage, thoughtsTokenCount=None)) is None
+
+
+def test_network_error_and_child_start_failure(monkeypatch):
+    monkeypatch.setenv('GEMINI_API_KEY', 'test')
+    def network_error(*args,**kwargs):
+        raise gemini_api.requests.ConnectionError('secret')
+    monkeypatch.setattr(gemini_api.requests,'post',network_error)
+    with pytest.raises(gemini_api.GeminiError,match='network_error'):
+        gemini_api._request('test',timeout=20,schema=None)
+    def no_process(*args,**kwargs):
+        raise OSError('secret')
+    monkeypatch.setattr(gemini_api.subprocess,'run',no_process)
+    audit={}
+    with pytest.raises(gemini_api.GeminiError,match='model_start_failed'):
+        gemini_api.generate('test',timeout=20,audit=audit)
+    assert audit['requests']==0 and audit['estimated_usd'] is None and 'secret' not in str(audit)

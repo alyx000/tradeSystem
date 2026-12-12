@@ -93,6 +93,9 @@ def _facts(result, delayed):
 
 def generate(result, remaining_seconds, delayed=False):
     """将本次核验事实交给 Gemini API，合格正文直接用于发送。"""
+    if result.get('analysis_version'):
+        from . import mobile_brief
+        return mobile_brief.generate(result, remaining_seconds, delayed)
     facts = _facts(result, delayed)
     audit = dict(provider=gemini_api.PROVIDER, status='fallback', evidence_sha256=digest(facts))
     budget = min(MAX_SECONDS, int(remaining_seconds) - 3)

@@ -110,3 +110,46 @@ def compare(root, current):
         return dict(status='unavailable', reason=str(exc))
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
         return dict(status='unavailable', reason='09:35 对照凭据缺失或结构异常')
+
+
+def previous_notes(root, current, parent=None):
+    """对比只解释名次变化。尾盘是新样本，不把不同名单的名次相减。"""
+    from .push_report import comparison_lines
+    if current['stage'] == 'open-review':
+        return comparison_lines(current)
+    try:
+        if current['stage'] == 'tail':
+            day, mode = current['date'], current['mode']
+            paths = list((Path(root)/mode/day/'open-review').glob('*/manifest.json'))
+            marker = Path(root)/'delivery'/f'{day}-open-review.json'
+            if mode == 'live' and marker.is_file():
+                target = json.loads(marker.read_bytes())['manifest_sha256']
+                paths = [p for p in paths if store.sha(p.read_bytes()) == target]
+            path, = paths
+            prior, sha = store.load(path)
+            if (prior['date'], prior['mode'], prior['stage'], prior['cutoff']) != (
+                    day, mode, 'open-review', day+'T09:40:00+08:00'):
+                raise ValueError
+            if mode == 'live' and not 0 <= (datetime.fromisoformat(prior['started_at'])
+                    - datetime.fromisoformat(prior['cutoff'])).total_seconds() <= data.LIVE_COLLECTION_GRACE_SECONDS:
+                raise ValueError
+            old = _ranks(prior)
+            if old is None:
+                raise ValueError
+            current['comparison_manifest_sha256'] = sha
+            common = set(old).intersection(r['code'] for r in current['candidates'])
+            return [f'尾盘重筛，与09:40的{len(old)}只重合{len(common)}只，不跨池比较名次。']
+        old, new = _ranks(parent), _ranks(current)
+        if old is None or new is None:
+            raise ValueError
+        def place(rows, code):
+            rank = rows[code]['rank']
+            tied = sum(r['rank'] == rank for r in rows.values()) > 1
+            return ('并列' if tied else '') + str(rank)
+        changes = [(abs(old[c]['rank']-new[c]['rank']), c) for c in new
+                   if place(old, c) != place(new, c)]
+        changes.sort(key=lambda x: -x[0])
+        top = [f"{new[c]['name']} {place(old,c)}→{place(new,c)}" for _,c in changes[:3]]
+        return ['较前日尾盘（复核后重排）｜' + ('、'.join(top) or '在榜名次持平')]
+    except (ValueError, TypeError, KeyError, AttributeError, OSError):
+        return [('09:40' if current['stage']=='tail' else '前日尾盘') + '对照未核全，变化待核。']

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 import uuid
 
 from .data import EvidenceError, TZ
@@ -178,12 +179,19 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
             remaining = (midnight - copy_clock).total_seconds()
         else:
             remaining = 600 - elapsed
+        rendering_started = time.monotonic()
         generated, copy_audit = final_copy.generate(result, remaining, delayed)
+        ready = time.monotonic()
         if generated:
             pages = generated
         receipt = dict(status='attempting', input_by=input_by, at=clock.isoformat(),
                        manifest_sha256=manifest_hash, pages_total=len(pages),
                        report_status=result['status'], message_kind='report' if live_ranking else 'status')
+        if result.get('analysis_version'):
+            receipt['render_ms'] = round((ready-rendering_started)*1000, 2)
+            if result.get('started_at'):
+                elapsed_to_copy = (copy_clock-datetime.fromisoformat(result['started_at'])).total_seconds()
+                receipt['scan_to_ready_ms'] = round((elapsed_to_copy+ready-rendering_started)*1000, 2)
         if copy_audit:
             receipt['final_copy'] = dict(copy_audit, used=bool(generated))
         with marker.open('xb') as stream:
@@ -227,5 +235,7 @@ def deliver(root, manifest_path, input_by, pusher_factory=None, now=None):
                        pages_attempted=attempted, pages_unattempted=len(pages)-attempted)
         if last['status'] == 'not_sent':
             receipt.update(status='failed', reason=last['reason'])
+        if result.get('analysis_version'):
+            receipt['delivery_ms'] = round((time.monotonic()-ready)*1000, 2)
         _replace_receipt(done, receipt)
         return {**receipt, 'receipt': str(done)}

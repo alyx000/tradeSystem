@@ -147,6 +147,7 @@ def _generate(prompt, *, timeout, schema, metrics):
     except subprocess.TimeoutExpired:
         raise GeminiError('timeout') from None
     except OSError:
+        metrics['requests'] = 0
         raise GeminiError('model_start_failed') from None
     if run.returncode:
         raise GeminiError('model_api_failed')
