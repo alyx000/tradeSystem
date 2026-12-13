@@ -43,6 +43,32 @@ def prepare_daily_comparison(run,input_by,recent_report):
     content, card = prepare_card(run, full_report, input_by)
     return content, full_report, card
 
+def report_already_sent(path, ledger, binding, date):
+    body_path = path.with_suffix('.md')
+    content = body_path.read_text()
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    part_hashes = [hashlib.sha256(chunk.encode()).hexdigest() for chunk in chunks_of(content)]
+    if (ledger['date'] != date or ledger['content_sha256'] != digest or path.stem != digest
+            or ledger['part_sha256'] != part_hashes or ledger['total_parts'] != len(part_hashes)
+            or sorted(ledger['sent_parts']) != list(range(len(part_hashes)))):
+        raise ValueError('成功回执与已发正文或分片记录不符')
+    print(json.dumps(dict(status='already_sent', receipt=str(path),
+                          same_report_version=all(ledger.get(key) == value for key, value in binding.items()),
+                          delivered_full_report=ledger['full_report'],
+                          delivered_full_report_sha256=ledger['full_report_sha256'],
+                          delivered_card_validation=ledger.get('phone_card_validation')), ensure_ascii=False))
+
+
+def check_prepared(run,details,body,digest,full_report):
+    plan=read(run/'enhanced-v2/delivery-prepared.json')
+    if (plan['status']!='prepared' or plan['parts']!=1 or plan['body']!=str(body)
+            or plan['sha256']!=digest or sha(body)!=digest or plan['full_report']!=full_report
+            or any(plan.get(k)!=v for k,v in details.items())
+            or sha(details['phone_card'])!=digest
+            or sha(details['phone_card_validation'])!=details['phone_card_validation_sha256']):
+        raise ValueError('已核验的短卡、文案或正文发生变化，停止推送')
+
+
 def main(run,input_by,send,supplement_only=False):
     r=load_verified(run)
     persistence,full_report=prepare_persistence(run,r,input_by)
@@ -60,17 +86,37 @@ def main(run,input_by,send,supplement_only=False):
     out=run/'enhanced-v2'/('dingtalk-persistence' if kind=='persistence_supplement' else 'dingtalk');out.mkdir(exist_ok=True);digest=hashlib.sha256(content.encode()).hexdigest();body=out/(digest+'.md')
     if body.exists():assert body.read_text()==content
     else:body.write_text(content)
+    tracking = kind == 'daily' and details.get('presentation_version') == 'volume-tracking-2026-12-13'
     if not send:
         info=dict(status='prepared',parts=len(chunks),body=str(body),sha256=digest,full_report=full_report,**details)
+        if tracking:
+            from .final_comparison import immutable
+            from tools.volume_buildup_recent import encode
+            immutable(run/'enhanced-v2/delivery-prepared.json', encode(info).encode())
         print(json.dumps(info,ensure_ascii=False));return
     with (out/'.lock').open('a+') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        for old in out.glob('*.json'):
-            previous=read(old)
-            if previous.get('status') in ('sending','delivery_unknown'):raise RuntimeError('prior delivery unknown; no blind resend')
+        if tracking:
+            from . import audit_tracking
+            audit_tracking.run(run, input_by, False)
+            check_prepared(run,details,body,digest,full_report)
         path = out/(digest+'.json')
         binding = dict(report_sha256=sha(run/'enhanced-v2/report.json'), full_report=full_report,
                        full_report_sha256=sha(full_report), delivery_kind=kind, **details)
+        facts_sha = details.get('wording', {}).get('facts_sha256')
+        same_facts_sent = None
+        for old in sorted(out.glob('*.json')):
+            previous = read(old)
+            if previous.get('status') in ('sending', 'delivery_unknown'):
+                raise RuntimeError('prior delivery unknown; no blind resend')
+            if (facts_sha and previous.get('status') == 'sent' and previous.get('date') == run.name
+                    and previous.get('delivery_kind') == kind
+                    and previous.get('wording', {}).get('facts_sha256') == facts_sha):
+                same_facts_sent = (old, previous)
+        if same_facts_sent:
+            old, previous = same_facts_sent
+            report_already_sent(old, previous, binding, run.name)
+            return
         part_hashes = [hashlib.sha256(chunk.encode()).hexdigest() for chunk in chunks]
         ledger = read(path) if path.exists() else dict(date=run.name, input_by=input_by, status='pending',
                     content_sha256=digest, total_parts=len(chunks), part_sha256=part_hashes,
@@ -78,14 +124,10 @@ def main(run,input_by,send,supplement_only=False):
         if (ledger['date'] != run.name or ledger['content_sha256'] != digest
                 or ledger['part_sha256'] != part_hashes or ledger['total_parts'] != len(chunks)):
             raise ValueError('发送回执与日期、正文或分片不符')
-        same_binding = all(ledger.get(key) == value for key, value in binding.items())
         if ledger['status'] == 'sent':
-            if sorted(ledger['sent_parts']) != list(range(len(chunks))):
-                raise ValueError('成功回执的分片记录不完整')
-            print(json.dumps(dict(status='already_sent', receipt=str(path), same_report_version=same_binding,
-                             delivered_full_report=ledger['full_report'], delivered_full_report_sha256=ledger['full_report_sha256'],
-                             delivered_card_validation=ledger.get('phone_card_validation')), ensure_ascii=False))
+            report_already_sent(path, ledger, binding, run.name)
             return
+        same_binding = all(ledger.get(key) == value for key, value in binding.items())
         if not same_binding:
             if ledger['attempts'] or ledger['sent_parts']:
                 raise ValueError('发送已开始且报告版本变化，保留原回执待核')
@@ -104,8 +146,6 @@ def main(run,input_by,send,supplement_only=False):
             if not ok:ledger['status']='delivery_unknown';dump(path,ledger);print('delivery_unknown');raise SystemExit(2)
             ledger['sent_parts'].append(i);attempt['result']='confirmed_success';ledger['status']='sent' if len(ledger['sent_parts'])==len(chunks) else 'partial';dump(path,ledger)
         print(json.dumps(dict(status=ledger['status'],parts=ledger['total_parts'],sent_parts=ledger['sent_parts'],receipt=str(path)),ensure_ascii=False))
-
-
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-dir', type=Path, required=True)
