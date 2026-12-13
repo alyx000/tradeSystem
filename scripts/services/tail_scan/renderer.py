@@ -223,8 +223,16 @@ def _report_prefix(scan_result: dict, pk_result: dict | None) -> list[str]:
     date = scan_result.get("quote_date", "")
     qt = scan_result.get("quote_time", "")
     lines = [f"# 尾盘强势股观察清单 · {date} {qt}\n", _DISCLAIMER,
-             f"\n筛选：涨幅>7% ∩ 非ST ∩ 成交额>20亿 ∩ 未涨停 · 全市场扫 {scan_result.get('scanned', 0)} 只 → "
-             f"命中 **{scan_result.get('matched', 0)}** 只\n"]
+             (f"\n筛选：涨幅>7% ∩ 非ST ∩ 成交额>20亿 ∩ 未涨停 · 全市场扫 {scan_result.get('scanned', 0)} 只 → "
+              f"命中 **{scan_result.get('matched', 0)}** 只\n")]
+    if pk_result and pk_result.get("planned"):
+        sources = [m["provider"] for m in pk_result["matches"] if m["state"] == "valid"]
+        lines.append(f"\n> [事实] PK 有效对局 {len(sources)}/{pk_result['planned']}，"
+                     f"{pk_result['model']}（{pk_result['effort']}）{sources.count('openai')} 场，"
+                     f"Antigravity CLI {sources.count('antigravity')} 场。\n")
+        if pk_result.get("completed", pk_result["planned"]) < pk_result["planned"]:
+            lines.append(f"> 共 {pk_result['planned']} 场，已启动 {pk_result['attempted']} 场，"
+                         f"按时完成 {pk_result['completed']} 场。\n")
     if pk_result and pk_result.get("status") == "melted":
         lines.append("\n> [判断] PK 循环赛熔断（预算/无效场率超限），仅按粗分排序展示。\n")
     return lines
@@ -236,11 +244,13 @@ def _candidate_block(card: dict, pk_result: dict | None) -> str:
         tags.append("主线")
     tag_s = ("｜" + " ".join(tags)) if tags else ""
     lines = [
-        f"- **{card.get('name','')}**（{card.get('code','')}）涨{_fmt(card.get('pct_chg'), 2, '%')} "
-        f"成交{_fmt(card.get('amount_yi'), 2, '亿')} 近5日{_fmt(card.get('gain5'), 1, '%')} "
-        f"连涨{_fmt(card.get('up_days'), 0)}天 "
-        f"均线{card.get('ma_position_label') or '—'}"
-        f"{tag_s}{_rank_note(pk_result, card.get('code'))}\n"
+        (
+            f"- **{card.get('name','')}**（{card.get('code','')}）涨{_fmt(card.get('pct_chg'), 2, '%')} "
+            f"成交{_fmt(card.get('amount_yi'), 2, '亿')} 近5日{_fmt(card.get('gain5'), 1, '%')} "
+            f"连涨{_fmt(card.get('up_days'), 0)}天 "
+            f"均线{card.get('ma_position_label') or '—'}"
+            f"{tag_s}{_rank_note(pk_result, card.get('code'))}\n"
+        )
     ]
     lines.extend(_render_concept_context(card))
     lines.extend(_render_industry_logic(card))
@@ -341,7 +351,7 @@ def _render_pk_detail(pk_result, scored) -> str:
         reason = _plain(m.get("reason", ""), C.PK_REASON_MAX_CHARS)
         out.append(
             f"- {names.get(a, a)} vs {names.get(b, b)} → 胜：**{names.get(w, w)}**"
-            f" ｜ {reason}\n")
+            f" ｜ {reason}" + ("（Antigravity CLI）" if m.get("provider") == "antigravity" else "") + "\n")
     return "".join(out)
 
 

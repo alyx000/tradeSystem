@@ -687,11 +687,11 @@ python3 main.py intraday-summary run --json       # 结构化运行回执
 工作日 14:40 per-task launchd（`com.alyx.tradesystem.tail-scan`），不进 `schedule`/APScheduler；休眠期间不触发（需盘中 mac 唤醒）。也可手动执行：
 
 ```bash
-python3 main.py tail-scan daily
-python3 main.py tail-scan daily --date 2026-07-13 --dry-run   # 只打印，不落盘不推送（历史校准）
-python3 main.py tail-scan daily --no-push                      # 落盘但不推送
-python3 main.py tail-scan daily --no-llm                       # 跳过 LLM 两两 PK
-python3 main.py tail-scan daily --min-pct 7 --min-amount 20    # 显式指定筛选阈值（同默认值）
+scripts/project-python scripts/main.py tail-scan daily
+scripts/project-python scripts/main.py tail-scan daily --dry-run --no-llm  # 实时预览，不调用模型、不落盘、不推送
+scripts/project-python scripts/main.py tail-scan daily --no-push                      # 落盘但不推送
+scripts/project-python scripts/main.py tail-scan daily --no-llm                       # 跳过 LLM 两两 PK
+scripts/project-python scripts/main.py tail-scan daily --min-pct 7 --min-amount 20    # 显式指定筛选阈值（同默认值）
 ```
 
 - **候选筛选（[事实]）**：全市场实时快照（`get_realtime_quotes`，sina 分片源单点脆弱，14:40 单次触发失败自动重试一次，仍失败落 `source_failed`）→ 涨幅 > `--min-pct`（默认 7%）∩ 非ST ∩ 成交额 > `--min-amount`（默认 20 亿）∩ 未涨停；涨停按实时价是否触及板块制度、前收盘价及交易所分币舍入后的正式涨停价判定，在构建事实卡与 PK 前直接剔除。上市后前 5 个开放日属无涨跌幅限制日，不套用常规理论涨停价；上市日或所需交易日历无法确认时落 `source_failed`，不猜测。
@@ -700,12 +700,12 @@ python3 main.py tail-scan daily --min-pct 7 --min-amount 20    # 显式指定筛
 - **产业逻辑增强（每票展示）**：`[事实·主营]` 由 Tushare `stock_company` 主源、AkShare `stock_zyjs_ths` 补缺，摘要优先级为 `main_business` > `introduction` > `business_scope`；这是扫描时取得的当前公开静态资料，**不是历史 as-of 快照**。`[判断·产业链位置]` 只基于申万二级、主营摘要与产品做受控归纳，不引入模型自由发挥。
 - **近30自然日催化（只读本地证据）**：`teacher_notes` 仅按标准股票代码精确命中，慧博摘要仅按股票名称精确命中，`industry_info` 基于申万二级、主营摘要、产品或已验证概念标签做受控匹配；证据分别保留 `[事实]`、`[老师观点]`、`[研报观点]`、`[来源陈述]` 边界标签。任一来源失败只降级主营或催化对应维度，不中断整批筛选与报告。
 - **粗权重分**：仅用于 PK 强池截断（`PK_POOL_MAX=12`）与排序破平，**不进 PK prompt**；PK 只喂边界受控字段（产业链位置显式保留程序 `[判断]`，近期催化保留事实/观点/来源标签）。
-- **LLM 两两 PK 循环赛（`--no-llm` 关闭）**：`itertools.combinations` 循环赛，180 秒预算熔断/无效场率 >50% 熔断（`status="melted"`）；候选 <2 只时 `run_pk` 自走 `status="skipped"`（不再用 `len(scored)>=2` 短路，避免与 `--no-llm` 的 `None` 分支撞车）；PK 理由段经红线过滤后渲染。
+- **LLM 两两 PK**：至少两只候选才调用 OpenAI Responses API，固定 `gpt-6.3-astra`、`reasoning.effort=high`。校验回包模型、胜者和理由。最多 8 场并发，单场 API 最多 60 秒。失败或裁决无效时在剩余预算内由 Antigravity CLI 兜底一次，备用进程并发上限 2，排队也计时。启动、鉴权、限流或配置错误后，尚未发起请求的对局直接用 CLI，保留在途请求的有效结果。按原配对顺序计分，迟到结果不计。报告列有效场次、两路各自判定数并标出备用对局。整批共用 180 秒，超时或无效场率超过 50% 时仅列粗分排序。`--no-llm` 同时关闭两路。
 - **输出**：候选清单按 PK 名次 / 粗分排序，排序标 `[判断]`，每票显示 `[事实·主营]`、`[判断·产业链位置]` 与近期催化分层标签；数据时效声明区分实时快照、T-1 逻辑/板块、当前公开静态主营和近30自然日催化。本地 MD 在 `data/reports/tail-scan/` 保留全量；钉钉正文超长时限制为 ≤18000 UTF-8 bytes、最多前12个完整候选块，并附完整报告路径，绝不从候选块中间截断。
 - **三档运行**：裸 `daily`（落盘+推）/ `--no-push`（落盘+仅打印）/ `--dry-run`（只打印，不落盘不推送）。
 - **核心源失败**：不产出正常候选清单，落 `source_failed` 失败报告 + 推告警 + 非零退出（launchd 场景可观测，镜像 board-break）。
 - **无池无状态**：不落库、不建观察池、不写交易计划层。
-- 依赖 env 同 volume-watch（`TUSHARE_TOKEN` + 钉钉）；PK 依赖 Antigravity CLI（同 board-break/research-digest 家族），可调 env：`ANTIGRAVITY_BIN`/`AGY_BIN`、`LLM_MODEL`、`LLM_TIMEOUT_SECONDS`；红线过滤复用 `services.recommend.formatter.REDLINE_KEYWORDS`。
+- 行情与钉钉配置沿用原任务。API 使用 `OPENAI_API_KEY`，备用 CLI 使用本机登录态及 `ANTIGRAVITY_BIN` / `AGY_BIN`，按 `utils.llm_cli` 解析备用模型。两路都受 `LLM_TIMEOUT_SECONDS` 上限约束。`--dry-run` 仍可能产生调用费用，离线核验模型逻辑用隔离测试。
 
 ## 4日均线二波观察池（ma-breakout）
 

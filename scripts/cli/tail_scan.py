@@ -69,20 +69,13 @@ def _run_daily(config: dict, args: argparse.Namespace) -> None:
                     logger.info("[tail-scan daily] 失败报告已落盘 %s", path)
                 except OSError:
                     # 落盘失败不得挡掉告警——告警是本分支的核心可观测性
-                    logger.error("[tail-scan daily] 失败报告落盘异常，继续尝试推送告警", exc_info=True)
+                    logger.exception("[tail-scan daily] 失败报告落盘异常，继续尝试推送告警")
                 if not args.no_push:
                     _push(f"⚠️ 尾盘扫描·数据失败 · {date}", md)
             sys.exit(1)
         cards = scorer.build_fact_cards(conn, registry, scan_result, params={"date": date})
         scored = scorer.score_all(cards)
-        # 不用 `and len(scored) >= 2` 短路——短路会让 pk_result 恒为 None，
-        # 与 --no-llm 走的 None 分支撞车，导致 0/1 候选文案（"PK 未运行" vs
-        # "候选不足 2 只"）不一致（镜像 board_break.py 同一处已修复的坑）。
-        # run_pk 内部 len(pool)<2 时自走 status="skipped" 状态机。
-        pk_result = None
-        if not args.no_llm:
-            llm_runner = pk.build_llm_runner() if len(scored) >= 2 else None
-            pk_result = pk.run_pk(cards, scored, llm_runner)
+        pk_result = None if args.no_llm else pk.run_pk(cards, scored)
         md = renderer.render_daily(scan_result, scored, pk_result)
     finally:
         conn.close()

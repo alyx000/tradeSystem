@@ -1,19 +1,23 @@
-"""tail-scan PK 层：LLM 两两循环赛（复用 board_break 引擎范式）。
-
-parse_verdict / build_llm_runner 直接复用 board_break（generic）。run_pk 引擎与
-board_break 同构（预算熔断 + 无效场率熔断 + 胜场/粗分/裸码破平），仅事实字段/prompt
-不同。跨服务 PK 引擎共享抽取列为 tech-debt（与 board_break.pk 同批 defer）。
-"""
+"""尾盘强势股逐场比较，Astra 优先，Antigravity CLI 兜底，共用整批时间预算。"""
 from __future__ import annotations
 
 import itertools
+import json
 import logging
+import math
+import os
 import re
+import subprocess
+import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import replace
+from threading import BoundedSemaphore, Event, Lock
 
-from services.board_break.pk import build_llm_runner, parse_verdict  # 复用 generic 积木
+from services.board_break_intraday import astra_api
 from services.recommend.formatter import REDLINE_KEYWORDS
 from services.tail_scan import constants as C
+from utils.llm_cli import build_prompt_command, resolve_config
 
 logger = logging.getLogger(__name__)
 
@@ -154,38 +158,146 @@ def _payload(card_a, card_b):
     return {"A": one(card_a), "B": one(card_b)}
 
 
-def _safe_call(llm_runner, payload):
-    """runner 守卫（镜像 board_break.pk._safe_call）：调用前清空诊断（防上一场 timeout
-    残留误归属本场），异常收敛为 (None, True)。返回 (text, raised)。"""
-    if hasattr(llm_runner, "last_diagnostics"):
-        try:
-            llm_runner.last_diagnostics = None
-        except Exception:
-            pass  # 只读属性等极端情形：放弃清空，退化为旧行为
+_SCHEMA = {
+    "type": "object",
+    "properties": {"winner": {"type": "string", "enum": ["A", "B"]}, "reason": {"type": "string"}},
+    "required": ["winner", "reason"],
+    "additionalProperties": False,
+}
+# 单场 API 卡住时为备用 CLI 和后续对局保留时间。
+_ASTRA_TIMEOUT_SECONDS = 60
+_BATCH_ERRORS = {"model_start_failed", "auth_failed", "rate_limited", "invalid_request"}
+
+
+def _antigravity(prompt, remaining):
+    config = resolve_config(provider="antigravity")
+    timeout = min(remaining, max(1, config.timeout_seconds))
+    cmd = build_prompt_command(replace(config, timeout_seconds=math.ceil(timeout)), prompt)
+    # CLI 使用本机登录态，隔离行情、钉钉和 OpenAI 凭据。
+    allowed = {"HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME",
+               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     try:
-        return llm_runner(_PROMPT, payload), False
-    except Exception:
-        logger.warning("[tail-scan pk] runner 调用异常，按可重试失败处理", exc_info=True)
-        return None, True
+        with tempfile.TemporaryDirectory() as cwd:
+            proc = subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        logger.warning("[tail-scan pk] Antigravity CLI 启动失败、超时或输出异常")
+        return None
+    return proc.stdout if proc.returncode == 0 else None
 
 
-def _play_match(card_a, card_b, runner):
-    """单场：失败区分超时（不重试）与其它失败（重试 1 次）。返回 (winner_code, reason)；
-    无效场为 (None, None)。verdict is None 也须重试——`build_llm_runner` 在超时/OSError/
-    非零返回码/空 stdout 时都返回 None 而不是抛异常（镜像 board_break.pk._play_match）。"""
-    payload = _payload(card_a, card_b)
-    text, raised = _safe_call(runner, payload)
-    verdict = parse_verdict(text)
-    if verdict is None:
-        diag = getattr(runner, "last_diagnostics", None)
-        if not raised and diag and diag.get("reason") == "timeout":
-            return None, None  # 本场超时（诊断已在调用前清空,归属可信）直接计无效场，不重试
-        text, _ = _safe_call(runner, payload)  # 非超时失败（含异常）：重试 1 次
-        verdict = parse_verdict(text)
-        if verdict is None:
-            return None, None
+def _verdict(text):
+    """两路均只接受一个裁决，允许最外层 Markdown 围栏，拒绝重复字段。"""
+    if not isinstance(text, str):
+        return None
+    fenced = re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", text, re.DOTALL | re.IGNORECASE)
+
+    def unique_fields(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("重复字段")
+        return obj
+
+    try:
+        obj = json.loads(fenced[1] if fenced else text, object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(obj, dict) or set(obj) != {"winner", "reason"}:
+        return None
+    if obj["winner"] not in ("A", "B") or not isinstance(obj["reason"], str) or not obj["reason"].strip():
+        return None
+    return obj
+
+
+def _play_match(card_a, card_b, runner, *, deadline, clock, skip_astra, cli_slots):
+    try:
+        payload = _payload(card_a, card_b)
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        logger.warning("[tail-scan pk] 证据卡无法序列化，本场无效")
+        return None, None, None
+    prompt = _PROMPT + "\n\n输入数据（JSON）：\n" + data
+    verdict, provider, error = None, None, None
+    remaining = deadline - clock()
+    if not skip_astra.is_set() and remaining > 0:
+        try:
+            timeout = min(remaining, _ASTRA_TIMEOUT_SECONDS)
+            text = (runner(_PROMPT, payload) if runner is not None else
+                    astra_api.generate(prompt, timeout=timeout, schema=_SCHEMA))
+            verdict = _verdict(text)
+            if verdict:
+                provider = "openai"
+            else:
+                error = "invalid_verdict"
+        except astra_api.AstraError as exc:
+            error = exc.reason
+            if error in _BATCH_ERRORS:
+                # 不等本场兜底返回，立即通知尚未开始的对局。
+                skip_astra.set()
+        except (ValueError, RecursionError):
+            error = "invalid_verdict"
+        if error:
+            logger.warning("[tail-scan pk] Astra 未判定：%s", error)
+    if not provider:
+        remaining = deadline - clock()
+        if remaining > 0 and cli_slots.acquire(timeout=remaining):
+            try:
+                # 等待 CLI 空位的时间也计入整批预算。
+                remaining = deadline - clock()
+                if remaining > 0:
+                    verdict = _verdict(_antigravity(prompt, remaining))
+                    if verdict:
+                        provider = "antigravity"
+            finally:
+                cli_slots.release()
+    if not provider:
+        return None, None, None
     winner = card_a["code"] if verdict["winner"] == "A" else card_b["code"]
-    return winner, _filter_reason(verdict["reason"])
+    return winner, _filter_reason(verdict["reason"]), provider
+
+
+def _play_pairs(pairs, card_map, runner, deadline, clock):
+    """并发执行，只有主线程按原配对顺序结算。到期取消等待中的任务，迟到结果不计分。"""
+    skip_astra = Event()
+    cli_slots = BoundedSemaphore(C.PK_CLI_WORKERS)
+    start_lock = Lock()
+    attempted = 0
+
+    def play(a, b):
+        nonlocal attempted
+        with start_lock:
+            if clock() >= deadline:
+                return None
+            attempted += 1
+        result = _play_match(card_map[a], card_map[b], runner, deadline=deadline, clock=clock,
+                             skip_astra=skip_astra, cli_slots=cli_slots)
+        return result if clock() < deadline else None
+
+    executor = ThreadPoolExecutor(max_workers=C.PK_WORKERS, thread_name_prefix="tail-scan-pk")
+    try:
+        futures = {}
+        for pair in pairs:
+            if clock() >= deadline:
+                break
+            futures[pair] = executor.submit(play, *pair)
+        done, _ = wait(futures.values(), timeout=max(0, deadline - clock()))
+        results = {}
+        for pair, future in futures.items():
+            if future not in done:
+                continue
+            try:
+                result = future.result()
+            except (OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+                logger.warning("[tail-scan pk] 单场异常，记无效场：%s", type(exc).__name__)
+                result = (None, None, None)
+            if result is not None:
+                results[pair] = result
+        with start_lock:
+            return results, attempted
+    finally:
+        # 在途子进程已受剩余时间限制，不再阻塞报告生成。
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def _pool(cards, score_map):
@@ -201,7 +313,7 @@ def _pool(cards, score_map):
     return ranked[: C.PK_POOL_MAX], sorted(ranked[C.PK_POOL_MAX:])
 
 
-def run_pk(fact_cards, scored, llm_runner, *, budget_seconds=C.PK_BUDGET_SECONDS, clock=time.monotonic):
+def run_pk(fact_cards, scored, llm_runner=None, *, budget_seconds=C.PK_BUDGET_SECONDS, clock=time.monotonic):
     card_map = {}
     for c in fact_cards:
         card_map.setdefault(c.get("code"), c)
@@ -209,35 +321,29 @@ def run_pk(fact_cards, scored, llm_runner, *, budget_seconds=C.PK_BUDGET_SECONDS
     pool, excluded = _pool(fact_cards, score_map)
     if len(pool) < 2:
         return {"status": "skipped", "wins": {}, "ranks": None, "matches": [],
-                "invalid": 0, "attempted": 0, "valid_ratio": 0.0, "excluded": excluded}
+                "invalid": 0, "attempted": 0, "completed": 0, "valid_ratio": 0.0, "excluded": excluded}
 
     pairs = list(itertools.combinations(sorted(pool), 2))
     wins = {c: 0 for c in pool}
     matches, invalid = [], 0
-    start, melted = clock(), False
-    for a, b in pairs:
-        if clock() - start > budget_seconds:
-            melted = True
-            break
-        winner, reason = _play_match(card_map[a], card_map[b], llm_runner)
-        if clock() - start > budget_seconds:
-            # 场后复查（镜像 board_break.pk.run_pk）：末场/单场跨预算不得落入正常排名
-            melted = True
+    deadline = clock() + budget_seconds
+    results, attempted = _play_pairs(pairs, card_map, llm_runner, deadline, clock)
+    melted = len(results) != len(pairs) or clock() >= deadline
+    for (a, b), (winner, reason, provider) in results.items():
         if winner is None:
             invalid += 1
-            matches.append({"a": a, "b": b, "winner": None, "reason": None, "state": "invalid"})
         else:
             wins[winner] += 1
-            matches.append({"a": a, "b": b, "winner": winner, "reason": reason, "state": "valid"})
+        matches.append({"a": a, "b": b, "winner": winner, "reason": reason,
+                        "state": "valid" if winner else "invalid", "provider": provider})
 
-    attempted = len(matches)
-    valid_ratio = (attempted - invalid) / attempted if attempted else 0.0
+    # 按对局计数，主备切换算同一场。超时未返回的场次只计入已启动。
+    completed = len(matches)
+    result = {"wins": wins, "matches": matches, "invalid": invalid, "attempted": attempted,
+              "completed": completed, "valid_ratio": (completed - invalid) / attempted if attempted else 0.0,
+              "excluded": excluded, "planned": len(pairs), "model": astra_api.MODEL,
+              "effort": astra_api.REASONING_EFFORT}
     if melted or (attempted and invalid / attempted > C.PK_INVALID_RATIO_MAX):
-        return {"status": "melted", "wins": wins, "ranks": None, "matches": matches,
-                "invalid": invalid, "attempted": attempted, "valid_ratio": valid_ratio,
-                "excluded": excluded}
+        return {**result, "status": "melted", "ranks": None}
     ordered = sorted(pool, key=lambda c: (-wins[c], -score_map.get(c, 0.0), c))
-    ranks = {c: i for i, c in enumerate(ordered, start=1)}
-    return {"status": "ok", "wins": wins, "ranks": ranks, "matches": matches,
-            "invalid": invalid, "attempted": attempted, "valid_ratio": valid_ratio,
-            "excluded": excluded}
+    return {**result, "status": "ok", "ranks": {c: i for i, c in enumerate(ordered, start=1)}}
