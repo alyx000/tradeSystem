@@ -17,6 +17,7 @@ from . import final_cohorts as cohorts
 from . import persistence
 from tools import volume_buildup_recent as recent_shapes
 from . import volume_focus
+from . import stage_c
 
 VERSION = 'final-peer-feedback-2026-12-06'
 
@@ -196,6 +197,9 @@ def mobile(recent, supplement):
     if diff['A_to_B']:
         foot += f"，A转B {len(diff['A_to_B'])} 只"
     lines.extend([foot + '。板内名次按5日量倍数，连续天数按单日量达此前20日均量2倍。', ''])
+    if 'stage_c' in supplement:
+        lines[2] = 'A/B 组　' + lines[2]
+        lines.append(stage_c.report(supplement['stage_c']))
     return '\n'.join(lines)
 
 
@@ -213,6 +217,9 @@ def full_text(recent, data, base_path, out, evidence_name):
              f"{scope}｜行情 {coverage['target_covered']}/{coverage['eligible_universe']} 只。"
              f"最终 A 组的 5 日量能可计算 {sum(x['status']=='complete' for x in persistence_rows)}/{len(persistence_rows)} 只，"
              f"其中 {sum('rank5' in x for x in persistence_rows)} 只可做板内排名。", '']
+    if 'stage_c' in data:
+        lines[2] = 'A/B 组　' + lines[2]
+        lines[4:4] = [stage_c.summary(data['stage_c']), '']
     if focus['selected']:
         lines += ['**相对板块放量突出**　' + '、'.join(
             f"{x['name']}（{x['relative_volume']:.2f}倍板块中位数）" for x in focus['selected']),
@@ -261,6 +268,8 @@ def full_text(recent, data, base_path, out, evidence_name):
               '|B 组判定结果|只数|', '|---|---:|']
     for k, n in sorted(funnel['reasons'].items(), key=lambda item: -item[1]):
         lines.append(f"|{names.get(k,k)}|{n}|")
+    if 'stage_c' in data:
+        lines.extend(['', stage_c.report(data['stage_c'])])
     feedback = data['feedback']
     lines += ['', '## 首次命中后的表现', '',
               f"统计最近最多 {cohorts.LOOKBACK} 个开放日内可核验的首次命中。相邻开放日连续入选只计首日，按首日第三根形态分组。"
@@ -349,21 +358,22 @@ def prepare(run, input_by, recent_path):
     for stage in ('A', 'B'):
         group = diff['stages'][stage]
         assert len(group['new']) + len(group['retained']) + len(group['entry_unknown']) == frame['counts'][stage]
-    status = recent['status']
+    group_c = stage_c.build(run, days, recent, sources)
+    status = 'partial' if group_c['status'] == 'partial' else recent['status']
     if (volume['gaps'] or focus['gaps'] or review['archive_gaps'] or not diff['previous_date']
             or any(s.get('status') == 'missing-data' for s in frame['sectors'])
             or any(m['partial'] for m in review['summary'])):
         status = 'partial'
     out = run / 'enhanced-v2/final-comparison'
     programs = {}
-    for module in (enrich, persistence, volume_focus, cohorts, recent_shapes):
+    for module in (enrich, persistence, volume_focus, cohorts, recent_shapes, stage_c):
         path = Path(module.__file__)
         programs[path.name] = path
     programs[Path(__file__).name] = Path(__file__)
     hashes = {name: enrich.sha(source) for name, source in programs.items()}
     result = dict(version=VERSION, selection_version=recent['version'], date=run.name, input_by=input_by,
                   counts=recent['counts'], status=status, changes=diff, sources=sources, program_sha256=hashes,
-                  peers=frame, persistence=volume, focus=focus, feedback=review, B_diagnostics=reasons,
+                  peers=frame, persistence=volume, focus=focus, feedback=review, B_diagnostics=reasons, stage_c=group_c,
                   market_coverage=base['base_coverage'], market_exclusions=base['base_exclusions'],
                   recent_evidence=str(recent_path), complete_shape_record=str(previous_full),
                   backtest='not_performed')
@@ -391,7 +401,7 @@ def prepare(run, input_by, recent_path):
     validation = dict(status='passed', version=VERSION, date=run.name, input_by=input_by, counts=recent['counts'],
                       recent_sha256=recent_path.stem, evidence_sha256=enrich.sha(evidence),
                       full_report_sha256=enrich.sha(full_path), mobile_sha256=enrich.sha(mobile_path),
-                      persistence=checks, final_A=len(final_a), comparable_A=sum(x['status']=='complete' for x in volume['candidates']),
+                      stage_c=group_c['counts'], persistence=checks, final_A=len(final_a), comparable_A=sum(x['status']=='complete' for x in volume['candidates']),
                       sectors=len(frame['sectors']), verified_phone_rows=len(present), observed_episodes=len(review['episodes']))
     immutable(evidence.with_suffix('.validation.json'), recent_shapes.encode(validation).encode())
     return body, str(full_path)

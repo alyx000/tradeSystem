@@ -82,7 +82,7 @@ def _apply(m, book, meta, archive):
         rules=archive.version,
         candidates=len(items),
         excluded=len(archive.items) - len(items),
-        unverified=0,
+        unverified=archive.details.get("unknown_count", 0),
         ranks=sum(r.rank is not None for r in items),
         available_at=made.isoformat(),
         cutoff=cutoff.isoformat(),

@@ -364,9 +364,9 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     import datetime
     import sqlite3
     import pandas as pd
-    from tools.volume_buildup import audit_tracking
+    from tools.volume_buildup import audit_tracking, stage_c
 
-    day = '2026-12-11'
+    day = '2026-12-14'
     days = pd.bdate_range(end=day, periods=30).strftime('%Y-%m-%d').tolist()
     run = tmp_path / 'data/reports/volume-buildup/runs' / day
     out = run / 'enhanced-v2'
@@ -374,7 +374,7 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     monkeypatch.setattr(enrich, 'ROOT', tmp_path)
     monkeypatch.setattr(audit_tracking, 'ROOT', tmp_path)
     clock = Mock()
-    clock.datetime.now.return_value = datetime.datetime(2026, 12, 11, 21, 40)
+    clock.datetime.now.return_value = datetime.datetime(2026, 12, 14, 21, 40)
     for module in (audit_tracking, enrich):
         monkeypatch.setattr(module, 'dt', clock)
     with sqlite3.connect(tmp_path/'data/trade.db') as db:
@@ -388,7 +388,7 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
         path = folder/(hashlib.sha256(raw).hexdigest()+'.json')
         path.write_bytes(raw)
         full = path.with_suffix('.full.md')
-        full.write_text('测试报告')
+        full.write_text(stage_c.report(obj['stage_c']) if 'stage_c' in obj else '测试报告')
         return path, full, dict(status='passed',date=day,counts=obj['counts'],version=obj['version'],
                                 evidence_sha256=path.stem,full_report_sha256=enrich.sha(full))
 
@@ -410,9 +410,16 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     data.update(recent_evidence=str(source),sources={str(daily):enrich.sha(daily)},
                 peers=dict(counts=dict(A=1,B=0)),market_exclusions={},feedback=dict(archive_gaps=[]),
                 backtest='not_performed')
+    event = dict(code=Y, name='当日丙', date=day, limit_date=days[-6],
+                 volume_ratio=2.6, pullback_bars=2, today_ratio=.58)
+    scans = {d: ({Y: 'no_limit'}, {}) for d in days[-5:-1]}
+    scans[day] = ({Y: 'matched'}, {Y: event})
+    group = stage_c.summarize(days[-5:], scans)
+    data.update(stage_c=group, program_sha256={'stage_c.py': enrich.sha(stage_c.__file__)})
     evidence, full, check = seal(out/'final-comparison', data)
     mobile = evidence.with_suffix('.mobile.md')
-    mobile.write_text('全部数据')
+    mobile.write_text(stage_c.report(group))
+    check['stage_c'] = group['counts']
     check.update(verified_phone_rows=2, recent_sha256=source.stem, mobile_sha256=enrich.sha(mobile),
                  persistence=dict(status='passed'))
     enrich.dump(evidence.with_suffix('.validation.json'), check)
@@ -451,7 +458,9 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     assert enrich.sha(failure) == failure.stem
     assert all(enrich.sha(run/name) == digest for name, digest in receipt['sha256'].items())
     assert receipt['delivery']['status']=='sent'
-    assert receipt['tracking']['active']==1 and receipt['featured_codes']==[X]
+    assert receipt['tracking']['active']==1 and receipt['featured_codes']==[X,Y]
+    assert receipt['stage_c'] == group['counts']
+    assert '连续缩量2日' in Path(prepared['phone_card']).read_text()
     delivery.main(run,'codex_automation',True)
     sender.send_markdown.assert_called_once()
     request.assert_called_once()
@@ -459,3 +468,21 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     with pytest.raises(ValueError,match='摘要'):
         delivery.main(run,'codex_automation',True)
     sender.send_markdown.assert_called_once()
+
+
+def test_stage_c_does_not_displace_a_or_b_or_use_historical_names():
+    from tools.volume_buildup import stage_c
+
+    recent, data = sample()
+    event = dict(code=X, name='当日丙', date=DAY, limit_date='2026-11-27',
+                 volume_ratio=3, pullback_bars=2, today_ratio=.52)
+    group = stage_c.summarize([DAY], {DAY:({X:'matched'},{X:event})})
+    data['stage_c'] = group
+    body, codes = phone_card.render(recent,data)
+    assert codes == [X] and '连续缩量2日' in body and '52%' in body
+    assert recent['counts']['current_A'] == recent['counts']['current_B'] == 0
+    recent,data = sample([stock(X,'甲',3.4,2),stock(Y,'乙',2.5,5)],[stock(Z,'丙',0,0)])
+    data['stage_c'] = group
+    body,codes = phone_card.render(recent,data)
+    assert codes == [X,Y,Z] and 'C 板后高量再缩量' in body
+    assert '当日丙' not in body

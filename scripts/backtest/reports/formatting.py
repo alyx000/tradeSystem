@@ -51,6 +51,8 @@ SLOT = {
     "record-amount": "历史天量 · 成交额",
     "monthly-focus": "月线模式 · 专池重点层",
     "volume-buildup": "持续堆量 · 最终 A",
+    "limit-contraction": "板后高量再缩量 · 最终 C",
+    "limit-contraction-close": "板后高量再缩量 · C 复算",
     "limit-shrink": "涨停后缩量 · 最终 B",
     "tgb-wide-range": "宽幅震荡 · MA30",
     "ma-breakout": "均线突破 · 历史龙头",

@@ -93,6 +93,8 @@ def render(recent, data, *, select_wording=None, history=None, tracking=None):
             phrase('three_days', f'三日量增 {a_total}{new_note}', f'三日成交量递增 {a_total}{new_note}'),
             phrase('two_days', f'其中连续至少两日达2倍 {sustained_total}', f'其中连续两天及以上达2倍 {sustained_total}'),
             phrase('pullback', f'涨停后缩量 {b_total}', f'涨停后缩量回调 {b_total}')])
+    if 'stage_c' in data:
+        totals += '  \n' + final_comparison.stage_c.summary(data['stage_c'])
     paragraphs = [title, totals]
     featured, ties, notes = {}, [], []
 
@@ -180,11 +182,16 @@ def render(recent, data, *, select_wording=None, history=None, tracking=None):
             fact = ''
         highlight(latest, fact, f"涨停后缩量组有 {len(latest)} 只同在最近的 {last_limit[5:]} 涨停。")
 
+    if 'stage_c' in data:
+        final_comparison.stage_c.highlight(data['stage_c'], featured)
     paragraphs.extend('  \n'.join(block) for block in featured.values())
     paragraphs.extend(ties)
     history_total = counts['historical_only_observed'] - counts['current_unknown_observed']
     if tracking is not None:
-        paragraphs.extend(phone_tracking.sections(tracking))
+        sections = phone_tracking.sections(tracking)
+        if 'stage_c' in data:
+            sections = [s.replace('**近5日仅历史命中', '**A/B 近5日仅历史命中') for s in sections]
+        paragraphs.extend(sections)
     elif history:
         paragraphs.extend([f'**近 5 日仅历史命中 {history_total} 只**', '\n'.join(map(history_line, history))])
     elif history_total:
@@ -251,6 +258,15 @@ def prepare(run, full_report, input_by, *, preview=False):
             or checked['verified_phone_rows'] != len(recent['rows']) or len(recent['rows']) != counts['union_observed']):
         raise ValueError('完整并集与核验记录不一致')
     current = final_cohorts.snapshot(recent)['signals']
+    c_codes = set()
+    if 'stage_c' in data:
+        group = data['stage_c']
+        if (checked.get('stage_c') != group['counts'] or group['date'] != run.name
+                or data['program_sha256']['stage_c.py'] != sha(final_comparison.stage_c.__file__)):
+            raise ValueError('C 组数量、日期或程序不符')
+        c_codes = set(final_comparison.stage_c.current(group))
+    elif run.name >= '2026-12-14':
+        raise ValueError('缺少 C 组核验记录')
     a_codes = [p['code'] for p in data['persistence']['candidates']]
     if len(a_codes) != len(current['A']) or set(a_codes) != set(current['A']):
         raise ValueError('持续性样本与当日最终 A 组不一致')
@@ -281,7 +297,7 @@ def prepare(run, full_report, input_by, *, preview=False):
         history = tracking['samples']
     body, featured = render(recent, data, select_wording=choose if use_antigravity else None,
                             history=history, tracking=tracking)
-    if len(featured) > 3 or not set(featured) <= (set(current['A']) | set(current['B'])):
+    if len(featured) > 3 or not set(featured) <= (set(current['A']) | set(current['B']) | c_codes):
         raise ValueError('短卡列出的对象超出当日名单')
     printed = re.findall(r'^\*\*[^\n]*?\*\* (\d{6}) · ', body, flags=re.M)
     if printed != [code[:6] for code in featured]:
@@ -311,6 +327,8 @@ def prepare(run, full_report, input_by, *, preview=False):
         wording['program_sha256'] = program_hashes[wording_path]
         metadata['wording'] = wording
         record.update(metadata)
+    if 'stage_c' in data:
+        record['stage_c'] = data['stage_c']['counts']
     proof = encode(record).encode()
     edition = hashlib.sha256(proof).hexdigest()
     card, receipt = folder / (edition + '.md'), folder / (edition + '.validation.json')
