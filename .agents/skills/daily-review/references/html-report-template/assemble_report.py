@@ -3362,12 +3362,12 @@ class _ReportParser(HTMLParser):
         expected_sources = {
             "spot": (
                 "chinamoney:rfx-sp-quot",
-                "www.chinamoney.com.cn",
+                {"www.chinamoney.com.cn"},
                 "rfx-sp-quot.json",
             ),
             "c-swap-1y": (
                 "chinamoney:fx-c-swap-fixing",
-                "www.chinamoney.org.cn",
+                {"www.chinamoney.com.cn", "www.chinamoney.org.cn"},
                 "fx-c-sw-curv-USD.CNY.json",
             ),
         }
@@ -3421,7 +3421,7 @@ class _ReportParser(HTMLParser):
             source_date = attrs.get("data-source-date", "")
             observed_at = attrs.get("data-observed-at", "")
             fetched_at = attrs.get("data-fetched-at", "")
-            source, expected_host, url_suffix = expected_sources[instrument]
+            source, expected_hosts, url_suffix = expected_sources[instrument]
             source_url = urlparse(attrs.get("data-source-url", ""))
             observed_datetime = _parse_local_datetime(observed_at)
             fetched_datetime = _parse_local_datetime(fetched_at)
@@ -3435,7 +3435,7 @@ class _ReportParser(HTMLParser):
                 or row_status not in RMB_FX_AVAILABLE_ROW_STATUSES
                 or attrs.get("data-source") != source
                 or source_url.scheme != "https"
-                or source_url.hostname != expected_host
+                or source_url.hostname not in expected_hosts
                 or not source_url.path.endswith(url_suffix)
                 or source_day is None
                 or source_day > as_of
@@ -8252,7 +8252,7 @@ def _fx_legs_from_rows(rows: Sequence[Mapping], report_date: str) -> dict[str, d
                 and row.get("data-price-kind") == "c_swap_fixing"
                 and str(row.get("data-quote-source")) in {"报价数据", "交易数据"}
                 and source_url.scheme == "https"
-                and source_url.hostname == "www.chinamoney.org.cn"
+                and source_url.hostname in {"www.chinamoney.com.cn", "www.chinamoney.org.cn"}
                 and source_url.path.endswith("fx-c-sw-curv-USD.CNY.json")
                 and observed_at is not None
                 and fetched_at is not None

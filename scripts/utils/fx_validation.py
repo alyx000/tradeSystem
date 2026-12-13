@@ -8,8 +8,15 @@ CHINAMONEY_SPOT_URL = (
     "https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/fx/rfx-sp-quot.json"
 )
 CHINAMONEY_C_SWAP_URL = (
+    "https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/fx/"
+    "fx-c-sw-curv-USD.CNY.json"
+)
+CHINAMONEY_C_SWAP_LEGACY_URL = (
     "https://www.chinamoney.org.cn/r/cms/www/chinamoney/data/fx/"
     "fx-c-sw-curv-USD.CNY.json"
+)
+CHINAMONEY_C_SWAP_ALLOWED_URLS = frozenset(
+    {CHINAMONEY_C_SWAP_URL, CHINAMONEY_C_SWAP_LEGACY_URL}
 )
 CHINAMONEY_C_SWAP_SOURCES = {"报价数据", "交易数据"}
 USD_CNY_RATE_MIN = 1.0

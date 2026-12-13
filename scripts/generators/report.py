@@ -19,6 +19,7 @@ from utils.etf_flow import etf_previous_session, label_etf_flow
 from utils.hk_indices import hk_indices_view
 from utils.sector_fund_flow import fund_flow_rows_view
 from utils.fx_validation import (
+    CHINAMONEY_C_SWAP_ALLOWED_URLS,
     CHINAMONEY_C_SWAP_SOURCES,
     CHINAMONEY_C_SWAP_URL,
     CHINAMONEY_SPOT_URL,
@@ -36,7 +37,7 @@ def _validate_chinamoney_report_item(
     *,
     expected_date: str,
     expected_source: str,
-    expected_url: str,
+    expected_url: str | set[str] | frozenset[str],
     allowed_status: set[str],
     time_field: str,
 ) -> str | None:
@@ -45,7 +46,8 @@ def _validate_chinamoney_report_item(
         return f"状态 {status or '缺失'} 未通过采集校验"
     if info.get("_source") != expected_source:
         return "中国货币网来源端点不匹配"
-    if info.get("_source_url") != expected_url:
+    allowed_urls = {expected_url} if isinstance(expected_url, str) else expected_url
+    if info.get("_source_url") not in allowed_urls:
         return "中国货币网来源 URL 不匹配"
     if info.get("validated_for_date") != expected_date:
         return "缺少采集器的目标日期校验标记"
@@ -173,7 +175,7 @@ def _render_forex_and_swaps(
             info,
             expected_date=str(expected_swap_date),
             expected_source="chinamoney:fx-c-swap-fixing",
-            expected_url=CHINAMONEY_C_SWAP_URL,
+            expected_url=CHINAMONEY_C_SWAP_ALLOWED_URLS,
             allowed_status=allowed_status,
             time_field="curve_time",
         )

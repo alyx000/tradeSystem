@@ -11,7 +11,11 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-URL = "https://www.chinamoney.org.cn/ags/ms/cm-u-bk-fx/FxCSwapHisory"
+URL = "https://www.chinamoney.com.cn/ags/ms/cm-u-bk-fx/FxCSwapHisory"
+ALLOWED_URLS = frozenset({
+    URL,
+    "https://www.chinamoney.org.cn/ags/ms/cm-u-bk-fx/FxCSwapHisory",
+})
 DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "data/reports/fx-history"
 
 
@@ -71,7 +75,7 @@ def load_recoveries(root: Path, report_date: str) -> dict[str, dict]:
             day = receipt["source_date"]
             if day > report_date:
                 continue
-            if (receipt.get("schema_version") != 1 or receipt.get("source_url") != URL
+            if (receipt.get("schema_version") != 1 or receipt.get("source_url") not in ALLOWED_URLS
                     or receipt.get("http_status") != 200 or not str(receipt.get("input_by", "")).strip()
                     or receipt.get("params") != parameters(day)):
                 continue

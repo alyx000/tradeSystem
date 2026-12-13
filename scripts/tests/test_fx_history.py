@@ -83,3 +83,13 @@ def test_history_cli_rejects_bad_date_before_network(capsys):
     assert exc.value.code == 2
     err = capsys.readouterr().err
     assert 'YYYY-MM-DD' in err and 'Traceback' not in err
+
+
+def test_history_accepts_legacy_org_cn_and_uses_com_cn_primary(tmp_path):
+    assert URL.startswith('https://www.chinamoney.com.cn/')
+    p = save(tmp_path, 'legacy')
+    receipt = json.loads((p / 'receipt.json').read_text())
+    receipt['source_url'] = 'https://www.chinamoney.org.cn/ags/ms/cm-u-bk-fx/FxCSwapHisory'
+    (p / 'receipt.json').write_text(json.dumps(receipt))
+    got = load_recoveries(tmp_path, '2026-10-25')[DAY]
+    assert got['forward_rate'] == 6.4898 and got['swap_point_pips'] == -2139.79

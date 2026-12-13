@@ -592,3 +592,44 @@ def test_generate_post_market_rejects_non_numeric_swap(tmp_path):
 
     assert "数据可信度校验失败: C-Swap 定盘数值未通过校验" in markdown
     assert "[事实] USD/CNY 1Y C-Swap定盘" not in markdown
+
+
+def test_c_swap_uses_com_cn_primary_and_report_accepts_legacy_org_cn_url(tmp_path):
+    """主采集使用 .com.cn 以兼容 OpenSSL 3.x TLS，报告校验同时兼容历史 .org.cn 归档。"""
+    from utils.fx_validation import CHINAMONEY_C_SWAP_LEGACY_URL
+
+    assert CHINAMONEY_C_SWAP_URL.startswith("https://www.chinamoney.com.cn/")
+    assert CHINAMONEY_C_SWAP_LEGACY_URL.startswith("https://www.chinamoney.org.cn/")
+
+    generator = ReportGenerator()
+    generator.daily_dir = tmp_path
+    raw_data = {
+        "indices": {},
+        "forex": {},
+        "fx_swaps": {
+            "usd_cny_1y": {
+                "status": "ok",
+                "name": "USD/CNY 1Y C-Swap定盘",
+                "pair": "USD/CNY",
+                "tenor": "1Y",
+                "swap_point_pips": -2065.5,
+                "forward_rate": 6.4719,
+                "curve_time": "2026-07-22 16:30:00.0",
+                "source_date": "2026-07-22",
+                "validated_for_date": "2026-07-22",
+                "quote_source": "报价数据",
+                "fixing_source": "报价数据",
+                "price_kind": "c_swap_fixing",
+                "_source": "chinamoney:fx-c-swap-fixing",
+                "_source_url": CHINAMONEY_C_SWAP_LEGACY_URL,
+            }
+        },
+        "_fx_context": {
+            "phase": "post",
+            "spot_expected_date": "2026-07-22",
+            "swap_expected_date": "2026-07-22",
+        },
+    }
+    markdown, _ = generator.generate_post_market("2026-07-22", raw_data)
+    assert "[事实] USD/CNY 1Y C-Swap定盘: -2065.5 Pips" in markdown
+    assert "数据可信度校验失败" not in markdown
