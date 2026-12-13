@@ -12,7 +12,7 @@ from threading import Lock
 from typing import Annotated
 
 from backtest.config import INCOMPLETE, Strict, parse_json
-from backtest.registry import strategies
+from backtest.registry import catalog as signal_catalog
 from backtest.reports import archive
 from backtest.scorecard import render as score_render
 from backtest.scorecard import storage as score_store
@@ -109,7 +109,7 @@ class Submit(Strict):
 def catalog():
     return {
         "local_only": True,
-        "strategies": [s.describe() for s in strategies()],
+        "strategies": [s.describe() for s in signal_catalog()],
         "frameworks": archive.frameworks(),
     }
 

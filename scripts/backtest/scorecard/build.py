@@ -23,6 +23,7 @@ REBUILT = {
     "course-yin-pool",
 }
 REASONS = {
+    "missing_data": "当日选股数据不全",
     "unarchived": "没有同日正式批次",
     "skipped": "当日未运行",
     "other_version": "当日属于另一规则",
@@ -35,9 +36,13 @@ REASONS = {
 def scope_title(name, stage):
     if name == "board-break":
         return "断板反包 · " + SLOT[stage]
+    if strategy(name).replay is None:
+        return strategy(name).title + (
+            " · " + SLOT[stage] if len(strategy(name).stages) > 1 else ""
+        )
     if name in ("daily-leaders", "trend-leader", "emotion-leader"):
         return strategy(name).title
-    return SLOT[stage]
+    return SLOT[stage] if stage in SLOT else strategy(name).title
 
 
 def _benchmark(m, d, h, asof):
@@ -69,7 +74,11 @@ def _pick(batches, signals, day, asof):
         return _empty(day, "ambiguous"), [], None
     b = live[0]
     if not b["verified"] or b["status"] not in ("complete", "partial"):
-        state = "source_failed" if b["status"] == "source_failed" else "unverified"
+        state = (
+            b["status"]
+            if b["status"] in ("source_failed", "missing_data")
+            else "unverified"
+        )
         reason = b.get("reason", "")
         if not isinstance(reason, str) or any(
             c in reason for c in ("/", "\\", "\n", "@")
@@ -200,7 +209,7 @@ def _cohorts(original, pk):
         yield "pk3", items, *pair, f"/{i}" if len(versions) > 1 else ""
 
 
-def series(m, name, stage, book, asof, samples):
+def picked_days(m, name, stage, book, asof):
     batches = defaultdict(list)
     by_batch = defaultdict(list)
     for b in book.batches:
@@ -213,14 +222,15 @@ def series(m, name, stage, book, asof, samples):
     for s in book.signals:
         if s.strategy == name and s.stage == stage:
             by_batch[s.batch].append(s)
-    events = []
-    rules = {}
     for d in m.days:
         meta, signals, b = _pick(batches[d], by_batch, d, asof)
         key = _identity(meta, signals, b, name, stage)
-        if key:
-            rules[key] = d
-        events.append((meta, signals, b, key))
+        yield meta, signals, b, key
+
+
+def series(m, name, stage, book, asof, samples):
+    events = list(picked_days(m, name, stage, book, asof))
+    rules = {key: meta["day"] for meta, _, _, key in events if key}
     result = []
     variants = sorted(rules, key=rules.get, reverse=True) or [None]
     for i, version in enumerate(variants):
@@ -318,7 +328,7 @@ def _status(states):
     return "missing_data"
 
 
-def assemble(m, names, asof):
+def assemble(m, names, asof, *, books=None):
     if (
         not names
         or len(names) != len(set(names))
@@ -326,13 +336,17 @@ def assemble(m, names, asof):
         or m.days[-1] != m.end
     ):
         raise ValueError("策略或成绩截止日有误")
+    if books is None:
+        from ..signals import playback
+
+        books = playback.load(m, names, asof=asof)
     context = {d: environment(m, d) for d in m.days}
     rows = []
     samples = []
     outside = []
     for name in names:
         model = strategy(name)
-        book = model.replay(m)
+        book = books[name]
         for b in book.batches:
             if b.get("outside_session"):
                 outside.append(

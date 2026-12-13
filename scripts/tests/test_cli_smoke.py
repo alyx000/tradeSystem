@@ -226,6 +226,9 @@ ALL_SKILL_COMMANDS = (
 
 ARCHITECTURE_COMMANDS = [
     ["backtest", "list", "--json"],
+    ["backtest", "signals", "--date", "2026-12-11", "--overlap", "--json"],
+    ["backtest", "scorecard", "--date", "2026-12-11", "--lookback", "36",
+     "--sync-signals", "--input-by", "USER", "--no-push", "--json"],
     ["backtest", "inspect", "--strategy", "board-break"],
     ["backtest", "run", "--strategy", "board-break", "--start", "2026-11-26",
      "--end", "2026-12-11", "--engine", "rqalpha", "--no-push", "--input-by", "USER", "--json"],

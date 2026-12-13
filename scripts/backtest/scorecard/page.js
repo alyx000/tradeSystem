@@ -36,11 +36,12 @@ const labels = {
   skipped: "未运行",
   complete: "完整",
   partial: "部分",
-  missing_data: "缺行情",
+  missing_data: "缺选股数据",
   ok: "到期",
   pending: "待到期",
   empty: "空名单",
 };
+const feedbackLabels = { ...labels, missing_data: "缺行情" };
 const dim = { volume: "量能", emotion: "情绪代理", lead: "主线代理" };
 const axisLabels = {
   volume: ["放量", "缩量", "平量"],
@@ -124,7 +125,7 @@ function recent(r) {
       ? d.state === "partial"
         ? "部分未见"
         : "空名单"
-      : labels[h.state];
+      : feedbackLabels[h.state];
   return `<button data-open="${all.indexOf(r)}" data-date="${d.day}">${paint(h.avg)}<small>${d.state === "partial" ? "部分 · " : ""}涨 ${size(h.wins)} / ${size(h.n)}</small>${promotion(h)}</button>`;
 }
 function linechart(values, w = 102, h = 28) {
@@ -277,7 +278,7 @@ function trendBars(r, n) {
       ? "已过滤"
       : day.state === "partial" && day.n === 0
         ? "部分覆盖，未见可核入选"
-        : labels[day.horizons["1"]?.state] || labels[day.state];
+        : feedbackLabels[day.horizons["1"]?.state] || labels[day.state];
     const desc = escape(`${day.day} 入选 · 次日 ${v == null ? status : pct(v)}`);
     const bar = v == null
       ? "—"
@@ -605,7 +606,7 @@ function facts() {
       count("complete"),
       count("partial"),
       count("unarchived"),
-      count("unverified") + count("ambiguous") + count("source_failed"),
+      count("unverified") + count("ambiguous") + count("source_failed") + count("missing_data"),
       count("skipped") + count("other_version"),
       t1.pending_n,
       t1.excluded_n,
@@ -688,7 +689,7 @@ function detail(index, start, step) {
              : due(d, h)
                ? paint(d.horizons[h].avg) + promotion(d.horizons[h])
                : d.n
-                 ? labels[d.horizons[h].state] + promotion(d.horizons[h])
+                 ? feedbackLabels[d.horizons[h].state] + promotion(d.horizons[h])
                  : "—",
          );
          return tr([

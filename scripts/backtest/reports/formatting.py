@@ -28,6 +28,14 @@ STATUS = {
     "invalid_nav": "估值异常",
 }
 SLOT = {
+    "close": "盘后",
+    "ladder": "梯量缩量观察",
+    "wave": "二波",
+    "weekly": "周线双突破",
+    "monthly": "完成月再启动",
+    "earnings": "低位业绩拐点",
+    "prepared": "事前观察名单",
+    "2015": "20:15 初筛",
     "macd-cyq-2015": "课程一 · MACD 与筹码涨停 20:15",
     "macd-next-0935": "课程一 · 次日状态 09:35",
     "macd-next-1400": "课程一 · 次日状态 14:00",

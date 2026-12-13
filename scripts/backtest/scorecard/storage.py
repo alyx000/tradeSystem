@@ -207,7 +207,7 @@ def _directory(output):
     return errors
 
 
-def publish(output, request, code, sources, doc, samples, now):
+def publish(output, request, code, sources, doc, samples, now, *, defer=False):
     base = root(output)
     metadata = {
         "schema": SCHEMA,
@@ -248,24 +248,43 @@ def publish(output, request, code, sources, doc, samples, now):
     files["manifest.json"] = archive.encoded(metadata)
     path = base / identifier
     reused = path.exists() or path.is_symlink()
-    if not reused:
+    # 同步时生成已校验的隐藏包。数据库提交前，目录、API 和首页均读不到新成绩。
+    target = base / (".pending-" + identifier) if defer and not reused else path
+    if not target.exists() and not target.is_symlink():
         with tempfile.TemporaryDirectory(dir=base, prefix=".building-") as tmp:
             stage = Path(tmp) / "report"
             stage.mkdir(mode=0o700)
             for name, raw in files.items():
                 (stage / name).write_bytes(raw)
             _check(stage, identifier, FILES)
-            stage.rename(path)
-    checked = load(output, identifier)
-    from ..reports import home
-
-    errors = []
-    failed = home.attempt(errors, "scorecards/index.html", _directory, output)
-    errors.extend(failed or [])
-    return dict(
+            stage.rename(target)
+    checked = _check(target, identifier, FILES)
+    receipt = dict(
         **_brief(checked),
-        **({"view_errors": errors} if errors else {}),
         local_only=True,
         reused=reused,
         report=str(path / "index.html"),
     )
+    if not defer:
+        refresh(output, receipt)
+    return receipt
+
+
+def refresh(output, receipt, *, committed=False):
+    """完成数据库提交后再切换公开目录。中断留下的同指纹暂存包可核验后重用。"""
+    from ..reports import home
+
+    if committed and not receipt["reused"]:
+        identifier = receipt["score_id"]
+        base = root(output)
+        pending = base / (".pending-" + identifier)
+        path = base / identifier
+        if path.exists() or path.is_symlink():
+            raise ValueError("提交期间成绩路径被占用")
+        _check(pending, identifier, FILES)
+        pending.rename(path)
+    errors = []
+    failed = home.attempt(errors, "scorecards/index.html", _directory, output)
+    errors.extend(failed or [])
+    if errors:
+        receipt["view_errors"] = errors

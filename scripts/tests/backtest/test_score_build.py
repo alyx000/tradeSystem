@@ -180,10 +180,12 @@ def test_slot_coverage_grouped_once_across_versions(source, monkeypatch):
     b = Playback()
     book_add(b, DAYS[0])
     book_add(b, DAYS[1], version="v2")
-    model = SimpleNamespace(replay=lambda m: b, stages=["open-review"])
+    model = SimpleNamespace(stages=["open-review"])
     monkeypatch.setattr("backtest.scorecard.build.strategy", lambda _: model)
     with Market(source, DAYS[0], DAYS[-1]) as m:
-        doc, stocks = assemble(m, ["board-break"], local(DAYS[-1], "23:00"))
+        doc, stocks = assemble(
+            m, ["board-break"], local(DAYS[-1], "23:00"), books={"board-break": b}
+        )
         assert len(stocks) == 2
         assert doc["today_states"] == {"unarchived": 1}
         assert doc["counts"] == {"unarchived": len(DAYS) - 2, "complete": 2}
