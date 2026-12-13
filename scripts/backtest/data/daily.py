@@ -195,7 +195,7 @@ class DailySources(Sources):
             raise ValueError("历史认证数量异常")
         when = max(
             sql_stamp(info[1]),
-            sql_stamp(max(r["updated_at"] for r in rows)),
+            max(map(sql_stamp, {r["updated_at"] for r in rows})),
             local(day, "15:00"),
         )
         self.track(f"sqlite:weekly_dip:{day}", digest(rows), when, len(rows))

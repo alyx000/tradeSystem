@@ -17,7 +17,16 @@ from pathlib import Path
 from ..data.calendar import TZ
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
 OUTPUT = ROOT / "data/reports/backtest"
+
+
+def destination():
+    """始终使用本项目的报告目录。行情源和历史配置均不能重定向写入。"""
+    return _root(OUTPUT)
+
+
 SCHEMA = "tradesystem-backtest-v1"
 IDENTITY = re.compile(r"bt-\d{8}T\d{12}-[a-f0-9]{12}")
 # 空表也有可读字段，不能由第一条买入的空盈亏字段决定整列类型。
@@ -127,7 +136,7 @@ def frameworks():
 
 
 def code_identity():
-    """计算隔离工作树代码摘要，便于识别未提交或运行中改动。"""
+    """计算实际运行目录的代码摘要，便于识别未提交或运行中改动。"""
 
     def git(*args):
         return subprocess.run(
@@ -153,8 +162,10 @@ def code_identity():
         scripts / "backtest/requirements.txt",
         scripts / "backtest/reports/style.css",
     }
-    for subdir in ("backtest", "analyzers", "db", "services", "utils"):
+    for subdir in ("backtest", "analyzers", "db", "services", "utils", "tools"):
         selected.update((scripts / subdir).rglob("*.py"))
+    for extension in ("*.css", "*.js", "*.html"):
+        selected.update((scripts / "backtest/scorecard").glob(extension))
     digest = hashlib.sha256()
     for p in sorted(selected):
         if p.is_file() and not p.is_symlink():
@@ -194,9 +205,7 @@ def check_id(run_id):
 def _root(path):
     root = Path(path).absolute()
     # 写入口只来自程序设置。防止本地软链接悄悄把结果指向另一套归档。
-    if root.is_symlink() or (
-        root == OUTPUT and (root.parent.is_symlink() or root.parent.parent.is_symlink())
-    ):
+    if root.is_symlink() or (root == OUTPUT and root.resolve() != root):
         raise ValueError("不使用软链接作为回测根目录")
     return root
 
@@ -382,4 +391,9 @@ def publish(root, documents, tables, metadata, summary):
         os.fsync(f.fileno())
     os.link(folder / ".manifest", folder / "manifest.json")
     (folder / ".manifest").unlink()
-    return load(root, run_id).manifest["summary"]
+    result = load(root, run_id).manifest["summary"]
+    if (folder.parent / "dashboard.html").is_file():
+        from .home import refresh_experiments
+
+        return refresh_experiments(folder.parent, result)
+    return result

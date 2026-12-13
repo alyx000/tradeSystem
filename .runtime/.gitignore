@@ -1,0 +1,6 @@
+# 仅本机启用日报。已停用的旧配置也不入库。
+/backtest-scorecard.dingtalk
+/backtest-scorecard.dingtalk.disabled
+/backtest-scorecard.pin
+/backtest-scorecard.pin.disabled
+/backtest-primary

@@ -188,7 +188,7 @@ def source(tmp_path):
         c.executescript("""CREATE TABLE trade_calendar(date TEXT,is_open INTEGER,exchange TEXT);
         CREATE TABLE daily_market(date TEXT,raw_data TEXT,created_at TEXT);
         CREATE TABLE raw_interface_payloads(interface_name TEXT,target_date TEXT,payload_json TEXT,payload_hash TEXT,
-            inserted_at TEXT,status TEXT,provider TEXT,row_count INTEGER);""")
+            inserted_at TEXT,status TEXT,provider TEXT,row_count INTEGER,biz_date TEXT);""")
         for i in range(17):
             day = (date(2026, 11, 25) + timedelta(i)).isoformat()
             opened = int(date.fromisoformat(day).weekday() < 5)
@@ -280,12 +280,13 @@ def source(tmp_path):
                 }
             )
             c.execute(
-                "INSERT INTO raw_interface_payloads VALUES('stock_st',?,?,?,?,'success','tushare:stock_st',1)",
+                "INSERT INTO raw_interface_payloads VALUES('stock_st',?,?,?,?,'success','tushare:stock_st',1,?)",
                 (
                     day,
                     payload,
                     hashlib.sha256(payload.encode()).hexdigest(),
                     day + " 12:10:00",
+                    day,
                 ),
             )
     c.close()

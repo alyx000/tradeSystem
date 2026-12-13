@@ -42,9 +42,13 @@
 
 ## 本地量化回测
 
-[本地量化回测](docs/backtest/README.md)用 `backtest list|inspect|run|optimize|compare`。`run` 和 `optimize` 显式带 `--input-by USER --no-push`，只向独立实验目录归档。研究反馈与模拟净值分列。禁推、禁补采，不接实盘、计划或账本。人工可用现有 Web 的 `/backtest`，Agent 仍走标准 CLI。
+本机看板 `data/reports/backtest/dashboard.html` 直达最新标准成绩。历史日期、回测实验、环境专题和模型接入从顶部进入。参见[固定看板](docs/backtest/scorecard.md#固定看板)与[新增选股模型](docs/backtest/strategy-guide.md)。
 
-在独立工作树内安装研究依赖。先用 `scripts/project-python -B scripts/main.py backtest list --json` 查看策略，再按开放日与本地覆盖选择实验区间。每次生成独立清单、Parquet、HTML 和 Markdown。
+[本地量化回测](docs/backtest/README.md)用 `backtest list|inspect|scorecard|run|optimize|compare`。手工生成须 `--input-by USER --no-push`，CLI 和工作台不发送、不补采、不写业务表。仅主项目 23:20 原任务收尾可按开放日发一条[钉钉摘要](docs/backtest/scorecard.md#钉钉日报)，明细留在本机看板。
+
+[每日成绩单与环境研究](docs/backtest/scorecard.md)按原始名单和收盘复算分开跟踪胜率、收益、回撤、连续负反馈及市场环境差异。独立成绩单使用项目标准环境。[样本与限制](docs/backtest/score-validation.md)按日期和覆盖口径说明。
+
+每日成绩单使用项目标准环境。额外的组合研究依赖单独安装。先用 `scripts/project-python -B scripts/main.py backtest list --json` 查看策略，再按开放日与本地覆盖选择实验区间。每次生成独立清单、Parquet、HTML 和 Markdown。
 
 ## 最常用 5 个命令
 

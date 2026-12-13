@@ -6,6 +6,7 @@ import { backtests, failure } from '../lib/backtest'
 import type { Details, Difference, Experiment } from '../lib/backtest'
 import { label, modeOf, num, option, pct, tone, translate } from '../components/backtest/format'
 import { Metric, Notice, Section, Table, Tag } from '../components/backtest/Pieces'
+import Scorecards from '../components/backtest/Scorecards'
 import NewExperiment from '../components/backtest/NewExperiment'
 import { Feedback, Portfolio } from '../components/backtest/Charts'
 import { Evidence, Groups, Grid, TradeLog } from '../components/backtest/Tables'
@@ -26,7 +27,9 @@ function Matching({ diff: d }: { diff: Difference }) {
         {flags.map(({ title, ok }) => (
           <div key={title}>
             {title}
-            <strong className={ok ? 'same' : ''}>{ok == null ? '未核实' : ok ? '相同' : '不同'}</strong>
+            <strong className={ok ? 'same' : ''}>
+              {ok == null ? '未核实' : ok ? '相同' : '不同'}
+            </strong>
           </div>
         ))}
       </div>
@@ -335,6 +338,10 @@ export default function BacktestWorkbench() {
           </button>
         </div>
       </div>
+      <Scorecards />
+      {launch.data?.run_id === id && launch.data.view_errors?.includes('experiments.html') && (
+        <Notice type="warning">实验已归档。本机看板的实验列表未刷新，当前记录可查看，无需重复运行。</Notice>
+      )}
       {error && <Notice type="error">{failure(error)}</Notice>}
       {(list.isLoading || catalog.isLoading) && (
         <p className="bt-muted" role="status">

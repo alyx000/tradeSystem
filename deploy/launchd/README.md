@@ -755,6 +755,21 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.board-break.plist
 
 2026-11-04收盘后追加春立医疗A股（688236.SH）突破14.04元监控：`chunli-medical-breakout-14-04-20261105-18`，从下一开放日2026-11-05至11-18首尾包含，共10个交易日，11月19日起停用。新浪实时价格严格>14.04元，等于不触发；沿用盘中每3分钟检查及钉钉，每个交易日首次新鲜行情已在线上提醒、当日持续在线上去重、回落至相等或线下后再突破可重推。复用既有只读交易日历、新鲜度、失败重试及到期保护，不改服务/行情源/调度、不发送真实测试消息。泛亚下线、钧达及安图新价格规则和安图原五周均线规则保持；其它规则定义、正式两份账本、SQLite、持仓、关注池和计划不改。参数化测试同表追加春立，覆盖10开放日、严格边界、缺源/陈旧、去重/重入、失败重试和过期待发取消；不以模拟测试冒充实盘送达。
 
+### 策略成绩单收尾步骤
+
+[策略成绩单](../../docs/backtest/scorecard.md)复用工作日 23:20 的 `com.alyx.tradesystem.no-new-low`。保留原 plist、原扫描参数、原推送策略和退出码。启动时固定服务标识和上海时间，只有原服务、无手工参数、23:20 至 23:59 启动且扫描未被信号中止，才会继续。手动补跑、系统休眠及错过时窗均不补发。
+
+1. `scorecard_after_close.py` 只使用主项目 `/Users/alyx/tradeSystem` 的代码、解释器、数据与输出目录。要求主仓目录及入口归运行用户所有，不允许组或其他用户写入，不用软链接替换入口。版本指针和共享目录标记已停用。运行版本按本次归档指纹核对。仅离线计分进程清空继承环境，固定 `backtest scorecard --lookback 36 --input-by launchd --no-push --json`。最长 600 秒，超时或取消回收独立进程组。休市跳过，跨日只核原事实日。
+2. 日报由主项目 `scripts/automations/scorecard_dingtalk.py` 单独发送。仅显式启用时接收本轮标准 JSON，核验服务标识、同日时窗、请求者、SSE 日历、模型目录及归档摘要。计分返回 3 时仍需有有效的同日标准归档，按真实缺口汇报。无有效回执绝不取旧报告。计分 CLI、API、模拟组合和手工回放都不发送。
+3. 启用需本机用户所有的空普通文件 `.runtime/backtest-scorecard.dingtalk`，权限建议 0600。沿用原任务的钉钉机器人环境变量。投递子进程只保留钉钉凭据和必需的运行环境，行情、模型令牌与代理不转交。停发时将文件改名为 `backtest-scorecard.dingtalk.disabled`，保留本地日更。无需更改或重载服务。
+4. 核对 `/tmp/tradesystem-no-new-low.log` 中的 `scorecard`、`view_errors`、日期、覆盖和 `data/reports/backtest/scorecards/` 下的对应清单。按日排他创建 `data/reports/backtest/dingtalk/YYYY-MM-DD.json`，记录成绩 ID、正文摘要、时间与状态。`sent` 表示钉钉接口确认，`sending` 表示开始后尚未确认，`failed` 表示未获成功回执。重复运行不重发，送达不明先核查。`skipped`、`unconfigured` 等跳过原因查运行日志。原扫描返回值不代表摘要送达。
+
+手工验证只运行主项目的收尾入口。用实际日期替换示例，不触发原扫描或钉钉。
+
+```sh
+scripts/project-python -I -B deploy/launchd/scorecard_after_close.py 2026-12-11 USER
+```
+
 ## 低位换手再突破观察（工作日 20:45）
 
 模板 `com.alyx.tradesystem.bottom-rebreak.plist` 调用 `bottom-rebreak-runner.sh`，运行

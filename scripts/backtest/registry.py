@@ -126,7 +126,7 @@ class Strategy:
 
 
 def strategies():
-    from .strategies import board_break, post
+    from .strategies import board_break, post, scanners
 
     return [
         Strategy(
@@ -138,6 +138,7 @@ def strategies():
             board_break.replay,
         ),
         *post.strategies(),
+        *scanners.strategies(),
     ]
 
 

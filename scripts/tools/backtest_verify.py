@@ -20,7 +20,7 @@ from pathlib import Path
 from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backtest.reports.archive import OUTPUT, load
+from backtest.reports.archive import destination, load
 from services.dated_market_archive import read_source
 
 
@@ -528,9 +528,10 @@ def main():
     )
     p.add_argument("--runs", required=True, nargs="+")
     args = p.parse_args()
+    output = destination()
     print(
         json.dumps(
-            [verify(args.source_root, OUTPUT, i) for i in args.runs],
+            [verify(args.source_root, output, i) for i in args.runs],
             ensure_ascii=False,
             indent=2,
         )

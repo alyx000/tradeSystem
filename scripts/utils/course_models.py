@@ -495,3 +495,453 @@ def evaluate_macd_cyq_intraday(
         "hit_limit_up": hit_limit_up,
         "state": "ok",
     }
+
+# 模式三（涨停后放量大阴线突破 + 次日反包变体）默认口径
+DEFAULT_YIN_MAX_LIMIT_TIMES = 3
+DEFAULT_YIN_MAX_MV_BILLION = 200.0
+DEFAULT_YIN_MIN_BODY_PCT = 3.0
+DEFAULT_YIN_MIN_VOL_RATIO = 2.0
+DEFAULT_YIN_MIN_BREAK_PCT = 5.0
+DEFAULT_YIN_WATCH_DAYS = 40
+DEFAULT_YIN_VARIANT_MIN_OPEN_PCT = -3.0
+DEFAULT_YIN_VARIANT_MAX_LOWER_WICK_PCT = 3.0
+
+# ---------------------------------------------------------------------------
+# 模式三：涨停后放量大阴线入池 / 突破 / 缩量回踩十字星 / 次日反包变体
+# ---------------------------------------------------------------------------
+
+
+def resolve_same_basis_turnover_ratio(
+    base_tr_f: Any,
+    base_tr_t: Any,
+    cur_tr_f: Any,
+    cur_tr_t: Any,
+) -> tuple[float | None, str | None, float | None, float | None]:
+    """双日期同口径换手率比值：两端同有自由流通换手率才用 free，否则两端同用 total，绝不跨口径混用。"""
+    bf, bt = _finite(base_tr_f), _finite(base_tr_t)
+    cf, ct = _finite(cur_tr_f), _finite(cur_tr_t)
+    if bf is not None and cf is not None and bf > 0 and cf > 0:
+        return cf / bf, "turnover_rate_f", bf, cf
+    if bt is not None and ct is not None and bt > 0 and ct > 0:
+        return ct / bt, "turnover_rate", bt, ct
+    return None, None, None, None
+
+
+def evaluate_yin_bar_entry(
+    prev_bar: dict[str, Any] | None,
+    yin_bar: dict[str, Any] | None,
+    *,
+    prev_limit_times: int | None,
+    total_mv_billion: float | None = None,
+    min_limit_times: int = 1,
+    max_limit_times: int = DEFAULT_YIN_MAX_LIMIT_TIMES,
+    max_mv_billion: float | None = DEFAULT_YIN_MAX_MV_BILLION,
+    min_body_pct: float = DEFAULT_YIN_MIN_BODY_PCT,
+    min_vol_ratio: float = DEFAULT_YIN_MIN_VOL_RATIO,
+    prev_turnover: float | None = None,
+    yin_turnover: float | None = None,
+    prev_turnover_f: float | None = None,
+    prev_turnover_t: float | None = None,
+    yin_turnover_f: float | None = None,
+    yin_turnover_t: float | None = None,
+    cross_ex_date: bool = False,
+    factor_known: bool = True,
+) -> dict[str, Any]:
+    """判定 T0 涨停后的 T1 日是否为合格的「放量大阴线」入池标的。
+
+    条件（出处 `teacher_notes#1493`）：
+    1. T0 连板高度 min_limit_times <= limit_times <= max_limit_times（默认 1..3 板，排除高位连板）；
+    2. 总市值 <= max_mv_billion（默认 200 亿；若 max_mv_billion 不为 None 且缺失市值则 fail-closed 返回 invalid）；
+    3. T1 为实体阴线（close < open）且阴线实体跌幅 >= min_body_pct（默认 3%）；
+    4. T1 放量：优先使用双日期同口径自由流通换手率（或双日期同口径总换手率，绝不混用）；
+       跨除权日或复权因子不明（`not factor_known`）且无法组成同口径换手率时 fail-closed 返回 invalid。
+    """
+    invalid: dict[str, Any] = {
+        "passed": None,
+        "prev_was_one_word": None,
+        "vol_ratio": None,
+        "volume_metric": None,
+        "body_pct": None,
+        "pct_chg": None,
+        "is_bald_head": None,
+        "total_mv_billion": None,
+        "state": "invalid",
+    }
+    if not isinstance(prev_bar, dict) or not isinstance(yin_bar, dict):
+        return invalid
+    if type(prev_limit_times) is not int or prev_limit_times < 1:
+        return invalid
+
+    one_word = is_one_word_limit_up(prev_bar)
+    prev_vol = _finite(prev_bar.get("vol"))
+    o = _finite(yin_bar.get("open"))
+    h = _finite(yin_bar.get("high"))
+    l = _finite(yin_bar.get("low"))
+    c = _finite(yin_bar.get("close"))
+    pre_c = _finite(yin_bar.get("pre_close"))
+    v = _finite(yin_bar.get("vol"))
+
+    if one_word is None or any(x is None or x <= 0 for x in (prev_vol, o, h, l, c, pre_c, v)):
+        return invalid
+    assert prev_vol and o and h and l and c and pre_c and v
+    if not l <= min(o, c) <= max(o, c) <= h:
+        return invalid
+
+    mv = _finite(total_mv_billion)
+    if max_mv_billion is not None and (mv is None or mv <= 0):
+        return invalid
+
+    # 同口径双换手率优先（兼容旧单参数 prev_turnover/yin_turnover 作为同口径 free 传入）
+    pf = prev_turnover_f if prev_turnover_f is not None else prev_turnover
+    yf = yin_turnover_f if yin_turnover_f is not None else yin_turnover
+    tr_ratio, tr_basis, tr_base_val, tr_cur_val = resolve_same_basis_turnover_ratio(
+        pf, prev_turnover_t, yf, yin_turnover_t
+    )
+    if tr_ratio is not None and tr_basis is not None:
+        vol_ratio = tr_ratio
+        volume_metric = tr_basis
+    elif cross_ex_date or not factor_known:
+        # 跨除权或前日/当日因子不明且无法组成同口径换手率 -> fail-closed 拒绝回退未复权 vol
+        return invalid
+    else:
+        vol_ratio = v / prev_vol
+        volume_metric = "vol"
+
+    body_pct = (o - c) / o * 100.0
+    pct_chg = (c - pre_c) / pre_c * 100.0
+    upper_wick_pct = (h - o) / o * 100.0
+    is_bald_head = upper_wick_pct <= 1.0 + 1e-9
+
+    board_ok = min_limit_times <= prev_limit_times <= max_limit_times
+    mv_ok = True if max_mv_billion is None else (mv is not None and mv <= max_mv_billion + 1e-9)
+    yin_ok = c < o - 1e-9 and body_pct >= min_body_pct - 1e-9
+    vol_ok = vol_ratio >= min_vol_ratio - 1e-9
+    passed = board_ok and mv_ok and yin_ok and vol_ok
+
+    yf_clean = _finite(yf)
+    yt_clean = _finite(yin_turnover_t)
+    return {
+        "passed": passed,
+        "board_ok": board_ok,
+        "mv_ok": mv_ok,
+        "yin_ok": yin_ok,
+        "vol_ok": vol_ok,
+        "prev_was_one_word": one_word,
+        "prev_limit_times": int(prev_limit_times),
+        "total_mv_billion": round(mv, 2) if mv is not None else None,
+        "yin_open": round(o, 4),
+        "yin_high": round(h, 4),
+        "yin_low": round(l, 4),
+        "yin_close": round(c, 4),
+        "yin_vol": v,
+        "yin_turnover_f": yf_clean if (yf_clean is not None and yf_clean > 0) else None,
+        "yin_turnover_t": yt_clean if (yt_clean is not None and yt_clean > 0) else None,
+        "vol_ratio": vol_ratio,
+        "volume_metric": volume_metric,
+        "base_turnover": tr_base_val,
+        "cur_turnover": tr_cur_val,
+        "body_pct": round(body_pct, 2),
+        "pct_chg": round(pct_chg, 2),
+        "is_bald_head": is_bald_head,
+        "state": "ok",
+    }
+
+
+def evaluate_yin_breakout(
+    bar: dict[str, Any] | None,
+    yin_high: float,
+    yin_vol: float,
+    *,
+    adj_ratio: float = 1.0,
+    min_break_pct: float = DEFAULT_YIN_MIN_BREAK_PCT,
+    board: str = "10cm",
+    is_limit_up: bool | None = None,
+    yin_turnover: float | None = None,
+    cur_turnover: float | None = None,
+    yin_turnover_f: float | None = None,
+    yin_turnover_t: float | None = None,
+    cur_turnover_f: float | None = None,
+    cur_turnover_t: float | None = None,
+    is_intraday_cumulative: bool = False,
+) -> dict[str, Any]:
+    """判定后续某交易日是否以涨幅 > 5% 的阳线有效突破大阴线最高价。
+
+    `adj_ratio = adj_factor_yin / adj_factor_today`（无除权时为 1.0），
+    将大阴线最高价折算至突破日未复权坐标，避免跨除权误判。
+    量能比较采用双日期同口径换手率（绝不混用自由流通与总换手）；跨除权且无同口径换手率时判为 None。
+    """
+    invalid = {
+        "passed": None,
+        "yin_high_adj": None,
+        "pct_chg": None,
+        "is_shrink_vol": None,
+        "vol_vs_yin": None,
+        "volume_metric": None,
+        "is_limit_up": None,
+        "state": "invalid",
+    }
+    if not isinstance(bar, dict) or not math.isfinite(yin_high) or yin_high <= 0:
+        return invalid
+    if not math.isfinite(yin_vol) or yin_vol <= 0 or not math.isfinite(adj_ratio) or adj_ratio <= 0:
+        return invalid
+
+    o = _finite(bar.get("open"))
+    h = _finite(bar.get("high"))
+    l = _finite(bar.get("low"))
+    c = _finite(bar.get("close"))
+    if c is None:
+        c = _finite(bar.get("price"))
+    pre_c = _finite(bar.get("pre_close"))
+    v = _finite(bar.get("vol"))
+    if any(x is None or x <= 0 for x in (o, c, pre_c)):
+        return invalid
+    assert o and c and pre_c
+
+    yin_high_adj = yin_high * adj_ratio
+    pct_chg = (c - pre_c) / pre_c * 100.0
+    is_yang = c > o + 1e-9
+    pct_ok = pct_chg > min_break_pct + 1e-9
+    above_yin_high = c > yin_high_adj + 1e-9
+
+    cross_ex = abs(adj_ratio - 1.0) > 1e-9
+    yf = yin_turnover_f if yin_turnover_f is not None else yin_turnover
+    cf = cur_turnover_f if cur_turnover_f is not None else cur_turnover
+    tr_ratio, tr_basis, tr_base_val, tr_cur_val = resolve_same_basis_turnover_ratio(
+        yf, yin_turnover_t, cf, cur_turnover_t
+    )
+    if is_intraday_cumulative:
+        vol_vs_yin = round(v / yin_vol, 2) if (v is not None and v > 0 and not cross_ex) else None
+        is_shrink_vol = None
+        is_expand_vol = None
+        volume_metric = "intraday_cumulative_uncomparable"
+    elif tr_ratio is not None and tr_basis is not None:
+        vol_vs_yin = round(tr_ratio, 2)
+        is_shrink_vol = tr_ratio < 1.0 - 1e-9
+        is_expand_vol = tr_ratio > 1.0 + 1e-9
+        volume_metric = tr_basis
+    elif cross_ex:
+        vol_vs_yin = None
+        is_shrink_vol = None
+        is_expand_vol = None
+        volume_metric = "unknown_cross_ex_date"
+    elif v is not None and v > 0:
+        vol_vs_yin = round(v / yin_vol, 2)
+        is_shrink_vol = v < yin_vol - 1e-9
+        is_expand_vol = v > yin_vol + 1e-9
+        volume_metric = "vol"
+    else:
+        vol_vs_yin = None
+        is_shrink_vol = None
+        is_expand_vol = None
+        volume_metric = None
+
+    return {
+        "passed": is_yang and pct_ok and above_yin_high,
+        "is_yang": is_yang,
+        "pct_ok": pct_ok,
+        "above_yin_high": above_yin_high,
+        "breakout_margin_pct": round((c / yin_high_adj - 1) * 100, 6),
+        "pct_chg_raw": pct_chg,
+        "yin_high_adj": round(yin_high_adj, 2),
+        "open": round(o, 4),
+        "high": round(h, 4) if h is not None and h > 0 else None,
+        "low": round(l, 4) if l is not None and l > 0 else None,
+        "close": round(c, 4),
+        "pct_chg": round(pct_chg, 2),
+        "vol_vs_yin": vol_vs_yin,
+        "is_shrink_vol": is_shrink_vol,
+        "is_expand_vol": is_expand_vol,
+        "volume_metric": volume_metric,
+        "base_turnover": tr_base_val,
+        "cur_turnover": tr_cur_val,
+        "is_limit_up": is_limit_up,
+        "state": "ok",
+    }
+
+
+def evaluate_yin_pullback_doji(
+    bar: dict[str, Any] | None,
+    yin_high: float,
+    yin_close: float,
+    breakout_vol: float,
+    *,
+    adj_ratio: float = 1.0,
+    breakout_adj_ratio: float = 1.0,
+    breakout_close: float | None = None,
+    breakout_turnover: float | None = None,
+    cur_turnover: float | None = None,
+    breakout_turnover_f: float | None = None,
+    breakout_turnover_t: float | None = None,
+    cur_turnover_f: float | None = None,
+    cur_turnover_t: float | None = None,
+    max_body_pct: float = 2.0,
+    max_vol_ratio: float = 0.75,
+    require_pullback: bool = True,
+    is_intraday_cumulative: bool = False,
+) -> dict[str, Any]:
+    """判定突破后回踩是否出现「非一字板 + 真实回踩不破大阴线关键位 + 缩量小实体十字星」。
+
+    - `require_pullback=True` 时必须提供合法正数 `breakout_close`，否则 fail-closed 返回 `invalid`（B1 修复）。
+    """
+    invalid = {"passed": None, "state": "invalid"}
+    if not isinstance(bar, dict) or not all(
+        math.isfinite(x) and x > 0 for x in (yin_high, yin_close, breakout_vol, adj_ratio, breakout_adj_ratio)
+    ):
+        return invalid
+    o = _finite(bar.get("open"))
+    h = _finite(bar.get("high"))
+    l = _finite(bar.get("low"))
+    c = _finite(bar.get("close"))
+    v = _finite(bar.get("vol"))
+    if any(x is None or x <= 0 for x in (o, h, l, c, v)):
+        return invalid
+    assert o and h and l and c and v
+    if not l <= min(o, c) <= max(o, c) <= h:
+        return invalid
+
+    # B1 修复：require_pullback=True 时缺合法突破收盘价或传 bool 不得默认通过
+    if isinstance(breakout_close, bool):
+        return invalid
+    brk_cl = _finite(breakout_close)
+    if require_pullback and (brk_cl is None or brk_cl <= 0):
+        return invalid
+
+    # 严格排除四价相同的一字涨跌停（M2 修复）
+    not_one_word = h > l + 1e-9
+
+    yin_close_adj = yin_close * adj_ratio
+    yin_high_adj = yin_high * adj_ratio
+    body_pct = abs(c - o) / o * 100.0
+
+    # 同口径双换手率优先（绝不混用自由流通与总换手）；跨除权且缺同口径换手率时 fail-closed 返回 invalid
+    cross_brk_ex = abs(breakout_adj_ratio - 1.0) > 1e-9
+    bf = breakout_turnover_f if breakout_turnover_f is not None else breakout_turnover
+    cf = cur_turnover_f if cur_turnover_f is not None else cur_turnover
+    if is_intraday_cumulative:
+        return invalid
+    tr_ratio, tr_basis, tr_base_val, tr_cur_val = resolve_same_basis_turnover_ratio(
+        bf, breakout_turnover_t, cf, cur_turnover_t
+    )
+    if tr_ratio is not None and tr_basis is not None:
+        vol_vs_break = tr_ratio
+        volume_metric = tr_basis
+    elif cross_brk_ex:
+        return invalid
+    else:
+        vol_vs_break = v / breakout_vol
+        volume_metric = "vol"
+
+    pullback_depth_pct: float | None = None
+    recovered_breakout_close: bool | None = None
+    if brk_cl is not None and brk_cl > 0:
+        brk_cl_adj = brk_cl * breakout_adj_ratio
+        pulled_back = l < brk_cl_adj - 1e-9
+        pullback_depth_pct = round((l - brk_cl_adj) / brk_cl_adj * 100.0, 2)
+        recovered_breakout_close = c >= brk_cl_adj - 1e-9
+    else:
+        pulled_back = None
+
+    has_both_shadows = (h > max(o, c) + 1e-9) and (l < min(o, c) - 1e-9)
+    not_deep = l >= yin_close_adj - 1e-9 and c >= yin_high_adj * 0.95 - 1e-9
+    shrink_ok = vol_vs_break <= max_vol_ratio + 1e-9
+    doji_ok = body_pct <= max_body_pct + 1e-9
+    pullback_ok = bool(pulled_back) if require_pullback else True
+    return {
+        "passed": not_one_word and pullback_ok and not_deep and shrink_ok and doji_ok,
+        "not_one_word": not_one_word,
+        "pulled_back": pulled_back,
+        "pullback_depth_pct": pullback_depth_pct,
+        "recovered_breakout_close": recovered_breakout_close,
+        "has_both_shadows": has_both_shadows,
+        "not_deep": not_deep,
+        "shrink_ok": shrink_ok,
+        "doji_ok": doji_ok,
+        "open": round(o, 4),
+        "high": round(h, 4),
+        "low": round(l, 4),
+        "close": round(c, 4),
+        "body_pct": round(body_pct, 2),
+        "vol_vs_break": round(vol_vs_break, 2),
+        "volume_metric": volume_metric,
+        "base_turnover": tr_base_val,
+        "cur_turnover": tr_cur_val,
+        "yin_high_adj": round(yin_high_adj, 2),
+        "state": "ok",
+    }
+
+
+def evaluate_yin_variant_next_day(
+    quote: dict[str, Any] | None,
+    yin_high: float,
+    *,
+    prev_was_one_word: bool,
+    adj_ratio: float = 1.0,
+    min_open_pct: float = DEFAULT_YIN_VARIANT_MIN_OPEN_PCT,
+    max_lower_wick_pct: float = DEFAULT_YIN_VARIANT_MAX_LOWER_WICK_PCT,
+    mode: str = "post",
+) -> dict[str, Any]:
+    """判定模式三变体（一字板次日放量大阴线 → 紧邻次日直接反包大阴线最高价）。
+
+    - 严格要求 `prev_was_one_word=True` 且仅限大阴线紧邻次日 T2；
+    - 要求未大幅低开（`open_pct_chg >= min_open_pct`）、近开盘即最低价（`(open - low)/open <= max_lower_wick_pct`），
+      且突破大阴线最高价（`live` 看 `price > yin_high_adj`，`post` 既记录 `high > yin_high_adj` 也记录 `close > yin_high_adj`）。
+    """
+    invalid: dict[str, Any] = {
+        "passed": None,
+        "yin_high_adj": None,
+        "open_pct_chg": None,
+        "lower_wick_pct": None,
+        "broke_intraday": None,
+        "closed_above": None,
+        "pct_chg": None,
+        "state": "invalid",
+    }
+    if not isinstance(quote, dict) or not math.isfinite(yin_high) or yin_high <= 0:
+        return invalid
+    if not math.isfinite(adj_ratio) or adj_ratio <= 0:
+        return invalid
+
+    o = _finite(quote.get("open"))
+    h = _finite(quote.get("high"))
+    l = _finite(quote.get("low"))
+    p = _finite(quote.get("price"))
+    if p is None:
+        p = _finite(quote.get("close"))
+    pre_c = _finite(quote.get("pre_close"))
+    if any(x is None or x <= 0 for x in (o, h, l, p, pre_c)):
+        return invalid
+    assert o and h and l and p and pre_c
+    if not l <= min(o, p) <= max(o, p) <= h:
+        return invalid
+
+    yin_high_adj = yin_high * adj_ratio
+    open_pct_chg = (o - pre_c) / pre_c * 100.0
+    lower_wick_pct = max(0.0, (o - l) / o * 100.0)
+    pct_chg = (p - pre_c) / pre_c * 100.0
+
+    open_ok = open_pct_chg >= min_open_pct - 1e-9
+    near_open_low = lower_wick_pct <= max_lower_wick_pct + 1e-9
+    broke_intraday = h > yin_high_adj + 1e-9
+    price_above = p > yin_high_adj + 1e-9
+    break_ok = price_above if mode == "live" else broke_intraday
+    passed = bool(prev_was_one_word) and open_ok and near_open_low and break_ok
+
+    return {
+        "passed": passed,
+        "prev_was_one_word": bool(prev_was_one_word),
+        "open_ok": open_ok,
+        "near_open_low": near_open_low,
+        "broke_intraday": broke_intraday,
+        "closed_above": price_above if mode == "post" else None,
+        "price_above": price_above,
+        "yin_high_adj": round(yin_high_adj, 2),
+        "reference_price": round(yin_high_adj, 2),
+        "open": round(o, 4),
+        "high": round(h, 4),
+        "low": round(l, 4),
+        "price": round(p, 4),
+        "open_pct_chg": round(open_pct_chg, 2),
+        "lower_wick_pct": round(lower_wick_pct, 2),
+        "pct_chg": round(pct_chg, 2),
+        "state": "ok",
+    }

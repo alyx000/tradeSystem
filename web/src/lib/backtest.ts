@@ -219,7 +219,68 @@ export type Difference = {
   note: string
 }
 
+export type ScorecardBrief = {
+  score_id: string
+  date: string
+  start: string
+  created_at: string
+  status: string
+  today_status: string
+  today_signals: Value
+  signals: number
+  visible_days: { volume: number; emotion: number; lead: number }
+  count: number
+  lookback: number
+  standard: boolean
+}
+type ScoreIndex = { items: ScorecardBrief[]; invalid: string[] }
+
+const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0
+const validDay = (value: string) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+const scoreStates = ['complete', 'partial', 'missing_data', 'source_failed']
+
+function validBrief(s: ScorecardBrief) {
+  return (
+    s != null &&
+    validDay(s.date) &&
+    validDay(s.start) &&
+    s.start <= s.date &&
+    typeof s.score_id === 'string' &&
+    /^sc-\d{8}-[0-9a-f]{24}$/.test(s.score_id) &&
+    s.date.replaceAll('-', '') === s.score_id.slice(3, 11) &&
+    typeof s.created_at === 'string' &&
+    Number.isFinite(Date.parse(s.created_at)) &&
+    typeof s.standard === 'boolean' &&
+    scoreStates.includes(s.status) &&
+    scoreStates.includes(s.today_status) &&
+    validCount(s.signals) &&
+    (s.today_signals === null || (validCount(s.today_signals) && s.today_signals <= s.signals)) &&
+    validCount(s.count) &&
+    s.count > 0 &&
+    validCount(s.lookback) &&
+    s.lookback > 0 &&
+    [s.visible_days?.volume, s.visible_days?.emotion, s.visible_days?.lead].every(
+      (value) => validCount(value) && value <= s.lookback,
+    )
+  )
+}
+
+// 旧版服务可能把未知的 GET 改写为工作台 HTML，错误只在成绩卡内呈现。
+async function scorecards() {
+  const data = await request<ScoreIndex>('/backtest/scorecards?limit=30')
+  if (
+    !Array.isArray(data?.items) ||
+    !Array.isArray(data.invalid) ||
+    !data.invalid.every((key) => typeof key === 'string') ||
+    !data.items.every(validBrief)
+  ) {
+    throw new Error('成绩目录格式异常')
+  }
+  return data
+}
+
 export const backtests = {
+  scorecards,
   catalog: () => request<Catalog>('/backtest/strategies'),
   runs: () => request<{ runs: Experiment[]; unverified: string[] }>('/backtest/runs?limit=500'),
   detail: (id: string) => request<Details>('/backtest/runs/' + encodeURIComponent(id)),
@@ -232,7 +293,10 @@ export const backtests = {
         ]),
     ),
   create: (data: Task) =>
-    request<Experiment>('/backtest/runs', { method: 'POST', body: JSON.stringify(data) }),
+    request<Experiment & { view_errors?: string[] }>('/backtest/runs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
 }
 
 export function failure(e: Error) {

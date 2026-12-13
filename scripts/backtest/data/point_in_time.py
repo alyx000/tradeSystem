@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from statistics import mean
 
@@ -15,10 +14,24 @@ from services.board_break_intraday.data import (
 )
 from utils.qfq import OHLC_PRICE_KEYS, apply_qfq
 
+from ..config import parse_json
 from .calendar import local, sql_stamp, stamp
 from .daily import UNIVERSE, positive
 from .intraday import IntradaySources
 from .sources import INVALID, cached
+
+
+def completed_source(block):
+    """拒绝同一层载明失败、残缺或错误的数字。"""
+    return (
+        valid_source(block)
+        and block.get("_status", "complete") in ("ok", "complete", "success")
+        and all(block.get(k, True) is True for k in ("success", "_success"))
+        and not any(
+            block.get(k)
+            for k in ("_error", "_errors", "source_failed", "partial", "_partial")
+        )
+    )
 
 
 class Market(IntradaySources):
@@ -30,8 +43,10 @@ class Market(IntradaySources):
         raw, created = self.db.execute(
             "SELECT raw_data,created_at FROM daily_market WHERE date=?", (day,)
         ).fetchone()
-        env = json.loads(raw)
+        env = parse_json(raw)
         d = env["raw_data"]
+        if not completed_source(env) or not completed_source(d):
+            raise ValueError("市场事实信封未完成")
         if day != env["date"] or day != d["date"]:
             raise ValueError("双写日期错位")
         at = max(
@@ -50,11 +65,11 @@ class Market(IntradaySources):
         ):
             try:
                 block = d[name]
-                if not valid_source(block):
+                if not completed_source(block):
                     raise ValueError("分项来源未完成")
                 obj = block["shanghai"] if name == "indices" else block
                 if (
-                    not valid_source(obj)
+                    not completed_source(obj)
                     or obj.get("_source") != provider
                     or any(
                         str(item[field]).replace("-", "") != day.replace("-", "")

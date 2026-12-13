@@ -4,9 +4,14 @@
 
 ## 调用
 
+每次涉及报告读写时单独解析[本机报告目录](scorecard.md#固定看板)，配置无效不阻断其他 API 启动。该设置不开放给 HTTP 入参。实验和成绩归档后，CLI 回执可用 `view_errors` 单列派生查看页刷新失败，工作台新建实验成功时若列表未刷新，HTTP 201 回执另含 `view_errors`，只允许固定值 `experiments.html`。归档详情与原状态保持不变。
+
 | Method | URI | 说明 |
 | --- | --- | --- |
 | GET | `/api/backtest/strategies` | 已注册策略、版本、阶段和本机依赖 |
+| GET | `/api/backtest/scorecards?limit=30` | 只读 `items` 与校验异常的 `invalid`，上限 100。按事实日倒序，同日优先标准范围，逐份核对四个内容文件 |
+| GET | `/api/backtest/scorecards/{score_id}` | 读取同一份已验归档的 `scorecard.json`，不开放逐条来源、账本、请求者或文件路径参数 |
+| GET | `/api/backtest/scorecards/{score_id}/report` | 显示成绩单。仅允许已安装展示脚本的内容摘要，脚本缺失或历史版本不同时用无脚本静态汇总 |
 | GET | `/api/backtest/runs?limit=50` | 返回 `runs`、`unverified` 和 `verification=manifest_only`。上限 500，仅查清单 |
 | POST | `/api/backtest/runs` | 创建一个独立实验，返回已回读的摘要。只接受至多 1 MiB 的 UTF-8 JSON。引擎超时 1,800 秒 |
 | GET | `/api/backtest/runs/{run_id}` | 核验逐文件摘要，返回 `summary`、`versions`、`params`、`metrics`、`study`、`coverage`、`optimization`、`equity`、`trades` 等投影 |

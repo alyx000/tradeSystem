@@ -2,6 +2,16 @@
 
 本地实验只消费已存在的事实，不启动采集、在线模型、消息、调度、实盘扫描或交易写入。信号收益、模拟组合与历史留出使用不同分母。参数只用于研究。参见[资产审计](audit.md)、[逐项覆盖](coverage.md)、[技术选型与性能](selection.md)、[实施与验收](plan.md)。
 
+## 每日成绩与环境
+
+[操作、选股目录和指标定义](scorecard.md) · [真实样本、环境对照和局限](score-validation.md) · [实施计划](score-plan.md)
+
+交易日晚间由主项目生成成绩，钉钉只发[当日摘要](scorecard.md#钉钉日报)。需要明细时从[固定看板](scorecard.md#固定看板)进入。打开本机 `data/reports/backtest/dashboard.html` 直达最新标准日更，点“历史日期”看单份归档。27 个策略含原归档、按原规则重算的独立版本。用 36 个 SSE 开放日跟踪 T+1、T+3、T+5，支持严格覆盖、分月和逐日剔除对照。每次按事实日留存，独立成绩单无需安装组合回测库。
+
+```sh
+scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
+```
+
 ## 交付入口
 
 | 要核对的内容 | 文档 |
@@ -12,20 +22,29 @@
 | 新增策略与字段 | [策略开发指南](strategy-guide.md) · [API 和字段](api.md) |
 | 审查与处置 | [独立代码审查记录](review.md) |
 
-原实验、交付版回放、诊断和验证资料都只在本机。直接打开[本机离线总览](../../data/reports/backtest/index.html)，可查 24 份交付实验、净值和验证记录。每个实验都可从自己的 `config.json` 再执行。报告中使用的交易假设未经生产确认。
+历史实验、诊断和验证资料都只在本机。已验档案从主项目的 [回测实验](../../data/reports/backtest/experiments.html) 打开。各实验可用自己的 `config.json` 再执行，原件不覆盖。实验中的交易假设只用于研究。
 
 ## 使用
 
-在隔离工作树中运行。系统 Python、生产 `scripts/requirements.txt` 和业务数据库均无需更改。[选型报告](selection.md)载有各引擎许可限制。以下命令限本地研究。
+正式日更、手工成绩单和钉钉使用主项目的标准解释器。单独运行信号研究、组合实验或工作台时，使用同一项目下的独立依赖。无需其他检出目录。参见[选型报告](selection.md)。
+
+先确认标准解释器通过 `make doctor` 的依赖检查。在空的 `.runtime/python/backtest` 首次安装，最后一步核对成功再启用，旧环境若已存在先核实版本，避免覆盖。不要改动 `.runtime/python/current`。
 
 ```sh
-make bootstrap-python
-uv pip install --python .runtime/python/current/bin/python -r scripts/backtest/requirements.txt
-uv pip check --python .runtime/python/current/bin/python
+set -e
+research=.runtime/python/backtest
+test ! -e "$research" && test ! -L "$research" || exit 1
+scripts/project-python -I -B -m venv "$research"
+uv pip install --python "$research/bin/python" -r scripts/requirements.txt -r scripts/backtest/requirements.txt
+uv pip check --python "$research/bin/python"
+cp .runtime/python/current/.requirements-sha256 "$research/.requirements-sha256"
+cp scripts/backtest/requirements.txt "$research/research-requirements.txt"
 scripts/project-python -B scripts/main.py backtest list --json
 ```
 
-数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读本工作树。输出固定写在执行工作树的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
+`scripts/project-python` 仅为 `scripts/main.py backtest list|inspect|run|optimize|compare` 与独立工作台、对账工具（`backtest_workbench.py` 和 `backtest_verify.py`）使用这套环境。历史选型及缓存基准另需[选型环境](selection.md)，不在日常入口内。相对路径从项目根目录运行。支持常规调用和 `-B` 前缀。未安装时仍使用原有依赖。启用后，若解释器或虚拟环境配置缺失、基础版本指纹、基础清单或研究清单不一致，研究命令会报错。移开独立环境的 `research-requirements.txt` 可停用切换。通用 API 保持标准环境，查看需 PyArrow 的组合明细或创建实验时用[独立工作台](#工作台与-http)。
+
+数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读当前项目。输出固定写在当前项目的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest inspect --strategy board-break --start 2026-11-15 --end 2026-12-11 --source-root /Users/alyx/tradeSystem --json
@@ -67,7 +86,7 @@ scripts/project-python -B scripts/main.py backtest run --strategy daily-leaders 
 
 ## 工作台与 HTTP
 
-已有 React 路由 `/backtest`，FastAPI 统一挂接至 `/api/backtest`。独立工作树若不启动全部业务，可在项目根目录运行以下命令，访问 [本机工作台](http://127.0.0.1:8765/backtest)。该预览只注册回测能力，停止服务用 Ctrl+C。
+已有 React 路由 `/backtest`，FastAPI 统一挂接至 `/api/backtest`。若只看回测工作台，可在项目根目录运行以下命令，访问 [本机工作台](http://127.0.0.1:8765/backtest)。该预览只注册回测能力，停止服务用 Ctrl+C。
 
 ```sh
 npm ci --prefix web --ignore-scripts --no-audit --no-fund

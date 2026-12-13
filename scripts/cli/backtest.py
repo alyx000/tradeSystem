@@ -34,6 +34,7 @@ def register_subparser(subparsers):
     for name, desc in (
         ("list", "列策略或已归档实验"),
         ("inspect", "查看策略协议，可按区间校验归档"),
+        ("scorecard", "按开放日生成本地策略成绩单与环境对照"),
         ("run", "信号研究或模拟组合"),
         ("optimize", "双引擎参数网格及样本外验证"),
         ("compare", "校验并并列展示实验"),
@@ -43,6 +44,22 @@ def register_subparser(subparsers):
         p.add_argument(
             "--no-push", action="store_true", default=True, help="固定禁推，不能开启"
         )
+        if name == "scorecard":
+            p.add_argument("--date", required=True, help="成绩截止日 YYYY-MM-DD")
+            p.add_argument(
+                "--lookback", type=int, default=36, help="连续开放日数，默认 36"
+            )
+            p.add_argument(
+                "--strategy",
+                dest="strategies",
+                action="append",
+                help="可重复，默认全部",
+            )
+            p.add_argument(
+                "--source-root", type=Path, default=ROOT, help="只读数据所在项目根目录"
+            )
+            p.add_argument("--input-by", required=True, help="真实请求者")
+            continue
         if name == "compare":
             p.add_argument("--runs", nargs="+", required=True, metavar="RUN_ID")
             continue
@@ -195,16 +212,27 @@ def dispatch(args):
     from backtest.reports import archive
     from backtest.service import Job, execute, inspect
 
+    if args.bt_command == "scorecard":
+        from backtest.scorecard.runner import run
+
+        return run(
+            args.source_root,
+            archive.destination(),
+            args.date,
+            args.lookback,
+            args.input_by,
+            args.strategies,
+        )
     if args.bt_command == "list":
         if args.runs:
-            return archive.list_runs(archive.OUTPUT)
+            return archive.list_runs(archive.destination())
         return {
             "strategies": [s.describe() for s in strategies()],
             "local_only": True,
             "frameworks": archive.frameworks(),
         }
     if args.bt_command == "compare":
-        return archive.compare(archive.OUTPUT, args.runs)
+        return archive.compare(archive.destination(), args.runs)
     if args.bt_command == "inspect":
         info = {
             "strategy": strategy(args.strategy).describe(),
@@ -214,7 +242,7 @@ def dispatch(args):
             "local_only": True,
             "description": "只读本地档案。完整批次默认纳入，TopK 按全榜并列保留。"
             if args.strategy == "board-break"
-            else "盘后名单仅选原候选，默认完整批次，次日窗口成交。",
+            else "同日存档与原规则复算按策略分开，默认完整批次，次日窗口成交。",
         }
         if args.start is not None or args.end is not None:
             job = Job.model_validate(
@@ -223,10 +251,11 @@ def dispatch(args):
             info["coverage"] = inspect(args.source_root, job)
         return info
     job = _job(args)
-    info = execute(args.source_root, archive.OUTPUT, job, args.input_by)
+    output = archive.destination()
+    info = execute(args.source_root, output, job, args.input_by)
     return {
         **info,
-        "directory": str(archive.OUTPUT / info["run_id"]),
+        "directory": str(output / info["run_id"]),
         "local_only": True,
     }
 

@@ -1,4 +1,4 @@
-# 仅在独立研究工作树使用。先 make bootstrap-python，再按 docs/backtest/README.md 安装。
+# 仅在项目内的独立研究环境安装。先 make bootstrap-python，再按 docs/backtest/README.md 安装。
 -c ../requirements.txt
 rqalpha==6.5.1
 vectorbt==1.0.0

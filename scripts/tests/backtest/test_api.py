@@ -66,6 +66,29 @@ def test_catalog_and_loopback_boundary(app):
         "daily-leaders",
         "trend-leader",
         "emotion-leader",
+        "volume-buildup",
+        "limit-shrink",
+        "tgb-wide-range",
+        "ma-breakout",
+        "string-yang",
+        "pattern-scan",
+        "tail-scan",
+        "no-new-low",
+        "opening-large-bearish",
+        "course-macd-cyq",
+        "course-macd-next",
+        "course-amp-20cm",
+        "course-yin-break",
+        "course-yin-live",
+        "course-yin-variant",
+        "course-yin-doji",
+        "trend-breakout",
+        "weekly-dip",
+        "course-amp-close",
+        "course-yin-close",
+        "course-yin-pool",
+        "volume-record",
+        "monthly-focus",
     }
     assert response.json()["local_only"]
     assert c.get(BASE + "/runs").json()["runs"] == []
@@ -261,6 +284,8 @@ def test_http_only_accepts_current_matching_receipt_and_real_gap(
             )
             assert info["status"] == "missing_data"
             response = {**info, "local_only": True, "directory": "/private"}
+        if mode == "view_failed":
+            response["view_errors"] = ["experiments.html", "/private/not-allowed"]
         if mode == "wrong_status":
             response["status"] = "complete"
         if mode == "wrong_count":
@@ -270,6 +295,145 @@ def test_http_only_accepts_current_matching_receipt_and_real_gap(
         )
 
     monkeypatch.setattr(bt, "invoke", fake)
-    for mode in ("valid", "replay", "wrong_status", "wrong_count", "wrong_rc"):
+    for mode in (
+        "valid",
+        "replay",
+        "wrong_status",
+        "wrong_count",
+        "wrong_rc",
+        "view_failed",
+    ):
         r = c.post(BASE + "/runs", json=ENVELOPE)
-        assert r.status_code == (201 if mode == "valid" else 502), mode
+        assert r.status_code == (201 if mode in ("valid", "view_failed") else 502), mode
+        if mode == "view_failed":
+            assert r.json()["view_errors"] == ["experiments.html"]
+            assert "/private" not in r.text and r.json()["status"] == "missing_data"
+
+
+def test_scorecards_are_verified_local_files_with_an_embedded_script(
+    app, source, monkeypatch
+):
+    import socket
+
+    from backtest.data.calendar import local
+    from backtest.reports import archive
+    from backtest.scorecard.render import HERE, security_policy
+    from backtest.scorecard.runner import run
+
+    from .test_scanners import volume
+
+    c = client_for(app)
+    route = BASE + "/scorecards"
+    assert c.get(route).json() == {"items": [], "invalid": []}
+    for limit in [0, 101]:
+        assert c.get(route + f"?limit={limit}").status_code == 422
+    for d in DAYS[-3:]:
+        volume(source, d)
+    monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("不应出网"))
+    pub = run(
+        source,
+        archive.OUTPUT,
+        DAYS[-1],
+        3,
+        "USER",
+        ["volume-buildup"],
+        now=local(DAYS[-1], "23:30"),
+    )
+    key = pub["score_id"]
+    result = c.get(route + "?limit=1")
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    summary = result.json()["items"][0]
+    assert (
+        summary["score_id"] == key
+        and summary["today_signals"] == 1
+        and not summary["standard"]
+    )
+    assert str(source) not in result.text and "input_by" not in result.text
+    item = route + "/" + key
+    data = c.get(item)
+    assert data.status_code == 200 and data.json()["date"] == DAYS[-1]
+    assert data.json()["rows"][0]["scopes"]["observed"]["horizons"]["1"]["n"] == 2
+    assert (
+        str(source) not in data.text
+        and "input_by" not in data.text
+        and "samples.jsonl" not in data.text
+    )
+    response = c.get(item + "/report")
+    assert (
+        response.status_code == 200
+        and response.content == Path(pub["report"]).read_bytes()
+    )
+    assert (
+        response.headers["cache-control"] == "no-store"
+        and response.headers["x-content-type-options"] == "nosniff"
+    )
+    policy = response.headers["content-security-policy"]
+    assert (
+        "sandbox allow-scripts;" in policy
+        and "frame-ancestors 'none'" in policy
+        and "allow-same-origin" not in policy
+    )
+    assert security_policy((HERE / "page.js").read_text()) in policy
+    assert c.post(route, json={}).status_code == 405
+    assert c.get(route + "/sc-20261211-fake/report").status_code == 404
+    assert c.get(item + "/sources.json").status_code == 404
+    for url in (route, item, item + "/report"):
+        assert client_for(app, "10.0.0.1").get(url).status_code == 403
+        assert c.get(url, headers={"origin": "https://other.test"}).status_code == 403
+    folder = Path(pub["report"]).parent
+    (folder / "samples.jsonl.gz").write_bytes(b"broken")
+    assert c.get(route).json() == {"items": [], "invalid": [key]}
+    assert c.get(item).status_code == c.get(item + "/report").status_code == 404
+
+
+def test_scorecards_missing_dir_never_writes_or_follows_a_link(app, tmp_path):
+    from backtest.reports import archive
+
+    c = client_for(app)
+    route = BASE + "/scorecards"
+    assert c.get(route).json() == {"items": [], "invalid": []}
+    assert not archive.OUTPUT.exists()
+    archive.OUTPUT.symlink_to(tmp_path, target_is_directory=True)
+    assert c.get(route).status_code == 409
+
+
+def test_known_script_only_and_old_version_static_summary(
+    app, source, monkeypatch, tmp_path
+):
+    from backtest.data.calendar import local
+    from backtest.reports import archive
+    from backtest.scorecard import render
+    from backtest.scorecard.runner import run
+
+    from .test_scanners import volume
+
+    volume(source, DAYS[-1])
+    pub = run(
+        source,
+        archive.OUTPUT,
+        DAYS[-1],
+        2,
+        "USER",
+        ["volume-buildup"],
+        now=local(DAYS[-1], "23:30"),
+    )
+    monkeypatch.setattr(render, "HERE", tmp_path)
+    (tmp_path / "page.js").write_text("void 0;")
+    response = client_for(app).get(BASE + "/scorecards/" + pub["score_id"] + "/report")
+    assert (
+        response.status_code == 200
+        and "<script" not in response.text
+        and "历史展示版本" in response.text
+        and f"{DAYS[-2]} 至 {DAYS[-1]}" in response.text
+        and "含部分批次" in response.text
+        and "未计成本" in response.text
+        and render.STATUS[pub["status"]] in response.text
+    )
+    assert "script-src 'none'" in response.headers["content-security-policy"]
+    monkeypatch.setattr(render, "HERE", tmp_path / "missing")
+    fallback = client_for(app).get(BASE + "/scorecards/" + pub["score_id"] + "/report")
+    assert fallback.status_code == 200 and "历史展示版本" in fallback.text
+    assert (
+        "<script" not in fallback.text
+        and "script-src 'none'" in fallback.headers["content-security-policy"]
+    )
