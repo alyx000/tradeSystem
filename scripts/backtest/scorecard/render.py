@@ -9,7 +9,15 @@ from html import escape
 from pathlib import Path
 
 from ..reports.formatting import STATUS, pct
-from .metrics import MIN_DAYS, MIN_SIGNALS, RESAMPLES
+from .metrics import (
+    MIN_DAYS,
+    MIN_SIGNALS,
+    MIN_TREND_DAYS,
+    MIN_TREND_PICKS,
+    RESAMPLES,
+    SCOPES,
+    recent_trend,
+)
 
 HERE = Path(__file__).resolve().parent
 
@@ -64,6 +72,11 @@ def fallback(doc):
 
 
 def render(doc, samples):
+    # 趋势仅供展示，保持原成绩单、样本文件和对外 JSON 不变。
+    trends = [
+        {key: recent_trend(row["daily"], scope=key) for key in SCOPES}
+        for row in doc["rows"]
+    ]
     template = (HERE / "page.html").read_text()
     css = (HERE / "style.css").read_text()
     script = (HERE / "page.js").read_text()
@@ -76,9 +89,14 @@ def render(doc, samples):
         .replace("%%DAYS%%", str(len(doc["days"])))
         .replace("%%MIN_DAYS%%", str(MIN_DAYS))
         .replace("%%MIN_SIGNALS%%", str(MIN_SIGNALS))
+        .replace("%%TREND_DAYS%%", str(MIN_TREND_DAYS))
+        .replace("%%TREND_PICKS%%", str(MIN_TREND_PICKS))
         .replace("%%RESAMPLES%%", str(RESAMPLES))
         .replace("%%STYLE%%", css)
         .replace("%%SCRIPT%%", script)
         .replace("%%FALLBACK%%", fallback(doc))
-        .replace("%%PAYLOAD%%", _data({"doc": doc, "stocks": public_samples(samples)}))
+        .replace(
+            "%%PAYLOAD%%",
+            _data({"doc": doc, "stocks": public_samples(samples), "trends": trends}),
+        )
     )

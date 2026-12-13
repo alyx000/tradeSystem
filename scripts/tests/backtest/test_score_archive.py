@@ -207,6 +207,15 @@ def test_self_contained_report_escapes_embedded_text(source, tmp_path):
     assert payload not in page and page.count("</script>") == 2
     assert "script-src 'sha256-" in page and "<script src" not in page
     assert 'header("今日到期"' in page and "其他已知环境的日期" in page
+    assert 'data-tab="trends"' in page and "近5日趋势" in page
+    from backtest.scorecard.metrics import recent_trend
+
+    payload = json.loads(page.split('id="payload">', 1)[1].split("</script>", 1)[0])
+    assert payload["doc"] == doc
+    assert len(payload["trends"]) == len(doc["rows"])
+    for scope, stats in payload["trends"][0].items():
+        assert stats == recent_trend(doc["rows"][0]["daily"], scope=scope)
+    assert set(payload["trends"][0]) == {"observed", "strict", "partial"}
 
 
 def test_index_skips_replaced_report_symlink(source, tmp_path):

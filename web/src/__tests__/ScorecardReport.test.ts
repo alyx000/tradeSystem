@@ -91,6 +91,7 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
       {
         title: '样例',
         strategy: 'demo',
+        origin: 'archive',
         cohort: 'all',
         daily,
         scopes: { observed: scope(52), strict: scope(40), partial: scope(12) },
@@ -98,7 +99,27 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
     ],
   }
   fixture.documentElement.innerHTML = template
-  fixture.getElementById('payload')!.textContent = JSON.stringify({ doc, stocks: {} })
+  const previous = {
+    days: 5,
+    n: 20,
+    wins: 10,
+    rate_pct: 50,
+    mean_pct: 2,
+    partial_days: 1,
+    excluded_n: 0,
+  }
+  const comparisonRow = {
+    before: previous,
+    recent: { ...previous, wins: 8, rate_pct: 40, mean_pct: -1 },
+    direction: '走弱',
+    loss_run: 2,
+  }
+  const insufficient = {
+    ...comparisonRow, direction: '样本不足',
+    recent: { ...previous, days: 1, wins: 0, rate_pct: 0, n: 4, mean_pct: -5 },
+  }
+  const trends = [{ observed: comparisonRow, strict: insufficient, partial: insufficient }]
+  fixture.getElementById('payload')!.textContent = JSON.stringify({ doc, stocks: {}, trends })
   const comparison = fixture.getElementById('comparison')!
   comparison.scrollIntoView = vi.fn()
   vi.stubGlobal('document', fixture)
@@ -107,7 +128,36 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
     await Object.values(sources)[0]()
     expect(fixture.getElementById('cards')!.textContent).toContain('完整 40 次')
     expect(fixture.getElementById('cards')!.textContent).toContain('部分 12 次')
-    fixture.querySelector<HTMLButtonElement>('[data-tab="fit"]')!.click()
+    const click = (sel: string) => fixture.querySelector<HTMLButtonElement>(sel)!.click()
+    click('[data-tab="trends"]')
+    const overview = fixture.getElementById('trends')!
+    expect(overview.hidden).toBe(false)
+    expect(overview.textContent).toContain('11-02')
+    expect(overview.textContent).toContain('12-07')
+    expect(overview.querySelector('.trend-card')!.textContent).toContain('走弱')
+    expect(overview.textContent).toContain('40.0%')
+    expect(overview.textContent).toContain('-1.00%')
+    expect(overview.textContent).toContain('连跌2天')
+    expect(overview.querySelectorAll('[data-date]')).toHaveLength(10)
+    expect(overview.querySelector('[data-date="2026-12-08"]')).toBeNull()
+    expect(overview.querySelector('[data-date="2026-10-30"]')).toBeNull()
+    click('[data-source="recomputed"]')
+    expect(overview.querySelector('.trend-card')).toBeNull()
+    click('[data-source="archive"]')
+    const select = fixture.getElementById('scope') as HTMLSelectElement
+    select.value = 'strict'
+    select.dispatchEvent(new Event('change'))
+    expect(overview.querySelector('.trend-card')!.textContent).toContain('样本不足')
+    expect(overview.querySelector('.trend-card')!.textContent).not.toContain('走弱')
+    select.value = 'observed'
+    select.dispatchEvent(new Event('change'))
+    const input = fixture.getElementById('search') as HTMLInputElement
+    input.value = '不匹配'
+    input.dispatchEvent(new Event('input'))
+    expect(overview.querySelector('.trend-card')).toBeNull()
+    input.value = ''
+    input.dispatchEvent(new Event('input'))
+    click('[data-tab="fit"]')
     fixture.querySelector<HTMLButtonElement>('[data-cell="0,0"]')!.click()
     const tableRows = Array.from(
       comparison.querySelectorAll('.months tbody tr'),
