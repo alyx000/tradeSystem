@@ -15,10 +15,15 @@ flowchart TB
   Db[("SQLite 只读快照<br/>SSE 日历、日级事实")] --> Data["Market / 逐日证据<br/>回执、版本、SHA256"]
   Files["盘中原始快照、分钟<br/>日线、限价、停牌、因子"] --> Data
   Live["live 批次、模型原判<br/>盘后候选、启动和情绪证据"] --> Adapter["注册策略的回放适配器"]
-  Job --> Adapter
+  Sync["23:20 标准收尾 --sync-signals"] --> Adapter
+  Adapter --> Library[("signals.sqlite3<br/>按日、模型、时槽封存")]
+  Library --> Reader["只读快照<br/>索引、指纹、时点、数量核验"]
+  Job --> Reader
   Data --> PIT["PointInTime<br/>可用时刻、历史范围与成员"]
   PIT --> Adapter
-  Adapter --> Book["Playback<br/>候选、信号、批次、对局"]
+  Reader --> Book["Playback<br/>候选、信号、批次、对局"]
+  Book --> Score["每日成绩单"]
+  Data --> Score
   Book --> Research["VectorBT 独立价格列<br/>分组、配对、日簇区间"]
   Book --> Broker["RQAlpha 事件与撮合<br/>共享组合、T+1、成本、权益"]
   Data -->|"仅量度结果"| Research
@@ -49,7 +54,8 @@ flowchart TB
 
 - `scripts/main.py` 仅在直接运行 `backtest` 时跳过业务环境配置、文件日志和持仓分支。读取策略列表无需安装回测引擎。依赖放在工作树 Python 环境。实际运行先检查依赖。独立预览不加载其它业务路由。
 - `scripts/cli/backtest.py` 转成 [Job](../../scripts/backtest/service.py)，只接受声明式配置。FastAPI 的 POST 固定程序和工作目录，检查回环来源与 JSON、拒绝重名键及非有限值，经子进程调用同一 CLI。进程内一次一个作业。多进程没有跨进程排队保证。
-- `scripts/backtest/service.py` 在一个只读事务中构造策略集与共同候选。回放一次，按身份生成事后标签。网格筛选和组合只能拿到信号及参数。执行侧看不到未来标签。研究、撮合和每个训练/验证窗分别记账。
+- `scripts/backtest/service.py` 通过 [playback.load](../../scripts/backtest/signals/playback.py) 从[历史库](signals.md)同一只读快照构造各策略的共同候选。每个时槽登记批次摘要，保留当时排名、排除记录与分钟证据。普通回测不运行选股适配器。成绩单同步在同一写事务内读回刚导入的名单，核对计数、环境和反馈后提交。
+- 研究、撮合和每个训练/验证窗分别记账。回测引擎另开只读行情快照生成事后标签，选股不连接 `outcomes` 表。网格筛选和组合只能拿到信号及参数。执行侧看不到未来标签。
 - `data/reports/backtest/<run_id>` 每次独立新建，报告和产物先写，清单最后发布，共同绑定代码与数据摘要。发布前再次查代码身份，随后回读全部文件。缺清单或内容改动会在详情、报告和对比时被拒绝。摘要防误改，无法证明原提供方签名或防止有写权限者整体替换。
 
 ## 数据适配
