@@ -213,3 +213,64 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
     vi.unstubAllGlobals()
   }
 })
+
+it('昨日二板股今日表现按原名单显示二进三，区分晋级、零和未核实', async () => {
+  const fixture = document.implementation.createHTMLDocument()
+  fixture.documentElement.innerHTML = template
+  const days = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11']
+  const daily = days.map((day, i) => ({
+    day, n: i === 0 ? 16 : 6, state: 'partial',
+    horizons: {
+      1: {
+        state: i === 0 ? 'missing_data' : i < 4 ? 'ok' : 'pending',
+        n: i === 0 ? 16 : 6, avg: i === 0 ? null : 0.0596, wins: i === 0 ? null : 5,
+        promoted_to_three: [1, 0, null, 3, undefined][i],
+      },
+      3: { state: 'pending' },
+      5: { state: 'pending' },
+    },
+  }))
+  const scope = {
+    horizons: { 1: { n: 18, days: 3, missing_n: 0, excluded_n: 0 } },
+    windows: { 5: {}, 10: {}, 20: {} }, groups: {},
+  }
+  const doc = {
+    days, strategies: ['emotion-leader'],
+    context: Object.fromEntries(days.map(day => [day, {}])),
+    rows: [{ title: '情绪核心新增二连板', strategy: 'emotion-leader',
+      stage: 'post-emotion', origin: 'archive', cohort: 'all', daily,
+      scopes: { observed: scope, partial: scope, strict: scope } }],
+  }
+  fixture.getElementById('payload')!.textContent = JSON.stringify({ doc, stocks: {}, trends: [] })
+  const dialog = fixture.querySelector('dialog')!
+  dialog.showModal = vi.fn()
+  vi.stubGlobal('document', fixture)
+  try {
+    vi.resetModules()
+    await Object.values(sources)[0]()
+    const board = fixture.getElementById('standings')!
+    const input = fixture.getElementById('search') as HTMLInputElement
+    for (const alias of ['新增二连板', '二进三', '昨日二板股今日表现']) {
+      input.value = alias
+      input.dispatchEvent(new Event('input'))
+      expect(board.textContent).toContain('昨日二板股今日表现')
+    }
+    expect(board.textContent).toContain('仅新入选股')
+    expect(board.textContent).toContain('二进三晋级率 50.0%（3/6）')
+    board.querySelector<HTMLButtonElement>('.name')!.click()
+    const dates = Array.from(dialog.querySelectorAll('#daily-logs tbody tr'), r => r.textContent)
+    expect(dates[0]).not.toContain('晋级率')
+    expect(dates[1]).toContain('二进三晋级率 50.0%（3/6）')
+    expect(dates[2]).toContain('二进三晋级率未核实')
+    expect(dates[3]).toContain('二进三晋级率 0.0%（0/6）')
+    expect(dates[4]).toContain('缺行情')
+    expect(dates[4]).toContain('二进三晋级率 6.3%（1/16）')
+    const select = fixture.getElementById('scope') as HTMLSelectElement
+    select.value = 'strict'
+    select.dispatchEvent(new Event('change'))
+    expect(board.textContent).not.toContain('晋级率')
+  } finally {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
+})

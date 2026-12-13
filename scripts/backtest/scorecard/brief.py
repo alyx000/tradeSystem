@@ -21,7 +21,7 @@ SHORT_NAMES = {
     "tail": "断板反包尾盘",
     "open-review-5m": "断板反包 09:35",
     "open-review": "断板反包 09:40",
-    "post-emotion": "新增二连板",
+    "post-emotion": "二板股次日表现",
     "volume-buildup": "持续堆量",
     "ma-breakout": "4日均线拐头",
     "limit-shrink": "涨停后缩量",
@@ -200,6 +200,22 @@ def _changes(prior, lookback):
     return ["**近期变化**", *changes] if changes else []
 
 
+def _performance_line(row, part):
+    n, wins = part["n"], part["wins"]
+    avg = f"**{part['avg']:+.2%}**"
+    if row["strategy"] != "emotion-leader" or row["stage"] != "post-emotion":
+        return f"- {_name(row)}　{avg}　{wins}/{n} 涨"
+    count = part.get("promoted_to_three")
+    if count is None:
+        promotion = "二进三晋级率未核实"
+    else:
+        _check(type(count) is int and 0 <= count <= n)
+        # 与看板一致，按整数千分比四舍五入，1/16 显示 6.3%。
+        per_mille = (count * 1000 + n // 2) // n
+        promotion = f"二进三晋级率 **{per_mille / 10:.1f}%**（{count}/{n}）"
+    return f"- **昨日二板股今日表现**  \n  入选 {n} 只，{wins} 只上涨，平均 {avg}  \n  {promotion}"
+
+
 def _performance(eligible):
     if not eligible:
         return []
@@ -208,13 +224,7 @@ def _performance(eligible):
     if len(shown) > 2 * DAILY_ENDS:
         heading += f"　平均涨幅前{DAILY_ENDS}名和后{DAILY_ENDS}名"
         shown = eligible[:DAILY_ENDS] + eligible[-DAILY_ENDS:]
-    return [
-        heading,
-        "\n".join(
-            f"- {_name(row)}　**{part['avg']:+.2%}**　{part['wins']}/{part['n']} 涨"
-            for row, part in shown
-        ),
-    ]
+    return [heading, "\n".join(_performance_line(row, part) for row, part in shown)]
 
 
 def _environment(context, eligible, lookback):

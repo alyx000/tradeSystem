@@ -59,12 +59,20 @@ const state = {
   query: "",
   empty: false,
 };
-const displayTitle = (r) => r.strategy === "ma-breakout"
-  ? r.title.replace("均线突破", "4日均线拐头")
-  : r.title;
+const displayTitle = (r) => {
+  if (r.strategy === "ma-breakout")
+    return r.title.replace("均线突破", "4日均线拐头");
+  if (r.stage === "post-emotion")
+    return r.title.replace("情绪核心新增二连板", "昨日二板股今日表现");
+  return r.title;
+};
 const normalize = (s) => s.toLowerCase().replace(/\s+/g, "");
 const shown = (r) =>
-  [r.title, displayTitle(r), r.strategy, r.strategy === "ma-breakout" ? "MA4" : ""]
+  [
+    r.title, displayTitle(r), r.strategy,
+    r.strategy === "ma-breakout" ? "MA4" : "",
+    r.stage === "post-emotion" ? "二进三晋级率" : "",
+  ]
     .some((s) => normalize(s).includes(state.query));
 const scope = (r) => r.scopes[state.scope];
 const summary = (r) => scope(r).horizons[state.step];
@@ -75,7 +83,10 @@ const due = (d, h) => allowed(d) && d.horizons[h]?.state === "ok";
 const datestr = (s) => (s ? s.slice(5) : "—");
 const titlebtn = (r) =>
   `<button class="name" data-open="${all.indexOf(r)}">${escape(displayTitle(r))}</button>`;
-const dataBadge = (r) => (r.origin === "recomputed" ? "收盘复算" : "原始名单");
+const dataBadge = (r) => {
+  if (r.origin === "recomputed") return "收盘复算";
+  return r.stage === "post-emotion" ? "原始名单 · 仅新入选股" : "原始名单";
+};
 const empty = (text) => `<div class="none">${text}</div>`;
 const table = (headers, rows, kind = "") =>
   `<div class="scroll ${kind}"><table><thead><tr>${headers.map((x) => `<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
@@ -91,20 +102,30 @@ function today(d) {
   return `<span class="tag">${size(d.n)}</span>`;
 }
 const matured = (r) => r.daily.at(-1 - Number(state.step));
+function promotion(h) {
+  if (!("promoted_to_three" in h)) return "";
+  const count = h.promoted_to_three;
+  if (!Number.isInteger(count) || count < 0 || count > h.n || !(h.n > 0))
+    return "<small>二进三晋级率未核实</small>";
+  const perMille = Math.round((count * 1000) / h.n);
+  return `<small>二进三晋级率 ${(perMille / 10).toFixed(1)}%（${count}/${h.n}）</small>`;
+}
 function recent(r) {
   const d = matured(r);
   if (!d) return "—";
   if (d.n == null || !allowed(d)) return today(d);
   const h = d.horizons[state.step];
-  if (h.state === "missing_data")
-    return `<button data-open="${all.indexOf(r)}" data-date="${d.day}">缺证 ${h.missing} / ${h.n}<small>整日不计</small></button>`;
+  if (h.state === "missing_data") {
+    const extra = promotion(h);
+    return `<button data-open="${all.indexOf(r)}" data-date="${d.day}">缺证 ${h.missing} / ${h.n}<small>${extra ? "涨跌未计" : "整日不计"}</small>${extra}</button>`;
+  }
   if (h.state !== "ok")
     return h.state === "empty"
       ? d.state === "partial"
         ? "部分未见"
         : "空名单"
       : labels[h.state];
-  return `<button data-open="${all.indexOf(r)}" data-date="${d.day}">${paint(h.avg)}<small>${d.state === "partial" ? "部分 · " : ""}涨 ${size(h.wins)} / ${size(h.n)}</small></button>`;
+  return `<button data-open="${all.indexOf(r)}" data-date="${d.day}">${paint(h.avg)}<small>${d.state === "partial" ? "部分 · " : ""}涨 ${size(h.wins)} / ${size(h.n)}</small>${promotion(h)}</button>`;
 }
 function linechart(values, w = 102, h = 28) {
   let equity = 1,
@@ -665,9 +686,9 @@ function detail(index, start, step) {
            !allowed(d)
              ? "—"
              : due(d, h)
-               ? paint(d.horizons[h].avg)
+               ? paint(d.horizons[h].avg) + promotion(d.horizons[h])
                : d.n
-                 ? labels[d.horizons[h].state]
+                 ? labels[d.horizons[h].state] + promotion(d.horizons[h])
                  : "—",
          );
          return tr([
