@@ -17,7 +17,7 @@ SCOPES = {
 }
 MIN_DAYS = 5
 MIN_SIGNALS = 20
-TREND_WINDOW = 5
+TREND_PERIODS = (3, 5, 10, 15, 20)
 MIN_TREND_DAYS = 3
 MIN_TREND_PICKS = 10
 SEED = 1212
@@ -178,45 +178,73 @@ def aggregate(rows, step="1", *, scope="observed"):
     }
 
 
-def recent_trend(rows, *, scope="observed"):
-    """按最近十个到期信号日固定分窗。日报与看板使用相同的逐次等权结果。"""
-    history = rows[:-1]
-
-    def window(items):
-        s = aggregate(items, scope=scope)
-        return {
-            **{k: s[k] for k in ("days", "n", "wins", "partial_days", "excluded_n")},
-            # 在同一处舍入，避免网页与钉钉在恰好半个末位时显示不同。
-            "rate_pct": round(s["rate"] * 100, 1) if s["n"] else None,
-            "mean_pct": (round(s["mean"] * 100, 2) or 0.0) if s["n"] else None,
-            "enough": (
-                len(items) == TREND_WINDOW
-                and s["days"] >= MIN_TREND_DAYS
-                and s["n"] >= MIN_TREND_PICKS
-            ),
-        }
-
-    before = window(history[-2 * TREND_WINDOW : -TREND_WINDOW])
-    recent = window(history[-TREND_WINDOW:])
-    direction = "样本不足"
-    if before["enough"] and recent["enough"]:
-        rate = recent["rate_pct"] - before["rate_pct"]
-        mean = recent["mean_pct"] - before["mean_pct"]
-        if min(rate, mean) > 0:
-            direction = "走强"
-        elif max(rate, mean) < 0:
-            direction = "走弱"
-        elif rate * mean < 0:
-            direction = "分化"
-        elif rate or mean:
-            direction = "单项变化"
-        else:
-            direction = "持平"
+def _trend_stats(s, *, full):
     return {
-        "before": before,
-        "recent": recent,
-        "direction": direction,
-        "loss_run": aggregate(history, scope=scope)["loss_run"],
+        **{k: s[k] for k in ("days", "n", "wins", "partial_days", "excluded_n")},
+        # 在同一处舍入，避免网页与钉钉在恰好半个末位时显示不同。
+        "rate_pct": round(s["rate"] * 100, 1) if s["n"] else None,
+        "mean_pct": (round(s["mean"] * 100, 2) or 0.0) if s["n"] else None,
+        "enough": (full and s["days"] >= MIN_TREND_DAYS and s["n"] >= MIN_TREND_PICKS),
+    }
+
+
+def _trend_direction(before, recent):
+    if not (before["enough"] and recent["enough"]):
+        return "样本不足"
+    rate = recent["rate_pct"] - before["rate_pct"]
+    mean = recent["mean_pct"] - before["mean_pct"]
+    if min(rate, mean) > 0:
+        return "走强"
+    if max(rate, mean) < 0:
+        return "走弱"
+    if rate * mean < 0:
+        return "分化"
+    return "单项变化" if rate or mean else "持平"
+
+
+def trend_options(rows, *, scope="observed"):
+    """从短到长只按两段的有效样本选周期。缺日、换版、未到期都不前移。"""
+    history = rows[:-1]
+    periods = [n for n in TREND_PERIODS if 2 * n <= len(history)]
+    # 新建报告可能不足六个已到期日。保留已有样本，首段不能判为完整。
+    if not periods:
+        periods = [TREND_PERIODS[0]]
+    windows = {}
+    chosen = None
+
+    def segment(items, width):
+        return _trend_stats(aggregate(items, scope=scope), full=len(items) == width)
+
+    for n in periods:
+        before = segment(history[-2 * n : -n], n)
+        recent = segment(history[-n:], n)
+        if chosen is None and before["enough"] and recent["enough"]:
+            chosen = n
+        windows[str(n)] = {
+            "before": before,
+            "recent": recent,
+            "direction": _trend_direction(before, recent),
+        }
+    summary = aggregate(history, scope=scope)
+    return {
+        "auto": chosen or periods[-1],
+        "windows": windows,
+        "loss_run": summary["loss_run"],
+        "total": {**_trend_stats(summary, full=True), "last": summary["last"]},
+    }
+
+
+def recent_trend(rows, *, scope="observed", period=None):
+    """日报默认用与看板一致的自动周期。指定周期时不自动切换。"""
+    options = trend_options(rows, scope=scope)
+    size = options["auto"] if period is None else period
+    if type(size) is not int or str(size) not in options["windows"]:
+        raise ValueError("所选趋势周期不可用")
+    return {
+        "period": size,
+        **options["windows"][str(size)],
+        "loss_run": options["loss_run"],
+        "total": options["total"],
     }
 
 

@@ -16,7 +16,7 @@ from .metrics import (
     MIN_TREND_PICKS,
     RESAMPLES,
     SCOPES,
-    recent_trend,
+    trend_options,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -74,7 +74,7 @@ def fallback(doc):
 def render(doc, samples):
     # 趋势仅供展示，保持原成绩单、样本文件和对外 JSON 不变。
     trends = [
-        {key: recent_trend(row["daily"], scope=key) for key in SCOPES}
+        {key: trend_options(row["daily"], scope=key) for key in SCOPES}
         for row in doc["rows"]
     ]
     template = (HERE / "page.html").read_text()

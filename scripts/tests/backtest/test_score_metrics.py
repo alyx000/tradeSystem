@@ -12,6 +12,7 @@ from backtest.scorecard.metrics import (
     feedback,
     recent_trend,
     slice_stats,
+    trend_options,
 )
 
 from .conftest import DAYS, A, B, write_day
@@ -188,14 +189,14 @@ def test_trend_two_distinct_five_session_windows_measure_wins_and_mean():
         *[row(i, 0.03, -0.01, 0.05, 0.01) for i in range(7, 12)],
         row(12, None, pending=True),
     ]
-    value = recent_trend(rows)
+    value = recent_trend(rows, period=5)
     assert value["direction"] == "走强"
     assert value["before"]["wins"] == 5 and value["recent"]["wins"] == 15
     assert value["before"]["rate_pct"] == 25.0 and value["recent"]["rate_pct"] == 75.0
     assert value["before"]["mean_pct"] == -2.0
     assert value["recent"]["mean_pct"] == 2.0
     assert value["recent"]["days"] == 5 and value["recent"]["n"] == 20
-    assert recent_trend(rows[2:])["direction"] == "样本不足"
+    assert "5" not in trend_options(rows[2:])["windows"]
 
 
 def test_trend_filters_do_not_move_windows_and_unverified_breaks_streak():
@@ -240,3 +241,63 @@ def test_trend_rounding_is_shared_and_ties_do_not_create_negative_zero():
     assert stats["before"]["rate_pct"] == 6.2
     assert stats["recent"]["mean_pct"] == 0.0
     assert stats["direction"] == "持平"
+
+
+@pytest.mark.parametrize(
+    ("picks", "span"),
+    [(4, 3), (2, 5), (1, 10)],
+)
+def test_adaptive_trend_uses_shortest_pair_by_counts_only(picks, span):
+    rows = [row(i, *([0.01] * picks)) for i in range(1, 31)]
+    rows.append(row(31, *([1.0] * 100), pending=True))
+    options = trend_options(rows)
+    assert options["auto"] == span
+    assert list(options["windows"]) == ["3", "5", "10", "15"]
+    chosen = recent_trend(rows)
+    assert chosen["period"] == span
+    assert chosen["before"]["n"] == chosen["recent"]["n"] == span * picks
+    assert chosen["direction"] == "持平" and chosen["recent"]["mean_pct"] == 1
+    # 改变涨跌和方向不改变选窗。最后一天再多新信号也不在分母里。
+    rows[-2] = row(30, *([-0.08] * picks))
+    assert recent_trend(rows)["period"] == span
+    assert recent_trend(rows)["direction"] == "走弱"
+
+
+def test_adaptive_trend_scope_and_manual_period_are_independent():
+    rows = [
+        row(i, *([0.02] * 5), state="partial" if i in (8, 9) else "complete")
+        for i in range(1, 11)
+    ] + [row(11, pending=True)]
+    assert recent_trend(rows)["period"] == 3
+    assert recent_trend(rows, scope="strict")["period"] == 5
+    fixed = recent_trend(rows, period=3, scope="strict")
+    assert fixed["direction"] == "样本不足"
+    assert fixed["recent"]["days"] == 1
+    assert recent_trend(rows, period=5)["recent"]["n"] == 25
+    with pytest.raises(ValueError):
+        recent_trend(rows, period=10)
+
+
+def test_adaptive_trend_can_extend_to_fifteen_and_twenty_without_compressing_gaps():
+    for width in (15, 20):
+        rows = [row(i, state="unarchived") for i in range(1, 2 * width + 1)]
+        for start in (0, width):
+            for i in (start, start + 1, start + 2):
+                rows[i] = row(i + 1, *([0.02] * 4))
+        pending = row(len(rows) + 1, pending=True)
+        chosen = recent_trend([*rows, pending])
+        assert chosen["period"] == width and chosen["before"]["n"] == 12
+        assert chosen["recent"]["days"] == 3 and chosen["direction"] == "持平"
+        assert str(width) not in trend_options([*rows[1:], pending])["windows"]
+        rows[-width] = row(1, 0.01, None)
+        chosen = recent_trend([*rows, pending])
+        assert chosen["period"] == width and chosen["direction"] == "样本不足"
+        assert chosen["recent"]["excluded_n"] == 2
+
+
+def test_adaptive_too_short_cannot_make_up_a_pair():
+    for length in (0, 1, 4, 5):
+        observations = [row(i, *([0.01] * 12)) for i in range(1, length + 1)]
+        result = recent_trend([*observations, row(length + 1, pending=True)])
+        assert result["period"] == 3 and result["direction"] == "样本不足"
+        assert result["before"]["n"] + result["recent"]["n"] == length * 12

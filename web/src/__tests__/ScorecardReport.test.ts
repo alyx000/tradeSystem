@@ -84,13 +84,13 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
   const doc = {
     date: days.at(-1),
     days,
-    strategies: ['demo'],
+    strategies: ['ma-breakout'],
     visible_days: { volume: 11 },
     context: Object.fromEntries(days.map((day, i) => [day, { volume: labels[i] }])),
     rows: [
       {
-        title: '样例',
-        strategy: 'demo',
+        title: '均线突破 · 历史龙头',
+        strategy: 'ma-breakout',
         origin: 'archive',
         cohort: 'all',
         daily,
@@ -107,6 +107,7 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
     mean_pct: 2,
     partial_days: 1,
     excluded_n: 0,
+    enough: true,
   }
   const comparisonRow = {
     before: previous,
@@ -116,9 +117,21 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
   }
   const insufficient = {
     ...comparisonRow, direction: '样本不足',
-    recent: { ...previous, days: 1, wins: 0, rate_pct: 0, n: 4, mean_pct: -5 },
+    recent: { ...previous, days: 1, wins: 0, rate_pct: 0, n: 4, mean_pct: -5, enough: false },
   }
-  const trends = [{ observed: comparisonRow, strict: insufficient, partial: insufficient }]
+  const threeDay = {
+    before: { ...previous, n: 12, days: 3, wins: 3, rate_pct: 25, mean_pct: -3 },
+    recent: { ...previous, n: 12, days: 3, wins: 9, rate_pct: 75, mean_pct: 4 },
+    direction: '走强',
+  }
+  const history = {
+    auto: 3,
+    windows: { 3: threeDay, 5: comparisonRow },
+    loss_run: 2,
+    total: { n: 40, wins: 24, days: 10, mean_pct: 1.2, rate_pct: 60, last: '2026-12-07' },
+  }
+  const sparse = { ...history, auto: 5, windows: { 3: insufficient, 5: insufficient } }
+  const trends = [{ observed: history, strict: sparse, partial: sparse }]
   fixture.getElementById('payload')!.textContent = JSON.stringify({ doc, stocks: {}, trends })
   const comparison = fixture.getElementById('comparison')!
   comparison.scrollIntoView = vi.fn()
@@ -132,6 +145,16 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
     click('[data-tab="trends"]')
     const overview = fixture.getElementById('trends')!
     expect(overview.hidden).toBe(false)
+    const card = () => overview.querySelector('.trend-card')!
+    expect(card().textContent).toContain('4日均线拐头')
+    expect(card().textContent).toContain('3日')
+    expect(card().textContent).toContain('走强')
+    expect(card().textContent).toContain('75.0%')
+    expect(card().querySelectorAll('[data-date]')).toHaveLength(6)
+    expect(overview.querySelector('[data-period="10"]')).toBeNull()
+    expect(overview.querySelector('[data-period="auto"]')?.getAttribute('aria-pressed')).toBe('true')
+    click('[data-period="5"]')
+    expect(overview.querySelector('[data-period="5"]')?.getAttribute('aria-pressed')).toBe('true')
     expect(overview.textContent).toContain('11-02')
     expect(overview.textContent).toContain('12-07')
     expect(overview.querySelector('.trend-card')!.textContent).toContain('走弱')
@@ -144,14 +167,24 @@ it('每日成绩区分覆盖，按信号日分月、逐日剔除，缺失指数�
     click('[data-source="recomputed"]')
     expect(overview.querySelector('.trend-card')).toBeNull()
     click('[data-source="archive"]')
+    expect(card().querySelectorAll('[data-date]')).toHaveLength(10)
+    click('[data-period="auto"]')
+    expect(card().querySelectorAll('[data-date]')).toHaveLength(6)
     const select = fixture.getElementById('scope') as HTMLSelectElement
     select.value = 'strict'
     select.dispatchEvent(new Event('change'))
     expect(overview.querySelector('.trend-card')!.textContent).toContain('样本不足')
     expect(overview.querySelector('.trend-card')!.textContent).not.toContain('走弱')
+    expect(card().textContent).toContain('24/40')
+    expect(card().querySelectorAll('[data-date]')).toHaveLength(10)
     select.value = 'observed'
     select.dispatchEvent(new Event('change'))
     const input = fixture.getElementById('search') as HTMLInputElement
+    for (const alias of ['4 日均线拐头', 'ma4', '均线突破', 'ma-breakout']) {
+      input.value = alias
+      input.dispatchEvent(new Event('input'))
+      expect(card().textContent).toContain('走强')
+    }
     input.value = '不匹配'
     input.dispatchEvent(new Event('input'))
     expect(overview.querySelector('.trend-card')).toBeNull()

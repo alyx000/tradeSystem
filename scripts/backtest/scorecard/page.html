@@ -22,7 +22,7 @@
   <div class="tools">
     <nav aria-label="报告章节">
       <button data-tab="scores" aria-pressed="true">每日跟踪</button>
-      <button data-tab="trends" aria-pressed="false">近5日趋势</button>
+      <button data-tab="trends" aria-pressed="false">近期趋势</button>
       <button data-tab="fit" aria-pressed="false">环境对照</button>
       <button data-tab="facts" aria-pressed="false">日期与覆盖</button>
     </nav>
@@ -44,17 +44,21 @@
   </section>
   <section id="trends" class="block" hidden>
     <div class="line">
-      <h2>前5日与近5日对比</h2>
+      <h2>相邻两段选股表现</h2>
       <div class="buttonset" aria-label="选择名单来源">
         <button data-source="archive" aria-pressed="true">原名单</button>
         <button data-source="recomputed" aria-pressed="false">规则复算</button>
         <button data-source="pk3" aria-pressed="false">断板原榜前三</button>
       </div>
     </div>
-    <div class="line helper"><p id="trend-dates"></p>
+    <div class="line helper">
+      <div class="buttonset" id="trend-periods" role="group" aria-label="每段交易日数">
+        <button data-period="auto" aria-pressed="true">自动</button>
+      </div>
       <label>筛选变化 <select id="trend-filter" aria-label="筛选趋势方向"></select></label>
     </div>
-    <p class="foot">按选股日统计次日表现。胜率与平均涨跌同升为走强，同降为走弱。每段至少 %%TREND_DAYS%% 天、%%TREND_PICKS%% 次入选。柱高表示每天的平均涨跌，各图独立缩放。红涨绿跌，缺数据留空。点日期看个股。</p>
+    <p id="trend-dates"></p>
+    <p class="foot">每段至少 %%TREND_DAYS%% 天、%%TREND_PICKS%% 次有效入选。胜率与次日平均涨跌同升为走强，同降为走弱。柱高表示每天的平均涨跌，各图独立缩放。红涨绿跌，点日期看个股。</p>
     <div id="trend-list" aria-live="polite"></div>
   </section>
   <section id="fit" class="block" hidden>
@@ -77,7 +81,8 @@
       <p>[事实] 同一证券在不同策略、时槽或日期可重复出现。一条策略同一时槽同一天只认一个正式名单。断板前三保留原名次并列，只有整榜完成才统计。课程一次日状态跟踪整个已评估父池。课程三收盘复算单列放量大阴线观察池、首次收盘突破、次日反包变体和缩量十字星。变体按日内最高价越过前高判断，另列收盘结果。缺整日证据后重建观察池。周线按金叉所在周是否已结束分组，重复在池每天重新观察。</p>
       <p>起点统一为信号日收盘，终点为严格第 1、3、5 个开放日收盘，按两端复权因子计算。盘后信号在实际发布前无法据此成交。所有结果仅为信号研究，未扣费用、滑点，不含资金安排和可成交性假设。</p>
       <p>胜率为收益严格大于零的人次占比。日均先在同日内对证券等权，再在信号日之间等权。超额只用同时具备上证指数两端收盘的日期。回撤从初始值 1 开始，在可计分日的 T+1 日均复利序列上计算峰谷跌幅。重叠的长窗口不计算复利与回撤。</p>
-      <p>近5日趋势比较最近十个已有次日收盘的开放日，前五日与后五日互不重叠。胜率和平均涨跌均按入选次数等权，分别保留一位和两位百分数小数，再比较方向。一个上升一个下降为分化。任一段不足五个开放日、有效天数少于 %%TREND_DAYS%% 天或有效入选少于 %%TREND_PICKS%% 次时只列样本，不判方向。部分、缺失或其它规则的日期不会被更早的日期替代。每根柱表示一个选股日所有已计分股票的次日平均涨跌。</p>
+      <p>近期趋势对比前后等长、不重叠的两段选股日，只用已看到次日收盘的记录。自动模式按各模型、版本和批次范围，从短到长选择两段都达到门槛的首个周期。两段都要有完整的交易日区间，每段至少 %%TREND_DAYS%% 天、%%TREND_PICKS%% 次可评分入选。全部不满足时展示最长可用周期和全期概况，标记样本不足。报告不足两个最短周期时只列已有日期。手选周期后全部模型按同一组日期比较。空缺不向前补，零入选和缺数据不算下跌。</p>
+      <p>胜率和次日平均涨跌均按入选次数等权，分别保留一位和两位百分数小数，再比较方向。一升一降为分化。柱图使用同一模型同一对照内的统一刻度。</p>
       <p>连续失效采用连续负反馈日。按 T+1 已到期信号日，日均小于零记一次，持平、上涨或已确认空名单归零。缺证、时槽冲突或版本切换中断计数。当前及最长连续次数仅为本窗内已知值。近 5、10、20 日按已到期的开放日窗口截取。</p></div>
       <div>
       <h3>如何理解环境</h3>
