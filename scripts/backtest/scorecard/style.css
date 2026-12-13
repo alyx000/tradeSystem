@@ -655,6 +655,143 @@ button.small {
     min-width: 130px;
   }
 }
+#trends > .foot {
+  margin-bottom: 14px;
+}
+.trend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 382px), 1fr));
+  gap: 14px;
+}
+.trend-card {
+  min-width: 0;
+  border: 1px solid var(--grid);
+  padding: 15px;
+  border-radius: 10px;
+}
+.trend-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.trend-top .name {
+  text-align: left;
+  border: 0;
+  padding: 0;
+  min-height: 26px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.trend-top .name:hover {
+  text-decoration: underline;
+  background: transparent;
+}
+.trend-top strong {
+  flex-shrink: 0;
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: #eef3f6;
+  color: #456073;
+  font-size: 12px;
+}
+.trend-top .up {
+  background: #fff0ec;
+  color: var(--pos);
+}
+.trend-top .down {
+  background: var(--soft);
+  color: var(--neg);
+}
+.trend-numbers {
+  margin: 10px 0;
+}
+.trend-numbers > div {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: 4.4em minmax(58px, 1fr) auto minmax(58px, 1fr) minmax(93px, 1.2fr);
+  gap: 4px;
+  padding-block: 4px;
+  text-align: right;
+  white-space: nowrap;
+}
+.trend-numbers > div > span:first-child {
+  text-align: left;
+}
+.trend-card > small,
+.trend-numbers > div > span,
+.trend-numbers > div:last-child b {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.trend-days {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 2px;
+  padding-top: 9px;
+  border-top: 1px solid var(--grid);
+}
+.trend-days button {
+  padding: 0;
+  color: var(--muted);
+  font-size: 11px;
+  border: 0;
+  border-radius: 4px;
+  background: #f4f7f9;
+}
+.trend-days button:nth-last-child(5) {
+  box-shadow: -2px 0 #5a7686;
+}
+.trend-days button:nth-last-child(-n+5) {
+  background: var(--soft);
+}
+.trend-days button:hover {
+  background: #d6edeb;
+}
+.trend-days span {
+  display: block;
+  position: relative;
+  height: 48px;
+  line-height: 48px;
+  color: #778b98;
+  background: linear-gradient(transparent 49%, #becdd1 49% 51%, transparent 51%);
+}
+.trend-days i {
+  position: absolute;
+  left: 25%;
+  width: 50%;
+  bottom: 50%;
+  background: currentColor;
+}
+.trend-days i.neg {
+  top: 50%;
+  bottom: auto;
+}
+.trend-card > small {
+  display: block;
+  margin-top: 9px;
+}
+@media (max-width: 510px) {
+  .trend-card {
+    padding: 10px;
+  }
+  .trend-numbers > div {
+    grid-template-columns: 4em 1fr auto 1fr;
+    gap: 3px;
+  }
+  .trend-numbers small {
+    grid-column: 2 / -1;
+  }
+  #trends .buttonset {
+    width: 100%;
+    display: flex;
+  }
+  #trends .buttonset button {
+    padding-inline: 4px;
+    flex: 1 0 auto;
+  }
+}
 @media print {
   .scroll {
     max-height: none;

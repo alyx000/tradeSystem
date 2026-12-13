@@ -4,13 +4,24 @@ from __future__ import annotations
 
 import math
 from datetime import date
+from itertools import pairwise
 
-from ..reports.formatting import STATUS
 from .build import scope_title
 from .context import BUCKETS
-from .metrics import SCOPES
+from .metrics import MIN_DAYS, MIN_SIGNALS, SCOPES, recent_trend
 
 MIN_DISPLAY = 5
+DAILY_ENDS = 2
+SHORT_NAMES = {
+    "tail": "断板反包尾盘",
+    "open-review-5m": "断板反包 09:35",
+    "open-review": "断板反包 09:40",
+    "post-emotion": "新增二连板",
+    "volume-buildup": "持续堆量",
+    "limit-shrink": "涨停后缩量",
+    "no-new-low": "七天横盘",
+    "tgb-wide-range": "宽幅震荡",
+}
 
 
 def _check(ok):
@@ -28,6 +39,7 @@ def _slots(rows, index, day):
         _check(item["day"] == day)
         state = item["state"]
         if state == "other_version":
+            _check(item["n"] is None)
             continue
         key = row["strategy"], row["stage"]
         _check(row["origin"] in ("archive", "recomputed"))
@@ -46,109 +58,218 @@ def _slots(rows, index, day):
         yield row, item
 
 
-def _feedback(pairs, end, origin, label):
+def _number(value):
+    return type(value) in (float, int) and math.isfinite(value)
+
+
+def _checked_history(doc):
+    """只看已经收盘的次日。对比按原开放日顺序切片，缺证不挪日期。"""
+    days = doc["days"]
+    prior = []
+    for row in doc["rows"]:
+        if row["cohort"] == "all":
+            _check(len(row["daily"]) == len(days))
+    for i, (day, end) in enumerate(pairwise(days)):
+        _check(date.fromisoformat(day).isoformat() == day and day < end)
+        prior = list(_slots(doc["rows"], i, day))
+        for _, entry in prior:
+            n = entry["n"]
+            if n is None:
+                continue
+            part = entry["horizons"]["1"]
+            _check(part["end"] == end and type(part["n"]) is int and part["n"] == n)
+            if n == 0:
+                _check(part["state"] == "empty")
+            elif part["state"] != "missing_data":
+                _check(
+                    part["state"] == "ok"
+                    and type(part["wins"]) is int
+                    and 0 <= part["wins"] <= n
+                    and _number(part["avg"])
+                )
+    return [(r, item) for r, item in prior if r["origin"] == "archive"]
+
+
+def _result(pairs, prev):
     valid = []
-    known = excluded = missing = 0
-    partial = False
+    incomplete = False
+    failed = known = False
     for row, item in pairs:
-        if row["origin"] != origin:
+        state = item["state"]
+        if state == "skipped":
             continue
-        if item["state"] not in SCOPES["observed"]:
-            missing += item["state"] != "skipped"
+        failed |= state == "source_failed"
+        incomplete |= state != "complete"
+        if item["n"] is None:
             continue
+        known = True
         part = item["horizons"]["1"]
-        n = item["n"]
-        _check(part["end"] == end and part["n"] == n)
-        partial |= item["state"] == "partial"
-        known += 1
-        if n == 0:
-            _check(part["state"] == "empty")
-            continue
-        if part["state"] == "missing_data":
-            excluded += n
-            continue
-        _check(
-            part["state"] == "ok"
-            and type(part["wins"]) is int
-            and 0 <= part["wins"] <= n
-            and type(part["avg"]) in (int, float)
-            and math.isfinite(part["avg"])
-        )
-        valid.append((row, part))
+        if part["state"] == "ok":
+            valid.append((row, part))
+        elif part["state"] == "missing_data":
+            incomplete = True
+
+    label = f"{prev.month}月{prev.day}日选股"
+    if not valid:
+        if known and not incomplete:
+            text = f"{label}，没有选出股票。"
+        else:
+            why = "来源失败" if failed else "名单或行情不足"
+            text = f"{label}，{why}，次日表现未计算。"
+        return text, [], incomplete
 
     count = sum(part["n"] for _, part in valid)
-    if count:
-        wins = sum(part["wins"] for _, part in valid)
-        mean = math.fsum(p["n"] * p["avg"] for _, p in valid) / count
-        text = f"{label}上涨 {wins}/{count}（{wins / count:.1%}），均值 {mean:+.2%}"
-    else:
-        text = label + (
-            "无入选" if known and not (partial or missing or excluded) else "未计算"
-        )
-    if partial:
-        text += " · 含部分名单"
-    if missing:
-        text += f" · {missing} 个时槽未核"
-    if excluded:
-        text += f" · 组内缺数据，{excluded} 次未计分"
-    return text, valid
+    wins = sum(part["wins"] for _, part in valid)
+    avg = math.fsum(p["n"] * p["avg"] for _, p in valid) / count
+    text = (
+        f"**{label}，次日平均 {avg:+.2%}**  \n"
+        f"按入选次数算，{wins}/{count} 上涨（{wins / count:.1%}）。"
+    )
+    eligible = sorted(
+        ((row, p) for row, p in valid if p["n"] >= MIN_DISPLAY),
+        key=lambda pair: pair[1]["avg"],
+        reverse=True,
+    )
+    return text, eligible, incomplete
 
 
-def _highlights(valid):
-    large = [(row, p) for row, p in valid if p["n"] >= MIN_DISPLAY]
-    if not large:
-        return
-    large.sort(key=lambda pair: pair[1]["avg"])
-    for tag, (row, part), sign in (("较强", large[-1], 1), ("较弱", large[0], -1)):
-        if sign * part["avg"] <= 0:
+def _name(row):
+    stage = row["stage"]
+    return SHORT_NAMES.get(stage) or scope_title(row["strategy"], stage)
+
+
+def _changes(eligible):
+    """各列一个有代表性的变化。优先展示个股均值变化较大者。"""
+    moves = {}
+    losses = []
+    recent_only = []
+    for row, _ in eligible:
+        name = _name(row)
+        trend = recent_trend(row["daily"])
+        streak = trend["loss_run"]
+        if streak and streak >= 2:
+            losses.append((streak, name))
+        old, now = trend["before"], trend["recent"]
+        if not old["enough"] or not now["enough"]:
+            if now["enough"]:
+                recent_only.append(f"{name}近5日胜率 {now['rate_pct']:.1f}%")
             continue
-        title = scope_title(row["strategy"], row["stage"])
-        detail = f"{title} {part['avg']:+.2%}（{part['wins']}/{part['n']} 上涨）"
-        loss = (
-            row.get("scopes", {})
-            .get("observed", {})
-            .get("horizons", {})
-            .get("1", {})
-            .get("loss_run")
-        )
-        if sign < 0 and type(loss) is int and loss >= 3:
-            detail += f"，连负 {loss} 日"
-        yield f"- {tag} · {detail}"
+        direction = trend["direction"]
+        diff = abs(now["mean_pct"] - old["mean_pct"])
+        if direction not in moves or diff > moves[direction][0]:
+            moves[direction] = (
+                diff,
+                (
+                    f"**{direction} · {name}**  \n"
+                    f"胜率 {old['rate_pct']:.1f}%→{now['rate_pct']:.1f}%，"
+                    f"平均 {old['mean_pct']:+.2f}%→{now['mean_pct']:+.2f}%"
+                ),
+            )
+    labels = ("走强", "走弱", "分化")
+    changes = [moves[k][1] for k in labels if k in moves][:2]
+    if not changes and moves:
+        changes.append(max(moves.values())[1])
+    if not changes:
+        changes.append("，".join([*recent_only[:1], "对比样本不足。"]))
+    if losses:
+        count, name = max(losses)
+        changes.append(f"**{name}** 连续{count}天选出的股票，次日平均都跌了。")
+    return ["**近期变化**　前5日 → 近5日", *changes]
+
+
+def _performance(eligible):
+    if not eligible:
+        return []
+    heading = "**今日表现**"
+    shown = eligible
+    if len(shown) > 2 * DAILY_ENDS:
+        heading += f"　平均涨幅前{DAILY_ENDS}名和后{DAILY_ENDS}名"
+        shown = eligible[:DAILY_ENDS] + eligible[-DAILY_ENDS:]
+    return [
+        heading,
+        "\n".join(
+            f"- {_name(row)}　**{part['avg']:+.2%}**　{part['wins']}/{part['n']} 涨"
+            for row, part in shown
+        ),
+    ]
+
+
+def _environment(context, eligible, lookback):
+    """只引用同一盘前标签的既有对照，区间跨零不下强弱结论。"""
+    labels = {}
+    for axis, options in BUCKETS.items():
+        tag = context[axis]
+        _check(tag is None or tag in options)
+        if tag:
+            labels[axis] = "情绪" + tag if axis == "emotion" else tag
+    if not labels:
+        return "今日盘前环境未核实。"
+
+    prefix = "**今日盘前**　" + "、".join(labels.values())
+    if not eligible:
+        return prefix
+    best = None
+    enough = False
+    for row, _ in eligible:
+        groups = row.get("scopes", {}).get("observed", {}).get("groups", {})
+        for axis, label in labels.items():
+            for group in groups.get(axis, []):
+                if group["bucket"] != context[axis] or not group["enough"]:
+                    continue
+                left, right = group["mean_daily"], group["other_mean"]
+                lo, hi = group["interval"]
+                _check(
+                    all(_number(x) for x in (left, right, lo, hi))
+                    and lo <= hi
+                    and all(
+                        type(group[k]) is int and group[k] >= minimum
+                        for k, minimum in (
+                            ("days", MIN_DAYS),
+                            ("other_days", MIN_DAYS),
+                            ("n", MIN_SIGNALS),
+                            ("other_n", MIN_SIGNALS),
+                        )
+                    )
+                )
+                enough = True
+                if not (left > right and lo > 0 or left < right and hi < 0):
+                    continue
+                gap = abs(left - right)
+                if best is None or gap > best[0]:
+                    best = gap, label, _name(row), group
+    if best is None:
+        return prefix + ("。历史表现差异不明显。" if enough else "。历史对比样本不足。")
+    _, label, name, group = best
+    return (
+        f"{prefix}  \n近{lookback}个交易日，{name}在盘前{label}的{group['days']}天，"
+        f"次日平均 {group['mean_daily']:+.2%}，其他可比日 {group['other_mean']:+.2%}。"
+    )
 
 
 def render_brief(doc):
+    """复算和详细数据缺口留在看板，推送仅展示当时真实归档的模型。"""
     day = doc["date"]
-    prev, end = doc["days"][-2:]
-    _check(end == day and prev < end)
-    for d in (prev, day):
-        _check(date.fromisoformat(d).isoformat() == d)
-    prior = list(_slots(doc["rows"], -2, prev))
+    days = doc["days"]
+    _check(
+        len(days) >= 2
+        and days[-1] == day
+        and date.fromisoformat(day).isoformat() == day
+    )
+    prior = _checked_history(doc)
     current = list(_slots(doc["rows"], -1, day))
     counts = [item["n"] for _, item in current if item["n"] is not None]
-    count = sum(counts) if counts else None
-    _check(count == doc["today_signals"])
-    total = "未核全" if count is None else f"已核 {count} 次"
-    original, valid = _feedback(prior, day, "archive", "原名单")
-    replay, _ = _feedback(prior, day, "recomputed", "复算")
-    context = doc["context"][day]
-    tags = []
-    for axis, missing in (
-        ("volume", "量能未核"),
-        ("emotion", "情绪未核"),
-        ("lead", "主线未核"),
-    ):
-        value = context[axis]
-        _check(value is None or value in BUCKETS[axis])
-        tags.append(value or missing)
+    _check((sum(counts) if counts else None) == doc["today_signals"])
+    headline, eligible, partial = _result(prior, date.fromisoformat(days[-2]))
+    if not prior and "source_failed" in (doc["status"], doc["today_status"]):
+        headline = "数据来源失败，次日表现未计算。"
+    note = "部分数据缺失。" if partial or doc["status"] == "partial" else ""
     return "\n\n".join(
         [
             f"### 策略日报 · {day}",
-            f"**{prev[5:]} 信号 → 今日收盘 T+1**",
-            original,
-            *_highlights(valid),
-            replay,
-            f"**今日新信号** {total} · {STATUS[doc['today_status']]}",
-            "今日盘前环境 · " + " / ".join(tags),
-            f"> 单项至少 {MIN_DISPLAY} 次信号。收盘反馈不代表实盘收益。详情见桌面「回测看板」。",
+            headline,
+            *(_changes(eligible) if eligible else []),
+            *_performance(eligible),
+            _environment(doc["context"][day], eligible, len(days)),
+            f"> {note}单列模型至少选中{MIN_DISPLAY}只。非实盘收益。详情见桌面「回测看板」。",
         ]
     )

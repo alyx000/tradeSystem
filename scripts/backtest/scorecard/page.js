@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const { doc, stocks } = JSON.parse($("payload").textContent);
+const { doc, stocks, trends } = JSON.parse($("payload").textContent);
 const all = doc.rows,
   primary = all.filter((x) => x.cohort === "all");
 const escape = (v) =>
@@ -51,6 +51,7 @@ const state = {
   scope: "observed",
   step: "1",
   tab: "scores",
+  source: "archive",
   order: "days",
   direction: -1,
   axis: "volume",
@@ -224,6 +225,101 @@ function sorted(rows) {
     );
   });
 }
+const directions = ["走强", "走弱", "分化", "单项变化", "持平", "样本不足"];
+
+function trendBars(r) {
+  const history = r.daily.slice(-11, -1);
+  const values = history.map((d) => (due(d, "1") ? d.horizons["1"].avg : null));
+  const scale = Math.max(0.00001, ...values.map((x) => Math.abs(x ?? 0)));
+  return history
+    .map((day, i) => {
+      const v = values[i];
+      const status = !allowed(day) && day.n != null
+        ? "已过滤"
+        : labels[day.horizons["1"]?.state] || labels[day.state];
+      const desc = escape(`${day.day} 入选 · 次日 ${v == null ? status : pct(v)}`);
+      const bar = v == null
+        ? "—"
+        : `<i class="${tone(v)}" style="height:${Math.max(2, (Math.abs(v) * 48) / scale)}%"></i>`;
+      return `<button data-open="${all.indexOf(r)}" data-date="${escape(day.day)}" title="${desc}" aria-label="${desc}">
+        <span>${bar}</span>${escape(day.day.slice(-2))}</button>`;
+    })
+    .join("");
+}
+
+function trendCard({ r, t }) {
+  const a = t.before, b = t.recent;
+  const diff = (key, digits) => {
+    if (!a.enough || !b.enough) return "";
+    const change = b[key] - a[key];
+    return `<small class="${tone(change)}">${change > 0 ? "+" : ""}${change.toFixed(digits)} 个百分点</small>`;
+  };
+  const picks = (x) => `${size(x.days)}天 · ${size(x.n)}次`;
+  const winRate = (x) => x.rate_pct == null ? "—" : x.rate_pct.toFixed(1) + "%";
+  const price = (x) => x.mean_pct == null ? "—" :
+    `<span class="${tone(x.mean_pct)}">${x.mean_pct > 0 ? "+" : ""}${x.mean_pct.toFixed(2)}%</span>`;
+  const field = (title, renderer, change = "") =>
+    `<div><span>${title}</span><b>${renderer(a)}</b><span>→</span><b>${renderer(b)}</b>${change}</div>`;
+  const hint = [];
+  if (t.loss_run >= 2) hint.push(`连跌${t.loss_run}天`);
+  const incomplete = a.partial_days + b.partial_days;
+  if (incomplete) hint.push(`${incomplete} 天仅部分覆盖`);
+  const missing = a.excluded_n + b.excluded_n;
+  if (missing) hint.push(`缺行情剔除 ${size(missing)} 次`);
+  const direction = t.direction === "走强" ? "up" : t.direction === "走弱" ? "down" : "";
+  return `<article class="trend-card">
+    <div class="trend-top">${titlebtn(r)}<strong class="${direction}">${escape(t.direction)}</strong></div>
+    <div class="trend-numbers">
+      ${field("胜率", winRate, diff("rate_pct", 1))}
+      ${field("平均涨跌", price, diff("mean_pct", 2))}
+      ${field("有效样本", picks)}
+    </div>
+    <div class="trend-days">${trendBars(r)}</div>
+    ${hint.length ? `<small>${hint.join(" · ")}</small>` : ""}
+  </article>`;
+}
+
+function showTrends() {
+  buttons("source", state.source);
+  const span = (part) =>
+    part.length ? `${datestr(part[0])} 至 ${datestr(part.at(-1))}` : "无记录";
+  $("trend-dates").textContent =
+    `前5日　${span(days.slice(-11, -6))}　／　近5日　${span(days.slice(-6, -1))}`;
+  const items = all
+    .map((r, i) => ({ r, t: trends[i][state.scope] }))
+    .filter(({ r }) =>
+      shown(r) && (state.source === "pk3"
+        ? r.cohort === "pk3"
+        : r.cohort === "all" && r.origin === state.source),
+    );
+  const select = $("trend-filter");
+  const filter = select.value || "全部";
+  select.innerHTML = ["全部", ...directions]
+    .map((direction) => {
+      const count = direction === "全部"
+        ? items.length
+        : items.filter(({ t }) => t.direction === direction).length;
+      return `<option value="${direction}">${direction}（${count}）</option>`;
+    })
+    .join("");
+  select.value = filter;
+  const list = items.filter(({ t }) => filter === "全部" || t.direction === filter);
+  const order = (t) => directions.indexOf(t.direction);
+  const movement = (t) => t.direction === "样本不足"
+    ? t.recent.n + t.before.n
+    : Math.abs(t.recent.mean_pct - t.before.mean_pct);
+  list.sort((a, b) => order(a.t) - order(b.t) || movement(b.t) - movement(a.t));
+  const active = list.filter(({ t }) => t.before.n || t.recent.n);
+  const inactive = list.filter(({ t }) => !t.before.n && !t.recent.n);
+  const cards = active.length
+    ? `<div class="trend-grid">${active.map(trendCard).join("")}</div>`
+    : empty("所选范围内暂无可计分的次日成绩。");
+  const rest = inactive.length
+    ? `<details class="pending"><summary>两段都无成绩的记录（${inactive.length}）</summary>${inactive.map(({ r }) => titlebtn(r)).join("")}</details>`
+    : "";
+  $("trend-list").innerHTML = cards + rest;
+}
+
 function standings() {
   const one = state.step === "1";
   const headers = [
@@ -614,13 +710,13 @@ function ledger(day) {
 }
 
 function update() {
-  for (const name of ["scores", "fit", "facts"])
+  for (const name of ["scores", "trends", "fit", "facts"])
     $(name).hidden = name !== state.tab;
   buttons("tab", state.tab);
   buttons("step", state.step);
   buttons("axis", state.axis);
   cards();
-  ({ scores: standings, fit: matrix, facts })[state.tab]();
+  ({ scores: standings, trends: showTrends, fit: matrix, facts })[state.tab]();
 }
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button");
@@ -638,6 +734,11 @@ document.addEventListener("click", (event) => {
     $("stock-list").scrollIntoView({ block: "nearest" });
     return;
   }
+  if (d.source) {
+    state.source = d.source;
+    $("trend-filter").value = "全部";
+    return update();
+  }
   if (d.tab) state.tab = d.tab;
   if (d.step) {
     state.step = d.step;
@@ -653,6 +754,7 @@ document.addEventListener("click", (event) => {
   if (d.tab || d.step || d.axis || d.order) update();
 });
 $("close").onclick = () => $("detail").close();
+$("trend-filter").onchange = showTrends;
 $("scope").onchange = (e) => {
   state.scope = e.target.value;
   update();
