@@ -197,9 +197,9 @@ def _market_summary(market):
             continue
         direction, count = Counter(_fund_direction(row["name"]) for row in rows).most_common(1)[0]
         if count > 1:
-            parts.append(f"{title}前{len(rows)}有{count}只{direction}ETF")
+            parts.append(f"{title}前{len(rows)}中{direction}ETF占{count}只")
         else:
-            parts.append(f"{title}榜首{rows[0]['name']}{rows[0]['change_pct_raw']}")
+            parts.append(f"{title}榜首{rows[0]['name']} {rows[0]['change_pct_raw']}")
     return "，".join(parts) if parts else "榜单经核验为空"
 
 
@@ -213,7 +213,7 @@ def _pct_value(raw):
     return value if value.is_finite() else None
 
 
-def _motion_summary(changes, update, *, limit):
+def _motion_summary(changes, update, *, limit, mobile=False):
     # 只在相邻两榜都给出同范围、同方向、同只数、完整原值时展示变化。
     ranked = []
     for bucket in (BUY, SELL):
@@ -239,10 +239,16 @@ def _motion_summary(changes, update, *, limit):
         ranked.sort(key=lambda item: item[0], reverse=True)
         for _, row, direction in ranked[:limit]:
             relation = "背离" if direction < 0 else "同向" if direction > 0 else "持平"
+            if mobile:
+                parts.append(f"**{relation}** {row['name']} · {row['bucket_2']}{row['days_1']}→{row['days_2']}日"
+                             f"  \n  累计 {row['flow_1']}→{row['flow_2']}，区间涨跌 {row['return_1']}→{row['return_2']}")
+                continue
             parts.append(f"{row['name']}{row['bucket_2']}{row['days_1']}→{row['days_2']}日，"
                          f"累计{row['flow_1']}→{row['flow_2']}，区间涨跌{row['return_1']}→{row['return_2']}（{relation}）")
         before = ranked[0][1]["updated_at_1"]
-        return "动向" + before[5:16].replace("-", "/") + "→" + update[5:16].replace("-", "/") + "，" + "；".join(parts)
+        if mobile:
+            return f"动向 {before[5:16].replace('-', '/')}→{update[5:16].replace('-', '/')}\n" + "\n".join(parts)
+        return "动向" + before[5:16].replace("-", "/") + "→" + update[5:16].replace("-", "/") + "\n" + "。\n".join(parts)
     # 只有一期或部分字段缺失，照实显示可见原值，避免把缺项当作零或趋势。
     for row in changes:
         if not row["bucket_2"] or not row["days_2"].isdecimal():
@@ -269,8 +275,8 @@ def _membership_summary(changes):
     return ""
 
 
-def _summary(current, changes, comparisons):
-    pieces = [f"{_short_date(current['date'])}行情{_market_summary(current['market'])}"]
+def _summary(current, changes, comparisons, *, mobile=False):
+    pieces = [f"{_short_date(current['date'])} 行情 · {_market_summary(current['market'])}"]
     turns = [row for row in comparisons if row["status"] in {"净申购转净赎回", "净赎回转净申购"}]
     comparable = [row for row in comparisons if row["status"] == "同范围可比"]
     if turns or comparable:
@@ -291,17 +297,26 @@ def _summary(current, changes, comparisons):
                 status = ("净申购" if end > 0 else "净赎回") + ("扩大" if abs(end) > abs(start) else "收窄")
             else:
                 status = "净额变化"
-        pieces.append(f"{dates}申赎{name}{amounts}，最近两期{status}")
+        if mobile:
+            pieces.append(f"**{name}ETF** {status}  \n  {dates} 净额 {amounts}")
+        else:
+            pieces.append(f"{dates}申赎{name}ETF {amounts}，最近两期{status}")
     elif current["flow_date"]:
         pieces.append(f"申赎金额列{_short_date(current['flow_date'])}")
     if current["update"]:
-        pieces.append(_motion_summary(changes, current["update"], limit=1 if turns or comparable else 2))
+        motion = _motion_summary(changes, current["update"], limit=2, mobile=mobile)
+        if mobile:
+            pieces.insert(0, motion)
+        else:
+            pieces.append(motion)
         membership = _membership_summary(changes)
         if membership:
             pieces.append(membership)
     if current["reference_date"]:
         pieces.append(f"跨境参考{_short_date(current['reference_date'])}")
-    return "。".join(pieces) + "。"
+    if mobile:
+        return "\n".join(pieces)
+    return "。\n".join(pieces) + "。"
 
 
 def _table(title, columns, rows):
@@ -391,6 +406,7 @@ def analyze_etf(today, previous, earlier_archives=()):
     changes = _motion_changes(current, prior, comparisons)
     return {
         "summary": _summary(current, changes, comparisons),
+        "mobile": _summary(current, changes, comparisons, mobile=True),
         "changes": changes,
         "flow_comparisons": comparisons,
         "details": _details(current, prior, changes, comparisons),

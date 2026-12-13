@@ -53,7 +53,7 @@ def test_report_separates_retreat_from_verified_daily_turn(tmp_path):
     assert changes["恒生科技ETF"]["verified_daily_turn"] == ""
     assert changes["电池ETF"]["scope_note"] == "只数变化或未核实"
     summary = analysis["summary"]
-    assert "11/25→11/26申赎芯片1亿→-1亿" in summary
+    assert "11/25→11/26申赎芯片ETF 1亿→-1亿" in summary
     assert "最近两期净申购转净赎回" in summary
     assert "连续净申购榜新进医药，退出芯片、恒生科技" in summary
     assert "区间结束日未显示" in analysis["details"]

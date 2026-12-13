@@ -105,8 +105,13 @@ def make_handler(token: str, day: Path, fact: str, actor: str, input_format: str
                 f"待补 {len(state['remaining_slots'])} 个视图，待核商品 {len(state['pending_commodity'])} 项。"
             )
             if fields:
-                details = "、".join(f"{row['page']}/{row['identity']}/{row['field']}" for row in fields[:5])
-                message += f" ETF 待核字段 {len(fields)} 个。{details}。"
+                details = "、".join(f"{row['page']}/{row['identity']}/{row['field']} {row['reason']}" for row in fields[:5])
+                message += f" 待核字段 {len(fields)} 个。{details}。"
+            plan = state.get('recheck_by_view', {})
+            if plan:
+                message += ' 批量复核 ' + '、'.join(f'{view}{len(rows)}项' for view, rows in plan.items())
+            if state.get('missing_from_previous'):
+                message += f" 前日名册差异 {len(state['missing_from_previous'])} 项，请查 status。"
             self.response(200, message)
 
     return CaptureHandler

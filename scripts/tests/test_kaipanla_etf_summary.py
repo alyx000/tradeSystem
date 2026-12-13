@@ -28,6 +28,10 @@ def test_three_disclosures_and_adjacent_motion_include_all_paired_values(monkeyp
     assert "11/24→11/25→11/26" in text and "1亿→3亿→-2亿" in text and "净申购转净赎回" in text
     assert "11/26 21:06→11/27 21:06" in text and "4→5日" in text
     assert "10.71亿→14.59亿" in text and "-8.80%→-10.40%" in text
+    mobile = result["mobile"]
+    assert "**背离** 芯片ETF" in mobile and "10.71亿→14.59亿" in mobile
+    assert "11/26 21:06→11/27 21:06" in mobile and "11/24→11/25→11/26" in mobile
+    assert "净申购转净赎回" in mobile and "-8.80%→-10.40%" in mobile
     assert result["flow_comparisons"][0]["date_0"] == "2026-11-24"
     assert "2026-11-24 / 1亿" in result["details"]
 
@@ -49,7 +53,9 @@ def test_absent_or_incomparable_motion_keeps_visible_current_values(monkeypatch,
     else:
         prior["motion"]["芯片ETF"]["updated_at"] = ""
     monkeypatch.setattr(etf, "_snapshot", deepcopy)
-    text = etf.analyze_etf(current, prior)["summary"]
+    result = etf.analyze_etf(current, prior)
+    text = result["summary"]
+    assert "本期值" in result["mobile"] and "**背离**" not in result["mobile"]
     assert "本期值" in text and "4→5日" not in text
     assert ("区间涨跌未披露" if problem == "missing_price" else "区间涨跌-10.40%") in text
 
