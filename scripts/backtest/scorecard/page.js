@@ -52,14 +52,20 @@ const state = {
   step: "1",
   tab: "scores",
   source: "archive",
+  period: "auto",
   order: "days",
   direction: -1,
   axis: "volume",
   query: "",
   empty: false,
 };
+const displayTitle = (r) => r.strategy === "ma-breakout"
+  ? r.title.replace("均线突破", "4日均线拐头")
+  : r.title;
+const normalize = (s) => s.toLowerCase().replace(/\s+/g, "");
 const shown = (r) =>
-  r.title.includes(state.query) || r.strategy.includes(state.query);
+  [r.title, displayTitle(r), r.strategy, r.strategy === "ma-breakout" ? "MA4" : ""]
+    .some((s) => normalize(s).includes(state.query));
 const scope = (r) => r.scopes[state.scope];
 const summary = (r) => scope(r).horizons[state.step];
 const allowed = (r) =>
@@ -68,7 +74,7 @@ const allowed = (r) =>
 const due = (d, h) => allowed(d) && d.horizons[h]?.state === "ok";
 const datestr = (s) => (s ? s.slice(5) : "—");
 const titlebtn = (r) =>
-  `<button class="name" data-open="${all.indexOf(r)}">${escape(r.title)}</button>`;
+  `<button class="name" data-open="${all.indexOf(r)}">${escape(displayTitle(r))}</button>`;
 const dataBadge = (r) => (r.origin === "recomputed" ? "收盘复算" : "原始名单");
 const empty = (text) => `<div class="none">${text}</div>`;
 const table = (headers, rows, kind = "") =>
@@ -205,7 +211,7 @@ function header(label, key) {
 function sorted(rows) {
   const field = (r) =>
     state.order === "title"
-      ? r.title
+      ? displayTitle(r)
       : state.order === "today"
         ? allowed(r.daily.at(-1))
           ? r.daily.at(-1).n
@@ -227,27 +233,46 @@ function sorted(rows) {
 }
 const directions = ["走强", "走弱", "分化", "单项变化", "持平", "样本不足"];
 
-function trendBars(r) {
-  const history = r.daily.slice(-11, -1);
-  const values = history.map((d) => (due(d, "1") ? d.horizons["1"].avg : null));
-  const scale = Math.max(0.00001, ...values.map((x) => Math.abs(x ?? 0)));
-  return history
-    .map((day, i) => {
-      const v = values[i];
-      const status = !allowed(day) && day.n != null
-        ? "已过滤"
-        : labels[day.horizons["1"]?.state] || labels[day.state];
-      const desc = escape(`${day.day} 入选 · 次日 ${v == null ? status : pct(v)}`);
-      const bar = v == null
-        ? "—"
-        : `<i class="${tone(v)}" style="height:${Math.max(2, (Math.abs(v) * 48) / scale)}%"></i>`;
-      return `<button data-open="${all.indexOf(r)}" data-date="${escape(day.day)}" title="${desc}" aria-label="${desc}">
-        <span>${bar}</span>${escape(day.day.slice(-2))}</button>`;
-    })
-    .join("");
+const periodKeys = Object.keys(trends[0]?.observed.windows || {}).filter((key) => 2 * Number(key) < days.length);
+for (const key of periodKeys) {
+  const button = document.createElement("button");
+  button.dataset.period = key;
+  button.textContent = key + "日";
+  $("trend-periods").appendChild(button);
 }
 
-function trendCard({ r, t }) {
+function dateSpan(part) {
+  if (!part.length) return "无记录";
+  return part.length === 1 ? datestr(part[0]) : `${datestr(part[0])} 至 ${datestr(part.at(-1))}`;
+}
+
+function trendBars(r, n) {
+  const history = r.daily.slice(-2 * n - 1, -1);
+  const values = history.map((d) => (due(d, "1") ? d.horizons["1"].avg : null));
+  const scale = Math.max(0.00001, ...values.map((x) => Math.abs(x ?? 0)));
+  const bars = history.map((day, i) => {
+    const v = values[i];
+    const status = !allowed(day) && day.n != null
+      ? "已过滤"
+      : day.state === "partial" && day.n === 0
+        ? "部分覆盖，未见可核入选"
+        : labels[day.horizons["1"]?.state] || labels[day.state];
+    const desc = escape(`${day.day} 入选 · 次日 ${v == null ? status : pct(v)}`);
+    const bar = v == null
+      ? "—"
+      : `<i class="${tone(v)}" style="height:${Math.max(2, (Math.abs(v) * 48) / scale)}%"></i>`;
+    return `<button data-open="${all.indexOf(r)}" data-date="${escape(day.day)}" title="${desc}" aria-label="${desc}">
+      <span>${bar}</span>${escape(day.day.slice(-2))}</button>`;
+  });
+  const group = (title, slice, dates) =>
+    `<div><small>${title}　${escape(dateSpan(dates.map((d) => d.day)))}</small>
+      <div class="trend-bars">${slice.join("")}</div></div>`;
+  return `<div class="trend-days${n > 5 ? " stacked" : ""}">
+    ${group("前段", bars.slice(0, -n), history.slice(0, -n))}
+    ${group("近段", bars.slice(-n), history.slice(-n))}</div>`;
+}
+
+function trendCard({ r, t, period, view }) {
   const a = t.before, b = t.recent;
   const diff = (key, digits) => {
     if (!a.enough || !b.enough) return "";
@@ -261,32 +286,45 @@ function trendCard({ r, t }) {
   const field = (title, renderer, change = "") =>
     `<div><span>${title}</span><b>${renderer(a)}</b><span>→</span><b>${renderer(b)}</b>${change}</div>`;
   const hint = [];
-  if (t.loss_run >= 2) hint.push(`连跌${t.loss_run}天`);
+  if (view.loss_run >= 2) hint.push(`连跌${view.loss_run}天`);
   const incomplete = a.partial_days + b.partial_days;
   if (incomplete) hint.push(`${incomplete} 天仅部分覆盖`);
   const missing = a.excluded_n + b.excluded_n;
   if (missing) hint.push(`缺行情剔除 ${size(missing)} 次`);
   const direction = t.direction === "走强" ? "up" : t.direction === "走弱" ? "down" : "";
+  const total = view.total;
+  const fallback = t.direction === "样本不足" && total.n
+    ? `<p class="trend-total">近${days.length}日　${size(total.wins)}/${size(total.n)} 涨（${winRate(total)}），平均 ${price(total)}</p>`
+    : "";
+  const title = days.length > period * 2 ? period + "日" : "历史较短";
   return `<article class="trend-card">
-    <div class="trend-top">${titlebtn(r)}<strong class="${direction}">${escape(t.direction)}</strong></div>
+    <div class="trend-top">${titlebtn(r)}<strong class="${direction}">${title} · ${escape(t.direction)}</strong></div>
     <div class="trend-numbers">
       ${field("胜率", winRate, diff("rate_pct", 1))}
       ${field("平均涨跌", price, diff("mean_pct", 2))}
       ${field("有效样本", picks)}
     </div>
-    <div class="trend-days">${trendBars(r)}</div>
+    ${fallback}${trendBars(r, period)}
     ${hint.length ? `<small>${hint.join(" · ")}</small>` : ""}
   </article>`;
 }
 
 function showTrends() {
   buttons("source", state.source);
-  const span = (part) =>
-    part.length ? `${datestr(part[0])} 至 ${datestr(part.at(-1))}` : "无记录";
-  $("trend-dates").textContent =
-    `前5日　${span(days.slice(-11, -6))}　／　近5日　${span(days.slice(-6, -1))}`;
+  buttons("period", state.period);
+  const auto = state.period === "auto";
+  const n = Number(state.period);
+  $("trend-dates").textContent = auto
+    ? periodKeys.length
+      ? "自动选取每个模型样本充足的最短周期。选择天数后，所有模型按相同日期对比。"
+      : "已到期的选股日不足两个周期，暂不判断方向。"
+    : `前${n}日　${dateSpan(days.slice(-2 * n - 1, -n - 1))}　／　近${n}日　${dateSpan(days.slice(-n - 1, -1))}`;
   const items = all
-    .map((r, i) => ({ r, t: trends[i][state.scope] }))
+    .map((r, i) => {
+      const view = trends[i][state.scope];
+      const period = auto ? view.auto : n;
+      return { r, period, view, t: view.windows[period] };
+    })
     .filter(({ r }) =>
       shown(r) && (state.source === "pk3"
         ? r.cohort === "pk3"
@@ -309,8 +347,9 @@ function showTrends() {
     ? t.recent.n + t.before.n
     : Math.abs(t.recent.mean_pct - t.before.mean_pct);
   list.sort((a, b) => order(a.t) - order(b.t) || movement(b.t) - movement(a.t));
-  const active = list.filter(({ t }) => t.before.n || t.recent.n);
-  const inactive = list.filter(({ t }) => !t.before.n && !t.recent.n);
+  const visible = ({ t, view }) => t.before.n || t.recent.n || (auto && view.total.n);
+  const active = list.filter(visible);
+  const inactive = list.filter((x) => !visible(x));
   const cards = active.length
     ? `<div class="trend-grid">${active.map(trendCard).join("")}</div>`
     : empty("所选范围内暂无可计分的次日成绩。");
@@ -376,7 +415,7 @@ function standings() {
     `显示 ${filtered.length} / ${rows.length} 行。涨为红，跌为绿。榜单按版本和时槽分列，原榜前三与全候选有重叠，不能相加。`;
   const absent = rows.filter((r) => !summary(r).n);
   $("pending").innerHTML = absent.length
-    ? `<details open><summary>${absent.length} 行暂无到期成绩 · 点开核对缺口</summary>${absent.map((r) => `<button data-open="${all.indexOf(r)}">${escape(r.title)} · ${r.daily.at(-1).state === "partial" && !r.daily.at(-1).n ? "部分未见" : labels[r.daily.at(-1).state]}</button>`).join("")}</details>`
+    ? `<details open><summary>${absent.length} 行暂无到期成绩 · 点开核对缺口</summary>${absent.map((r) => `<button data-open="${all.indexOf(r)}">${escape(displayTitle(r))} · ${r.daily.at(-1).state === "partial" && !r.daily.at(-1).n ? "部分未见" : labels[r.daily.at(-1).state]}</button>`).join("")}</details>`
     : "";
 }
 
@@ -496,7 +535,7 @@ function showComparison(row, index) {
       ? "无有效对照。"
       : `其他已知环境 ${c.other_days} 日、${c.other_n} 人次，日均 ${paint(c.other_mean)}，差 ${delta(c.delta)}。`;
   $("comparison").innerHTML =
-    `<b>${escape(r.title)}　·　${c.bucket || "环境未知"}</b>
+    `<b>${escape(displayTitle(r))}　·　${c.bucket || "环境未知"}</b>
       <p>共 ${c.days} 日、${size(c.n)} 人次，其中 ${c.partial_days} 日部分覆盖。胜率 ${rate(c.rate)}，日均 ${paint(c.mean_daily)}，最弱日 ${paint(c.worst_day)}。</p><p>${compare}${range}</p>
       ${checkComparison(target, reference, c.enough)}
       ${dayButtons(target)}
@@ -579,7 +618,7 @@ function detail(index, start, step) {
   onStep = step;
   const s = stat(r, step);
   const dialog = $("detail");
-  $("detail-title").textContent = r.title;
+  $("detail-title").textContent = displayTitle(r);
   const newest =
     r.daily.findLast((d) => due(d, step)) ||
     r.daily.findLast((d) => d.n > 0 && allowed(d)) ||
@@ -734,6 +773,11 @@ document.addEventListener("click", (event) => {
     $("stock-list").scrollIntoView({ block: "nearest" });
     return;
   }
+  if (d.period) {
+    state.period = d.period;
+    $("trend-filter").value = "全部";
+    return showTrends();
+  }
   if (d.source) {
     state.source = d.source;
     $("trend-filter").value = "全部";
@@ -760,7 +804,7 @@ $("scope").onchange = (e) => {
   update();
 };
 $("search").oninput = (e) => {
-  state.query = e.target.value.trim();
+  state.query = normalize(e.target.value);
   update();
 };
 $("showEmpty").onchange = (e) => {

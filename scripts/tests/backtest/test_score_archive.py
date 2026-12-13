@@ -207,14 +207,20 @@ def test_self_contained_report_escapes_embedded_text(source, tmp_path):
     assert payload not in page and page.count("</script>") == 2
     assert "script-src 'sha256-" in page and "<script src" not in page
     assert 'header("今日到期"' in page and "其他已知环境的日期" in page
-    assert 'data-tab="trends"' in page and "近5日趋势" in page
-    from backtest.scorecard.metrics import recent_trend
+    assert 'data-tab="trends"' in page and "近期趋势" in page
+    assert 'id="trend-periods"' in page and "前5日与近5日对比" not in page
+    from backtest.scorecard.metrics import recent_trend, trend_options
 
     payload = json.loads(page.split('id="payload">', 1)[1].split("</script>", 1)[0])
     assert payload["doc"] == doc
     assert len(payload["trends"]) == len(doc["rows"])
     for scope, stats in payload["trends"][0].items():
-        assert stats == recent_trend(doc["rows"][0]["daily"], scope=scope)
+        entries = doc["rows"][0]["daily"]
+        assert stats == trend_options(entries, scope=scope)
+        assert stats["auto"] == recent_trend(entries, scope=scope)["period"]
+        for n, choice in stats["windows"].items():
+            expected = recent_trend(entries, scope=scope, period=int(n))
+            assert choice == {k: expected[k] for k in ("before", "recent", "direction")}
     assert set(payload["trends"][0]) == {"observed", "strict", "partial"}
 
 
