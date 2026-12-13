@@ -3,6 +3,7 @@
 from collections import Counter
 from html import escape
 
+from . import astra_duels
 from .pk import POLICY, POLICY_FIVE_MINUTES
 from .windows import WINDOWS
 
@@ -119,7 +120,7 @@ def render_rows(result):
     if ranking:
         label = "核验通过" if ranking["status"] == "complete" else "未通过核验"
         lines.append(f'排名模型 {ranking["model"]}（{label}）。')
-    current = pk.get("policy") in {POLICY, POLICY_FIVE_MINUTES}
+    current = pk.get("policy") in {POLICY, POLICY_FIVE_MINUTES, astra_duels.POLICY}
     if current:
         lines.extend(_sector_summary(pk))
     if pk["status"] == "complete":
@@ -128,9 +129,13 @@ def render_rows(result):
                      '按总胜场排名，同胜场比较组内交手胜场，仍相同则并列。')
         lines.extend(_standings(rows, candidates, verdicts))
         if current and len(rows) > 1:
-            methods = Counter(m["method"] for m in matches)
-            lines += ["", f"行业双项同向裁决 {methods['sector']} 场，分时承接与走势裁决 {methods['intraday']} 场。"
-                      "个股相对昨收涨幅仅供参考。"]
+            if pk["policy"] == astra_duels.POLICY:
+                counts = Counter(m["decision"] for m in matches)
+                lines += ["", "Astra 逐场主要依据为" + "、".join(f"{k} {n} 场" for k, n in counts.items()) + "。"]
+            else:
+                methods = Counter(m["method"] for m in matches)
+                lines += ["", f"行业双项同向裁决 {methods['sector']} 场，分时承接与走势裁决 {methods['intraday']} 场。"
+                              "个股相对昨收涨幅仅供参考。"]
             lines.extend(_window_table(pk))
     elif pk["status"] == "not_needed":
         lines.append("本次无数值候选。")

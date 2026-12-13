@@ -67,39 +67,97 @@ def _statement_match(value, text):
     parts = [re.escape(part) for part in re.split(STATEMENT_SEPARATORS, _text(value)) if part]
     if not parts:
         return None
-    return next((match for match in re.finditer((STATEMENT_SEPARATORS + '*').join(parts), text)
+    # 可替换短句间的分隔符。时间里的冒号没有参与拆分，仍须精确匹配。
+    return next((match for match in re.finditer(r'[()「」,。;|、·:]*'.join(parts), text)
                  if not re.search(r'(?:未|未能|没有|并非|并不)$', text[max(0, match.start()-4):match.start()])), None)
+
+
+# 只为逐场裁决定义短称，未识别的历史依据仍按原文校验。
+_SHORT_REASONS = {
+    '行业占优': '行业',
+    '走势占优': '走势',
+    '承接占优': '承接',
+    '量价承接与走势均占优': '承接与走势',
+    '量价承接分出高下': '量价承接',
+    '窗口走势分出高下': '窗口走势',
+    '承接与走势分歧,承接指标全项领先': '承接全项',
+    '承接与走势分歧,走势指标全项领先': '走势全项',
+    '承接与走势分歧,按截止走势判胜': '截止走势',
+}
+
+
+def _duels(basis):
+    """解析已核验的完整对局，保留每条依据对应的方向与对手。"""
+    for clause in re.split(r'(?<=\)),(?=胜|负于)', _text(basis)):
+        match = re.fullmatch(r'(胜|负于)([^(),]+)\(([^()]+)\)', clause)
+        if not match:
+            continue
+        direction, opponent, reason = match.groups()
+        label = ('行业双项' if reason.endswith('中位涨幅与上涨占比均领先')
+                 else _SHORT_REASONS.get(reason))
+        if label:
+            yield direction, opponent, reason, label
+
+
+def compact_basis(basis):
+    for direction, opponent, _, label in _duels(basis):
+        return f'{direction}{opponent}（{label}）'
+    return basis
+
+
+def _basis_matches(duels, text):
+    matches = []
+    for direction, opponent, reason, label in duels:
+        action = r'(?:战胜|击败|胜过|胜)' if direction == '胜' else r'(?:负于|输给|败给)'
+        opponent_claim = action + re.escape(opponent)
+        why = rf'(?:{re.escape(reason)}|{label}(?:领先|占优)?)'
+        # 要求两端为分隔符，避免把“未战胜”或带其他对手的陈述截成合法子串。
+        claim = rf'(?:{opponent_claim}(?:\({why}\)|[,·|:]{why})|{why}[,·|:]?{opponent_claim})'
+        matches.extend(re.finditer(rf'(?:^|(?<=[,。;:·|、\n])){claim}(?=$|[,。;·|、\n])', text))
+    return matches
 
 
 def _rank_claims(row, text, scores, count, covered, offset):
     observation = row['观察']
-    if not re.search(OBSERVATION_WORDING[observation], text) or (
-            observation != '纳入正式观察' and FORMAL_OBSERVATION.search(text)) or (
-            observation == '纳入正式观察' and re.search(r'(?:不|未)纳入', text)):
+    stated = {label for label, pattern in OBSERVATION_WORDING.items() if re.search(pattern, text)}
+    if stated != {observation}:
         raise ValueError('逐股观察结论遗漏或不符')
     if count == 1:
         return
     if not any(score['losses'] is not None for score in scores):
         raise ValueError('逐股胜负场次缺失')
     basis = re.sub(r'^共\d+胜\d+负[。.]?', '', _text(row['排名依据']))
-    clauses = re.split(r'\),|。', basis)
-    found = [_statement_match(clause, text) for clause in clauses]
+    duels = list(_duels(basis))
+    found = (_basis_matches(duels, text) if duels else
+             [_statement_match(clause, text) for clause in re.split(r'\),|。', basis)])
     if basis and not any(found):
         raise ValueError('逐股排名依据遗漏或不符')
     basis_spans = set()
     for match in filter(None, found):
         _cover(basis_spans, *match.span())
         _cover(covered, offset + match.start(), offset + match.end())
-    if DUEL_CLAIM.search(_remainder(text, basis_spans)):
+    rest = _remainder(text, basis_spans)
+    if duels:
+        # 新版依据可缩写，但不能在合法短句后夹带另一位对手、反向胜负或别的裁决。
+        rest = re.sub(SCORE, ' ', rest)
+        rest = re.sub(OBSERVATION_WORDING[observation], ' ', rest)
+        rest = re.sub(r'(?:排名|PK)?依据|战绩|观察结论|逐股判断|PK', ' ', rest)
+        if re.search(r'[^\s,。;:·|、./()\-]', rest):
+            raise ValueError('逐股排名依据遗漏或不符')
+    elif DUEL_CLAIM.search(rest):
         raise ValueError('正文附加了未经核验的逐场胜负')
 
 
 def _first_screen(text, facts, end, covered):
-    if facts['时点'] != '09:40':
+    if facts['时点'] != '09:40' and not facts.get('榜前核验'):
         return
     prefix = text[:end]
     for fact in facts['补充事实']:
-        match = _statement_match(fact, prefix)
+        # 标题可以省略，分类、数量、前日观察交集仍逐项核对。
+        match = _statement_match(fact.removeprefix('本轮逐股判断为'), prefix)
+        # 只在原句明确给出手写日期时，“当日尾盘”才可指代该日尾盘。
+        if not match and re.match(r'^\d{4}-\d{2}-\d{2} 手写复盘', fact) and '。尾盘' in fact:
+            match = _statement_match(fact.replace('。尾盘', '。当日尾盘'), prefix)
         if not match:
             raise ValueError('开盘对照或观察名单说明未在榜前保留')
         _cover(covered, *match.span())
@@ -165,7 +223,7 @@ def _assessment_counts(text, rows, covered):
     all_declined = False
     period = r'(?:本轮|本期|本次)?'
     title = rf'{period}(?:结论|判断|逐股判断)'
-    prefix = rf'(?:^|[,。;、|\n])(?:{title}:|【{title}】:?)?{period}'
+    prefix = rf'(?:^|[:,。;、|\n])(?:{title}:|【{title}】:?)?{period}'
     suffix = r'(?=$|[,。;、|\n])'
     subtotal = rf'(?P<label>不纳入|证据不足)[:为]?(?P<num>{INTEGER})只'
     unanimous = rf'(?P<num>{INTEGER})只(?:均|全部|都)(?P<label>不纳入(?:正式观察)?|证据不足)'
@@ -178,6 +236,8 @@ def _assessment_counts(text, rows, covered):
             if require_all and match['label'] == '不纳入正式观察':
                 all_declined = True
             _cover(covered, *match.span('num'))
+            if '逐股判断' in rows[0]:
+                _cover(covered, *match.span('label'))
     return all_declined
 
 
@@ -284,7 +344,7 @@ def _ranks(text, rows, covered):
                 scores.append(score)
             # 自由撰稿可能把依据另起一行，只认紧邻该股的说明，不能跨到下一只。
             claim_end = begin + len(content)
-            if text.startswith(('依据:', '排名依据:', 'PK依据:'), offset):
+            if text.startswith(('依据:', '排名依据:', 'PK依据:', '胜', '负于', '战胜', '败给'), offset):
                 claim_end = text.find('\n', offset)
                 if claim_end < 0:
                     claim_end = len(text)
@@ -306,11 +366,17 @@ def _ranks(text, rows, covered):
     return first_rank
 
 
-def _gap_sections(text, gaps):
+def _gap_sections(text, gaps, rows=()):
     stocks = {
         re.escape(_text(word.split('（', 1)[0]))
         for gap in gaps for word in gap.split() if re.fullmatch(rf'.+（{STOCK_CODE}）', word)
     }
+    if rows:
+        # 名称是缺口归属的边界，包括本身没有缺口的候选。允许原因换行。
+        stocks.update(re.escape(_text(row['名称'])) for row in rows)
+        matcher = re.compile('|'.join(sorted(stocks, key=len, reverse=True)))
+        starts = [m.start() for m in matcher.finditer(text)]
+        return [(a, text[a:b]) for a, b in zip([0, *starts], [*starts, len(text)])]
     stock = re.compile('|'.join(sorted(stocks, key=len, reverse=True))) if stocks else None
     offset = 0
     sections = []
@@ -322,8 +388,8 @@ def _gap_sections(text, gaps):
     return sections
 
 
-def _gaps(text, gaps, covered):
-    sections = _gap_sections(text, gaps)
+def _gaps(text, gaps, covered, rows=()):
+    sections = _gap_sections(text, gaps, rows)
     for gap in gaps:
         pieces = re.split(r'[，。；、\s]+', gap)
         matches = None
@@ -338,6 +404,8 @@ def _gaps(text, gaps, covered):
                 elif re.fullmatch(rf'.+（{STOCK_CODE}）', value):
                     name, code = _text(value)[:-1].rsplit('(', 1)
                     token = re.escape(name) + rf'(?:\({re.escape(code)}\)|(?=$|[^\w(]|\d{{2}}:))'
+                if rows and re.fullmatch(rf'.+（{STOCK_CODE}）', value):
+                    token = re.escape(name) + rf'(?:\(?{re.escape(code)}\)?|(?=$|[^\w(]|\d{{2}}:))'
                 match = re.search(token, line)
                 if not match:
                     break
@@ -349,6 +417,123 @@ def _gaps(text, gaps, covered):
             raise ValueError('缺口的对象、指标或原因缺失')
         for start, end in matches:
             _cover(covered, start, end)
+
+
+def _supplements(text, facts, covered):
+    """按事实核对跨期变化，允许换行、换序及移动说明位置。"""
+    for note in facts['补充事实']:
+        if note.startswith('本轮逐股判断为'):
+            # 全名单已经逐只计数，正文若另写小计，由 _assessment_counts 单独核对。
+            continue
+        parts = re.split(r'[｜。]', note)
+        if '→' in note:
+            parts = [s for part in parts for s in re.split(r'、|（(?=共)', part)]
+        for part in filter(None, parts):
+            value = _text(part).rstrip(')')
+            count = re.fullmatch(r'共(\d+)只变化', value)
+            if count:
+                every = '(?:均|都|全部)?' if int(count[1]) == len(facts['PK名次']) else ''
+                pattern = rf'(?:共)?{count[1]}只(?:名次)?{every}(?:有)?变化'
+            else:
+                tokens = [re.escape(t) for t in re.split(r'[,。;|、()：:\n]', value) if t]
+                pattern = r'[,。;|、():\n·]*'.join(tokens)
+            match = re.search(r'(?<![未非不\d])' + pattern + r'(?!\d)', text)
+            if not match:
+                raise ValueError('跨时点变化或观察说明遗漏')
+            _cover(covered, *match.span())
+
+
+def _group_labels(text, rows, anchors, covered):
+    """合并结论须能还原每一只的结论，组内每位成员均须相符。"""
+    groups = {}
+    labels = '不纳入|证据不足|仅本轮观察|纳入正式观察'
+    exception = rf'第(\d+)名[:为]?({labels})[,。;|、\n]+其余(\d+)只(?:均|全|都)?({labels})'
+    for match in re.finditer(exception, text):
+        rank = int(match[1])
+        if (sum(row['名次'] == rank for row in rows) != 1 or int(match[3]) != len(rows)-1 or
+                any(row['观察'] != (match[2] if row['名次'] == rank else match[4]) for row in rows)):
+            raise ValueError('例外对象或数量不符')
+        groups.update({row['代码']: row['观察'] for row in rows})
+        _cover(covered, *match.span())
+    text = _remainder(text, covered)
+    common = rf'(?<![不非未])(?:全部|均|全都|都)({labels})'
+    for match in re.finditer(common, text):
+        if any(row['观察'] != match[1] for row in rows):
+            raise ValueError('统一结论与逐股判断不符')
+        groups.update({row['代码']: match[1] for row in rows})
+        _cover(covered, *match.span())
+    title = rf'(?:第?(\d+)[–—~至-](\d+)名[:·|\n]*({labels})|(?:^|\n)【({labels})】(?=\n))'
+    headings = list(re.finditer(title, text))
+    for i, header in enumerate(headings):
+        end = headings[i+1].start() if i+1 < len(headings) else len(text)
+        members = [r for start, _, r in anchors if header.end() <= start < end]
+        label = header[3] or header[4]
+        if not members or any(r['观察'] != label for r in members):
+            raise ValueError('分组名次与结论不符')
+        if header[1]:
+            low, high = int(header[1]), int(header[2])
+            expected = [r for r in rows if low <= r['名次'] <= high]
+            if (low != min(r['名次'] for r in members) or high != max(r['名次'] for r in members)
+                    or len(members) != len(expected) or any(r not in expected for r in members)):
+                raise ValueError('分组名次与结论不符')
+        groups.update({r['代码']: label for r in members})
+        _cover(covered, *header.span())
+    return groups
+
+
+def _judgments(text, rows, covered, gap_spans):
+    """用股票身份划分判断范围，不依赖行首、空行、括号或栏目顺序。"""
+    by_name = {_text(row['名称']): row for row in rows}
+    names = '|'.join(re.escape(name) for name in sorted(by_name, key=len, reverse=True))
+    sep = r'[()【】\[\].、:·|,。\n／/—-]*'
+    rank = rf'(?P<tie>并列|同列)?(?:第)?(?P<pos>{INTEGER})(?:名|位)?'
+    stock = rf'(?P<name>{names}){sep}(?P<code>{STOCK_CODE})'
+    anchors = []
+    visible = _remainder(text, covered)
+    for pattern in (rf'(?<![未非无不\d]){rank}{sep}{stock}', rf'{stock}{sep}{rank}(?!\d|胜|负)'):
+        for match in re.finditer(pattern, visible):
+            row = by_name[match['name']]
+            if match['code'] != row['代码']:
+                raise ValueError('PK 股票身份重复或不符')
+            if (_number(match['pos']), bool(match['tie'])) != (row['名次'], row['并列']):
+                raise ValueError('PK 名次或并列关系不符')
+            anchors.append((match.start(), match.end(), row))
+            _cover(covered, *match.span())
+        visible = _remainder(text, covered)
+    if len(anchors) != len(rows) or len({r['代码'] for _, _, r in anchors}) != len(rows):
+        raise ValueError('PK 名次缺失')
+    anchors.sort()
+    visible = _remainder(text, covered | gap_spans)
+    if re.search(r'(?:非|无)并列', visible) and any(row['并列'] for row in rows):
+        raise ValueError('PK 并列说明互相冲突')
+    if re.search(r'(?<!无)(?<!非)并列|同列', visible):
+        raise ValueError('未绑定名次的并列声明')
+    groups = _group_labels(visible, rows, anchors, covered)
+    visible = _remainder(text, covered | gap_spans)
+    for i, (_, start, row) in enumerate(anchors):
+        end = anchors[i+1][0] if i+1 < len(anchors) else len(text)
+        fragment = visible[start:end]
+        # 只允许标点与排版差异，不能把别股的判断移过来或把量价方向反写。
+        words = re.split(r'[，,。;、:！!?？\s]+', _text(row['逐股判断']))
+        why = r'[,。;、:·|\n]*'.join(re.escape(w) for w in words if w)
+        reason = re.search(r'(?<![未非不])' + why, fragment)
+        if not reason:
+            raise ValueError('逐股判断缺失或错配')
+        statement = fragment[:reason.start()] + ' ' + fragment[reason.end():]
+        if any(name in statement for name in by_name if name != _text(row['名称'])):
+            raise ValueError('逐股判断出现其他股票')
+        if re.search(r'(?<!未)(?<!不)(?:列入|加入|选入|入选|进入)(?:正式)?观察', statement):
+            raise ValueError('逐股观察存在额外声明')
+        labels = {k for k, pattern in OBSERVATION_WORDING.items() if re.search(pattern, statement)}
+        if row['代码'] in groups:
+            labels.add(groups[row['代码']])
+        if labels != {row['观察']} or re.search(r'(?:未|非|不)(?:不纳入|证据不足|仅本轮观察)', statement):
+            raise ValueError('逐股观察结论遗漏或不符')
+        for score in re.finditer(SCORE, fragment):
+            if (_number(score['wins']) != row['胜场']
+                    or score['losses'] and _number(score['losses']) != row['负场']):
+                raise ValueError('PK 胜负场次不符')
+            _cover(covered, start + score.start(), start + score.end())
 
 
 def check(envelope, facts, max_bytes):
@@ -364,12 +549,24 @@ def check(envelope, facts, max_bytes):
     if CONFLICT.search(text):
         raise ValueError('正文含无法核验的否定或冲突')
     covered = set()
-    first_rank = _ranks(text, facts['PK名次'], covered)
-    _first_screen(text, facts, first_rank, covered)
+    focus = any('逐股判断' in row for row in facts['PK名次'])
+    if focus:
+        first_rank = None
+        _supplements(text, facts, covered)
+    else:
+        first_rank = _ranks(text, facts['PK名次'], covered)
+        _first_screen(text, facts, first_rank, covered)
     all_declined = _assessment_counts(text, facts['PK名次'], covered)
     _counts(_remainder(text, covered), facts['汇总'], covered, all_declined=all_declined)
     _formal_list(text, facts, covered)
-    _gaps(text, facts['数据缺口'], covered)
+    if focus:
+        # 榜内可直接说明缺口，核对缺口时不要遮住名次与代码。
+        gap_spans = set()
+        _gaps(text, facts['数据缺口'], gap_spans, facts['PK名次'])
+        _judgments(text, facts['PK名次'], covered, gap_spans)
+        covered.update(gap_spans)
+    else:
+        _gaps(text[:first_rank] if facts.get('榜前核验') else text, facts['数据缺口'], covered)
     clock = facts.get('行业快照')
     if clock and not re.search(rf'行业[^\n。;]{{0,12}}{re.escape(clock)}', text):
         raise ValueError('行业快照时刻缺失或不符')
@@ -391,7 +588,8 @@ def check(envelope, facts, max_bytes):
     if not facts['PK名次'] and re.search(r'PK(?:已|全部|均)?完成|(?:排[名行]|名次)(?:已出|揭晓)', text):
         if pk != '已完成':
             raise ValueError('未计算的 PK 状态不能写作已完成')
-    if facts['数据缺口'] and GAP_CONFLICT.search(text):
+    if facts['数据缺口'] and (GAP_CONFLICT.search(text) or re.search(
+            r'缺口[:为]?(?:无|没有|不存在)|(?:数据|同行)完整', text)):
         raise ValueError('缺口状态不符')
     expected = facts.get('跨时点缺可比分钟的股票数')
     comparison = [match for pattern in COMPARISON_GAP for match in re.finditer(pattern, text)]
@@ -408,6 +606,9 @@ def check(envelope, facts, max_bytes):
         for match in re.finditer(re.escape(_text(value)), text):
             _cover(covered, *match.span())
     unknown = _remainder(text, covered)
+    if focus and re.search(rf'第{INTEGER}|居首|居尾|榜尾|排名{INTEGER}|排在{INTEGER}|'
+                           r'(?<!未)(?<!不)(?:列入|加入|选入|入选|进入)(?:正式)?观察', unknown):
+        raise ValueError('额外名次或正式观察声明')
     rows = facts['PK名次']
     if rows:
         names = '|'.join(re.escape(_text(row['名称'])) for row in rows)

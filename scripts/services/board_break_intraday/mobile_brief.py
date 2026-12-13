@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import datetime
 import time
 
-from . import brief_evidence, data, joint, pk, pk_evidence, push_report, status_report
+from . import astra_duels, brief_evidence, data, joint, pk, pk_evidence, push_report, status_report
 
 
 def verify(result):
@@ -14,7 +14,11 @@ def verify(result):
         evidence['sector'] = ranking['evidence']['sector']
     if data.digest(evidence) != ranking['evidence_sha256'] or evidence != ranking['evidence']:
         raise data.EvidenceError('盘中证据与排名不一致')
-    checked = pk.run(evidence)
+    if (ranking['policy'] == astra_duels.POLICY or
+            result.get('analysis_version') == joint.VERSION and len(evidence['candidates']) > 1):
+        checked = pk.verify_model(ranking)
+    else:
+        checked = pk.run(evidence)
     if checked['status'] != 'complete' or any(data.digest(checked[k]) != data.digest(ranking[k])
             for k in ('rows','matches','total','policy','rules_sha256')):
         raise data.EvidenceError('盘中逐场结果或名次未通过复验')
@@ -87,6 +91,8 @@ def _duel(row, opponents, positions):
     other, match = min(opponents, key=lambda pair: (
         positions[pair[0]]['wins'] != row['wins'],
         abs(positions[pair[0]]['rank']-row['rank']), pair[0]))
+    if match.get('method') == 'astra':
+        return ('胜' if match['winner']==code else '负于') + positions[other]['name'] + '（' + match['decision'] + '）'
     reason = {'sector_dominance':'行业', 'corroborated':'承接和走势', 'support':'承接',
               'trend':'走势', 'unanimous_support':'承接全项', 'unanimous_trend':'走势全项',
               'trend_precedence':'截止走势'}[match['decision']]

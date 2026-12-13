@@ -5,7 +5,7 @@ import json
 import time
 
 from .data import TZ, digest
-from . import astra_api, copy_check, push_report, status_report
+from . import astra_api, astra_duels, copy_check, push_report, status_report
 
 
 MAX_SECONDS = 120
@@ -74,7 +74,19 @@ def _facts(result, delayed):
                 排名依据=push_report._rank_basis(row, opponents[code], standings, industries),
             ))
 
+    focus = bool(ranking and response and result.get('analysis_version') == astra_duels.VERSION)
+    if focus:
+        reasons = {item['code']: item['reason'] for item in response['candidates']}
+        for item in ranking:
+            item['逐股判断'] = reasons[item['代码']]
+            del item['排名依据']
+
     first_screen = push_report.comparison_lines(result) if not delayed else []
+    preview = bool(ranked and not delayed and result.get('comparison_notes'))
+    if preview:
+        first_screen = list(dict.fromkeys([*first_screen, *result['comparison_notes']]))
+        if (result.get('theme_evidence') or {}).get('gaps'):
+            omissions.append('前夜题材覆盖未核全')
     if not delayed and result['status'] == 'complete' and not selected:
         explanation = push_report._empty_observation(result, response) if response and candidates else ''
         if explanation:
@@ -90,6 +102,7 @@ def _facts(result, delayed):
         '状态': status_report.LABELS[result['status']], '延迟': delayed, '汇总': totals, 'PK状态': pk_status,
         '环境评估': response.get('environment') if not delayed else None, '行业快照': sector_time,
         '数据缺口': list(dict.fromkeys(omissions)), 'PK名次': ranking, '补充事实': first_screen,
+        **({'榜前核验': True} if preview and not focus else {}),
         **({'跨时点缺可比分钟的股票数': missing_compared} if missing_compared else {}),
     }
 
@@ -115,6 +128,19 @@ def generate(result, remaining_seconds, delayed=False):
     return None, audit
 
 
+def _brief(facts):
+    if any('逐股判断' in row for row in facts['PK名次']):
+        brief = {k: v for k, v in facts.items() if k not in ('PK状态', '延迟', '阶段')}
+        if facts['状态'] == status_report.LABELS['complete']:
+            del brief['状态']
+        brief['PK名次'] = [{k: v for k, v in row.items() if k not in ('胜场', '负场')}
+                         for row in facts['PK名次']]
+        return brief
+    # 只提供一场有判别力的对局。复验仍使用完整依据，不能用模型文本反推事实。
+    rows = [dict(row, 排名依据=copy_check.compact_basis(row['排名依据'])) for row in facts['PK名次']]
+    return dict(facts, PK名次=rows)
+
+
 def _write(result, remaining_seconds, delayed):
     facts = _facts(result, delayed)
     audit = dict(provider=astra_api.PROVIDER, model=astra_api.MODEL, reasoning_effort=astra_api.REASONING_EFFORT,
@@ -122,17 +148,15 @@ def _write(result, remaining_seconds, delayed):
     budget = min(MAX_SECONDS, int(remaining_seconds) - 3)
     if budget < 5:
         return None, dict(audit, reason='insufficient_time')
-    prompt = (
-        '请根据已核验的扫描结果，自行组织一条精简的钉钉简报。'
-        '交代汇总、环境、行业快照时间和数据缺口及原因，空值表示未核实。'
-        '逐股写清 PK 名次、名称和代码、胜负场数及原观察结论，名次紧邻股名，只有并列时才标并列。'
-        '先写结论，逐股保留一条原排名依据。单只无对手时无需写胜负和排名依据。'
-        '每个缺口保留输入中的对象、指标、时刻和原因。'
-        '汇总沿用输入栏名和数字，不另算观察人数；日期沿用输入格式。'
-        '09:40 把排名变化、重叠分钟和观察为空原因放在榜单前，保留原事实的关键短语和数字。'
-        '不要补猜或提供交易建议。直接给正文。\n\n'
-        + json.dumps(facts, ensure_ascii=False)
+    guidance = (
+        '根据核验结果自由写一条精简的钉钉正文，手机上能快速看出结论和各股差异。'
+        '突出逐股判断，保留每股的名次、并列关系、名称、完整代码、观察结论和判断短句，省去逐场战报、流程和重复标题，能合并的共性结论只说一次。'
+        '汇总、环境、行业快照时间、补充事实和缺口只交代一次，保留关键措辞、对象、原因与数字。'
+        '空值是未核实。不推测，不给交易建议。直接输出正文。'
     )
+    if facts['PK名次'] and '逐股判断' not in facts['PK名次'][0]:
+        guidance += '旧批次保留胜负场数和一条对手依据。'
+    prompt = guidance + '\n\n' + json.dumps(_brief(facts), ensure_ascii=False)
     if len(prompt.encode()) > 48_000:
         return None, dict(audit, reason='input_too_large')
     try:
@@ -149,6 +173,9 @@ def _write(result, remaining_seconds, delayed):
             '数量与扫描结果不符': 'summary_count_mismatch',
             '环境评估缺失或不符': 'environment_mismatch',
             'PK 名次或并列关系不符': 'rank_mismatch',
+            '逐股排名依据遗漏或不符': 'rank_basis_mismatch',
+            '逐股观察结论遗漏或不符': 'assessment_mismatch',
+            '开盘对照或观察名单说明未在榜前保留': 'first_screen_mismatch',
             '缺口的对象、指标或原因缺失': 'gap_mismatch',
         }.get(str(exc), 'other')
         return None, dict(audit, reason='invalid_response', validation_issue=issue)

@@ -476,12 +476,13 @@ def test_morning_reverses_tail_rank_from_its_own_ten_bars(wired, tmp_path, monke
 
     calls = []
 
-    def judge(prompt, *, timeout, schema):
+    def judge(prompt, *, timeout, schema, audit):
         facts = json.loads(prompt.split('输入证据：', 1)[1])
-        assert 'ranks' in schema['required'] and 0 < timeout <= 60
+        assert 'matches' in schema['required'] and 0 < timeout <= 60
         calls.append(facts['cutoff'][11:16])
         return json.dumps(dict(evidence_sha256=facts['evidence_sha256'],
-                               ranks=[dict(id=i, rank=2-wins) for i, wins, direct in facts['scores']]))
+                               matches=[dict(id=1, winner=max(facts['cards'],
+                                   key=lambda c: c['走势']['窗口涨幅'])['id'], basis='走势')]))
 
     monkeypatch.setattr(llm.astra_api, 'generate', judge)
     components = (TwoStocks, classify, ctx)
@@ -497,7 +498,7 @@ def test_morning_reverses_tail_rank_from_its_own_ten_bars(wired, tmp_path, monke
         assert result['status'] == 'complete' and result['selected_codes'] == []
         assert result['pk']['rows'][0]['code'] == top
         assert next(r['pct_chg'] for r in result['candidates'] if r['code'] == top) < 0
-        assert result['pk']['matches'][0]['method'] == 'intraday'
+        assert result['pk']['matches'][0]['method'] == 'astra'
         assert names[top] in result['pk']['rows'][1]['reason']
         assert result['pk']['total'] == len(result['pk']['matches']) == 1
 
