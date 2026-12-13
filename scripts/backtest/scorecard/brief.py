@@ -8,7 +8,12 @@ from itertools import pairwise
 
 from .build import scope_title
 from .context import BUCKETS
-from .metrics import MIN_DAYS, MIN_SIGNALS, SCOPES, recent_trend
+from .metrics import (
+    MIN_DAYS,
+    MIN_SIGNALS,
+    SCOPES,
+    recent_trend,
+)
 
 MIN_DISPLAY = 5
 DAILY_ENDS = 2
@@ -18,6 +23,7 @@ SHORT_NAMES = {
     "open-review": "断板反包 09:40",
     "post-emotion": "新增二连板",
     "volume-buildup": "持续堆量",
+    "ma-breakout": "4日均线拐头",
     "limit-shrink": "涨停后缩量",
     "no-new-low": "七天横盘",
     "tgb-wide-range": "宽幅震荡",
@@ -123,7 +129,7 @@ def _result(pairs, prev):
     avg = math.fsum(p["n"] * p["avg"] for _, p in valid) / count
     text = (
         f"**{label}，次日平均 {avg:+.2%}**  \n"
-        f"按入选次数算，{wins}/{count} 上涨（{wins / count:.1%}）。"
+        f"按入选次数，{wins}/{count} 涨（{wins / count:.1%}）。"
     )
     eligible = sorted(
         ((row, p) for row, p in valid if p["n"] >= MIN_DISPLAY),
@@ -138,21 +144,31 @@ def _name(row):
     return SHORT_NAMES.get(stage) or scope_title(row["strategy"], stage)
 
 
-def _changes(eligible):
-    """各列一个有代表性的变化。优先展示个股均值变化较大者。"""
+def _changes(prior, lookback):
+    """趋势按两段样本准入。昨日入选少的模型也可比较，但不挤入单日排名。"""
     moves = {}
     losses = []
     recent_only = []
-    for row, _ in eligible:
+    sparse = []
+    has_daily = False
+    for row, item in prior:
+        if item["n"] is None or item["horizons"]["1"]["state"] not in ("ok", "empty"):
+            continue
         name = _name(row)
         trend = recent_trend(row["daily"])
+        period = trend["period"]
         streak = trend["loss_run"]
-        if streak and streak >= 2:
+        ranked = item["n"] >= MIN_DISPLAY
+        has_daily |= ranked
+        if ranked and streak and streak >= 2:
             losses.append((streak, name))
         old, now = trend["before"], trend["recent"]
         if not old["enough"] or not now["enough"]:
-            if now["enough"]:
-                recent_only.append(f"{name}近5日胜率 {now['rate_pct']:.1f}%")
+            total = trend["total"]
+            if not ranked and now["n"] and total["enough"]:
+                sparse.append((total["last"], total["n"], name, total))
+            elif now["enough"]:
+                recent_only.append(f"{name}近{period}日胜率 {now['rate_pct']:.1f}%")
             continue
         direction = trend["direction"]
         diff = abs(now["mean_pct"] - old["mean_pct"])
@@ -160,7 +176,7 @@ def _changes(eligible):
             moves[direction] = (
                 diff,
                 (
-                    f"**{direction} · {name}**  \n"
+                    f"**{direction} · {name}**　前{period}日→近{period}日  \n"
                     f"胜率 {old['rate_pct']:.1f}%→{now['rate_pct']:.1f}%，"
                     f"平均 {old['mean_pct']:+.2f}%→{now['mean_pct']:+.2f}%"
                 ),
@@ -169,18 +185,25 @@ def _changes(eligible):
     changes = [moves[k][1] for k in labels if k in moves][:2]
     if not changes and moves:
         changes.append(max(moves.values())[1])
-    if not changes:
+    if not changes and not sparse and (has_daily or recent_only):
         changes.append("，".join([*recent_only[:1], "对比样本不足。"]))
     if losses:
         count, name = max(losses)
-        changes.append(f"**{name}** 连续{count}天选出的股票，次日平均都跌了。")
-    return ["**近期变化**　前5日 → 近5日", *changes]
+        changes.append(f"**{name}** 选股次日平均涨跌连续{count}天为负。")
+    if sparse:
+        _, n, name, total = max(sparse, key=lambda s: s[:2])
+        wins = total["wins"]
+        changes.append(
+            f"**{name}**　近{lookback}日 {wins}/{n} 涨（{total['rate_pct']:.1f}%），"
+            f"平均 {total['mean_pct']:+.2f}%。对比样本不足。"
+        )
+    return ["**近期变化**", *changes] if changes else []
 
 
 def _performance(eligible):
     if not eligible:
         return []
-    heading = "**今日表现**"
+    heading = "**当日表现**"
     shown = eligible
     if len(shown) > 2 * DAILY_ENDS:
         heading += f"　平均涨幅前{DAILY_ENDS}名和后{DAILY_ENDS}名"
@@ -241,8 +264,8 @@ def _environment(context, eligible, lookback):
         return prefix + ("。历史表现差异不明显。" if enough else "。历史对比样本不足。")
     _, label, name, group = best
     return (
-        f"{prefix}  \n近{lookback}个交易日，{name}在盘前{label}的{group['days']}天，"
-        f"次日平均 {group['mean_daily']:+.2%}，其他可比日 {group['other_mean']:+.2%}。"
+        f"{prefix}  \n{name}近{lookback}日，盘前{label}的{group['days']}天"
+        f"次日平均 {group['mean_daily']:+.2%}，其余可比日 {group['other_mean']:+.2%}。"
     )
 
 
@@ -267,9 +290,9 @@ def render_brief(doc):
         [
             f"### 策略日报 · {day}",
             headline,
-            *(_changes(eligible) if eligible else []),
+            *_changes(prior, len(days)),
             *_performance(eligible),
             _environment(doc["context"][day], eligible, len(days)),
-            f"> {note}单列模型至少选中{MIN_DISPLAY}只。非实盘收益。详情见桌面「回测看板」。",
+            f"> {note}当日入选满{MIN_DISPLAY}只才排名。非实盘收益。详情见桌面「回测看板」。",
         ]
     )

@@ -192,6 +192,7 @@ def test_adjacent_completed_windows_ignore_today_and_preceding_days():
     a = row("tail", 5, 4, 0.03)
     doc = timeline(a)
     a["daily"][-1]["horizons"] = {"1": {"state": "pending", "n": 3}}
+    gap(a, 4)  # 最近三日的对照段有缺口，自动选五日。
     stale = row("tail", 999, 999, 0.95)["daily"][0]
     stale["day"] = "2026-11-27"
     stale["horizons"]["1"]["end"] = doc["days"][0]
@@ -206,6 +207,7 @@ def test_adjacent_completed_windows_ignore_today_and_preceding_days():
 def test_trend_uses_candidate_weights_and_flags_opposing_changes():
     a = row("tail", 5, 4, 0.03)
     doc = timeline(a, old=(2, 0.01), new=(3, 0.02))
+    gap(a, 4)
     last = a["daily"][-2]
     last["n"] = 20
     last["horizons"]["1"].update(n=20, wins=10, avg=-0.04)
@@ -227,7 +229,7 @@ def test_negative_trend_never_mistakes_missing_group_for_a_loss():
 
 
 @pytest.mark.parametrize("state", ["unarchived", "other_version", "source_failed"])
-@pytest.mark.parametrize("start", [0, 5])
+@pytest.mark.parametrize("start", [2, 5])
 def test_no_rolling_backfill_no_cross_version_trend(state, start):
     a = row("tail", 5, 3, 0.01)
     doc = timeline(a)
@@ -236,14 +238,14 @@ def test_no_rolling_backfill_no_cross_version_trend(state, start):
     text = render_brief(doc)
     assert "样本不足" in text and "走强" not in text and "走弱" not in text
     assert "20.0%→80.0%" not in text
-    if start == 0:
+    if start == 2:
         assert "80.0%" in text
 
 
 def test_little_history_cannot_invent_a_change_or_carry_old_versions():
     a = row("tail", 5, 1, -0.02)
     doc = timeline(a)
-    for i in range(5):
+    for i in range(6):
         a["daily"][i]["n"] = 1
         a["daily"][i]["horizons"]["1"].update(n=1, wins=0)
     text = render_brief(doc)
@@ -369,3 +371,59 @@ def test_environment_invalid_evidence_never_prints_arbitrary_values():
     }
     with pytest.raises(ValueError):
         render_brief(doc)
+
+
+def test_brief_labels_each_adaptive_period_and_keeps_daily_ranking_separate():
+    up = row("volume-buildup", 5, 4, 0.02)
+    down = row("ma-breakout", 5, 2, -0.03)
+    doc = timeline(up)
+    timeline(down, old=(4, 0.03), new=(1, -0.02))
+    for entry in down["daily"][:-1]:
+        entry["n"] = 2
+        entry["horizons"]["1"].update(n=2, wins=int(entry["day"] < "2026-12-07"))
+    doc.update(rows=[up, down], today_signals=6)
+    text = render_brief(doc)
+    assert "走强 · 持续堆量**　前3日→近3日" in text
+    assert "走弱 · 4日均线拐头**　前5日→近5日" in text
+    assert "60.0%→80.0%" in text and "50.0%→0.0%" in text
+    assert "- 4日均线拐头" not in text and "5/7" not in text
+    assert "4/7" in text and "前5日 → 近5日" not in text
+
+
+def test_brief_sparse_model_shows_past_evidence_even_when_latest_list_empty():
+    a = row("ma-breakout", 2, 1, 0.01)
+    doc = timeline(a, old=(1, 0.01), new=(1, 0.01))
+    for item in a["daily"][:-1]:
+        item["n"] = 2
+        item["horizons"]["1"].update(n=2)
+    a["daily"][-2].update(n=0, horizons={"1": {"state": "empty", "n": 0, "end": TODAY}})
+    text = render_brief(doc)
+    assert "4日均线拐头" in text and "9/18" in text and "近11日" in text
+    assert "样本不足" in text and "走强" not in text and "走弱" not in text
+    assert "当日表现" not in text and "未计算" in text
+    assert "+1.00%" in text and "50.0%" in text
+    # 最新名单来源失败时，不再拿旧版概况占位。
+    gap(a, -2, "source_failed")
+    assert "4日均线拐头" not in render_brief(doc)
+
+
+def test_sparse_summary_cannot_mix_versions_recomputations_or_pending_signals():
+    a = row("ma-breakout", 2, 1, 0.01)
+    doc = timeline(a, old=(1, 0.01), new=(1, 0.01))
+    for item in a["daily"][:-1]:
+        item["n"] = 2
+        item["horizons"]["1"].update(n=2)
+    gap(a, 1, "other_version")
+    a["daily"][-1]["n"] = 1000
+    doc["today_signals"] = 1000
+    assert "9/18" in render_brief(doc)
+    a["origin"] = "recomputed"
+    assert "9/18" not in render_brief(doc)
+
+
+def test_short_history_is_not_a_trend_and_zero_is_not_a_loss():
+    a = row("ma-breakout", 2, 1, 0.01)
+    doc = document(a)
+    text = render_brief(doc)
+    assert "4日均线拐头" not in text and "前3日" not in text
+    assert "前5日" not in text and "近期变化" not in text
