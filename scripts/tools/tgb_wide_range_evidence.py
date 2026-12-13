@@ -132,7 +132,7 @@ def attendance(codes, days, observations):
 
 
 def local_report(original, current, market, durations, additions, exits, previous, *, comparison_missing=False,
-                 historical_gaps=()):
+                 historical_gaps=(), review=""):
     """Update the two dated report tables by their headings, retaining other evidence."""
     by_name = {}
     ambiguous = set()
@@ -215,4 +215,6 @@ def local_report(original, current, market, durations, additions, exits, previou
     if historical_gaps:
         sources = "、".join(sorted(historical_gaps))
         result.append(f"上期附件 {sources} 校验失败，涉及的历史指标待核。")
+    if review:
+        result.extend(["", review, ""])
     return "\n".join(result + [end, ""]).rstrip() + "\n"

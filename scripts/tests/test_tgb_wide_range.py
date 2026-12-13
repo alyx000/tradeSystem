@@ -707,3 +707,111 @@ def test_real_delivery_gate_checks_market_day_before_industry(tmp_path, monkeypa
     verify_delivery_date(db, "2026-11-29", "2026-11-27")
     with pytest.raises(ValueError, match="SSE"):
         verify_delivery_date(db, "2026-11-28", "2026-11-27")
+
+
+def test_review_latest_repair_and_groups():
+    from tools.tgb_wide_range_review import Bar, observe
+    row = dict(onset="2026-11-30", left_censored="False", post_rebounds="2", rebounds="3", anchor="90")
+    days = pd.bdate_range(end="2026-12-11", periods=25).strftime("%Y-%m-%d").tolist()
+
+    def sample(prices, **changes):
+        bars = {d: Bar(110, 90, p, 1) for d, p in zip(days, [100] * (25-len(prices)) + prices)}
+        return observe(bars, days[-1], dict(row, close_qfq=prices[-1], **changes))
+
+    assert sample([97]).group == "B"
+    assert sample([97, 98, 99]).latest == "等待修复2日"
+    assert sample([97, 98, 99, 100]).group == "A"
+    assert sample([97, 98, 99, 99, 100]).latest == "超过3日未修复"
+    assert sample([97, 100, 96]).latest == "等待修复0日"
+    assert sample([97, 100], left_censored="True").group == "C"
+    assert sample([97, 100], post_rebounds="1").group == "C"
+    assert sample([97, 100], anchor="101").group == "C"
+    assert sample([97, 100], anchor="nan").group == "C"
+    assert sample([95]).band == "接近下沿"
+    assert sample([105]).band == "接近上沿"
+    assert sample([100]).band == "箱体中部"
+    assert sample([100]).touches == (15, 15)
+    assert sample([100]).latest == "近20日无此下跌"
+    assert observe({}, days[-1], row).band == "待核"
+
+
+def test_review_tracking_never_skips_holes_or_uses_a_later_close():
+    from tools.tgb_wide_range_review import Bar, outcome, recovery
+    bars = [Bar(v + 1, v - 1, v, 1) for v in [100, 110, 100, 106, 108, 110]]
+    assert outcome(bars, 3) == pytest.approx((6, 11, -100/11))
+    assert outcome(bars[:3], 3) == "待观察"
+    assert outcome([bars[0], None, *bars[2:]], 3) == "缺数"
+    assert recovery(bars[:4]) == "待观察"
+    assert recovery([bars[1], bars[2], bars[1]]) == "待观察"
+    assert recovery([bars[1], bars[2], bars[1], None, bars[1]]) == "缺数"
+    assert recovery(bars) == "已修复"
+    assert recovery([*bars[:5], bars[4], bars[5]]) == "未修复"
+    assert recovery([bars[0], None, *bars[2:]]) == "缺数"
+    assert recovery([bars[0]] * 6) == "无下跌触发"
+
+
+def test_review_direction_and_overlapping_exit_reasons(tmp_path):
+    from tools.tgb_wide_range_review import Bar
+    days = pd.bdate_range(end="2026-12-11", periods=16).strftime("%Y-%m-%d").tolist()
+    outside = "收盘处于前15根范围外"
+    narrow = "均振幅低于10%"
+    fields = ["code", "match", "close_qfq", "exclusion_reason"]
+    rows = [["A", False, 12, outside], ["B", False, 8, outside+"；"+narrow],
+            ["C", False, 8, outside], ["D", False, 10, narrow],
+            ["E", False, 10, "均量比低于1.5；持续放量天数不足；修复不足2次"]]
+    seal(tmp_path, attachments={"full-screen.csv": csv_bytes(fields, rows)})
+    data = {c: {d: Bar(11, 9, 10, 1) for d in days[:-1]} for c in "AB"}
+    # Today's full range envelops both prior edges. A split makes raw A look below yesterday's low.
+    data["A"][days[-1]] = Bar(26, 6, 24, 2)
+    data["B"][days[-1]] = Bar(13, 6, 8, 1)
+    notes, summary = notify.change_evidence(tmp_path, "ABCDE", additions=False, ma30=True,
+                                            exit_data=data, market=days[-1])
+    assert "向上突破箱体" in notes["A"] and "向下跌破箱体" in notes["B"] and narrow in notes["B"]
+    assert "方向待核" in notes["C"] and "振幅收窄 2只（仅此项 1只）" in summary
+    assert "成交量衰减 1只" in summary and "修复次数不足 1只" in summary
+
+
+def test_review_frozen_labels_on_unchanged_list_and_missing_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    runs = tmp_path / "runs"
+    dates = pd.bdate_range(end="2026-12-11", periods=22).strftime("%Y-%m-%d").tolist()
+    old, new = dates[-2:]
+    calendar = csv_bytes(["date", "is_open"], [(d, 1) for d in dates[-2:]])
+    common = dict(status="partial", screen_rules="ma30_v1", candidates_added=0, candidates_removed=0,
+                  candidate_fields=["onset", "left_censored", "post_rebounds", "anchor", "rebounds"],
+                  attachments={"history-calendar.csv": calendar})
+    def bars(prices):
+        return pd.DataFrame(dict(ts_code="A", trade_date=dates[:len(prices)], high=110, low=90,
+                                 close=prices, adj_factor=1))
+    seal(runs / old, run_date=old, market_date=old, rows=[("A", "甲", 100, 99, True, dates[0], False, 2, 90, 2)],
+         daily=bars([100]*19 + [96, 100]), **common)
+    # The newer snapshot revises the earlier drop away. The earlier A label must stay fixed.
+    seal(runs / new, run_date=new, market_date=new, comparison_baseline_run=old, comparison_baseline_market=old,
+         rows=[("A", "甲", 96, 95, True, dates[0], False, 2, 90, 2)], daily=bars([100]*21+[96]), **common)
+    assert notify.plan(runs / new, new) is None
+    report = notify.plan(runs / new, new, report=True)
+    assert "|A组|1|1/0/0 -4.00%" in report and "|B组|1|0/1/0 未计算" in report
+    assert "|全部|2|1/1/0" in report and report.count("## 入选后跟踪") == 1
+    (runs / old / "daily.pkl").write_bytes(b"damaged")
+    report = notify.plan(runs / new, new, report=True)
+    assert "|分组待核|1|1/0/0 -4.00%" in report and "|C组|0|" in report
+    assert "|位置待核|1|" in report and "|全部|2|1/1/0" in report
+    (runs / new / "daily.pkl").write_bytes(b"damaged")
+    report = notify.plan(runs / new, new, report=True)
+    assert "日线待核" in report and "两期名单相同" in report and "未计算" in report
+
+
+def test_history_oldest_day_follows_reuse_to_the_actual_signal(tmp_path, monkeypatch):
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    runs = tmp_path / "runs"
+    friday, sunday, monday = "2026-12-04", "2026-12-06", "2026-12-07"
+    common = dict(status="partial", screen_rules="ma30_v1", rows=[("A", "甲", 10, 9, True)])
+    seal(runs / friday, market_date=friday, run_date=friday, **common)
+    seal(runs / sunday, market_date=friday, run_date=sunday, comparison_baseline_run=friday,
+         comparison_baseline_market=friday, archive_reused="true", **common)
+    calendar = csv_bytes(["date", "is_open"], [(friday, 1), ("2026-12-05", 0), (sunday, 0), (monday, 1)])
+    run = runs / monday
+    seal(run, market_date=monday, run_date=monday, comparison_baseline_run=sunday,
+         comparison_baseline_market=friday, attachments={"history-calendar.csv": calendar}, **common)
+    days, history = notify.observation_history(run, notify.read_receipt(run), notify.read_candidates(run), False)
+    assert days == [friday, monday] and len(history) == 2 and history[friday][0] == runs / friday

@@ -15,9 +15,7 @@
 
 2026-11-28 盘中异动采样采用本机 `com.alyx.tradesystem.intraday-events` 单一定时入口。每个 SSE 开放日 09:32—11:22、13:02—14:52 每 10 分钟采样。同批多股的钉钉标题列出上冲和回落各几只。同股紧邻上一批已接收的提醒反向时，正文并列两段区间涨跌及现价相对第一段起点的位置。区间方向与当日涨跌相反时写明距昨收的幅度。重报保留入选原因，并在可核验时列出上次已接收的同向提醒时间及两次提醒价的变化。关键位按股票／指数及点位合并，当日 `key-levels-summary.md` 留存确认时间、方向、个股首次穿越区间成交额及相对前五个交易日同时段的倍数，并按已接收的个股提醒回看下一批表现。见[盘中异动说明](docs/intraday-events.md)。
 
-交易日 09:35、09:40 开盘复核和 14:50 尾盘扫描推送断板反包 PK 至钉钉。简报列出全部已排名候选、逐股依据、观察结论及行业快照时间。09:40 同时对照 09:35 名次。候选未核全时交代初筛、排除、待核数量和缺口，核验为零时发送零候选简报。
-
-2026-11-28 盘中断板 PK 改为逐场先看截止前的申万二级行业快照，剔除本股后中位表现和上涨占比均明确领先才由行业定胜；其余比较分时量价承接与尾盘 30 分钟走势。09:40 只比较开盘后行情与前 10 根闭合分钟，个股相对昨收涨幅只作参考。回执逐只给出胜负和依据，行业与个股各标实际时点。详见 `docs/board-break-intraday.md`。
+交易日 09:35、09:40 开盘复核和 14:50 尾盘扫描推送断板反包 PK 至钉钉。三时点统一使用 `astra-high-v1`：通过 OpenAI Responses API（`OPENAI_API_KEY`）调用 `gpt-6.3-astra`（推理强度 `high`），完成 PK 排名、逐股观察判断与钉钉精简撰稿。对局仍按程序先看截止前的申万二级行业快照（剔除本股后中位涨幅和上涨占比均明确领先时由行业定胜），其余比较分时量价承接与窗口走势；09:40 仅比较开盘后行情与前 10 根闭合分钟，个股相对昨收涨幅只作参考。程序核验全部对局后复算名次、并列及正文数字，定稿未通过或余量不足时回退本地核验稿；09:40 同时对照 09:35 名次，候选未核全不出局部排名，核验为零时发零候选简报。详见 [盘中复核](docs/board-break-intraday.md)。
 
 2026-11-17 断板反包排名：全部候选参加PK，取消加权Top12截断；保留1200秒超时与无效场熔断。按总胜场、同胜场组完整直接交手胜场排序，仍同则并列；加权分仅供参考，不参与准入或破平，未完成PK不生成排名。板块缺口按同日行业核验，保守范围可证明优势时程序执行板块优先；一价占比下限已确定居多时参与比较。详见 `docs/board-break-rebreak.md`；手动重跑不推送。
 
@@ -41,7 +39,6 @@
 2026-11-03 课程证据三期：盘后同批保存当日题材启动证据；固定前日题材涨停样本计算次日反馈；趋势日报复用已有行情/因子展示单板回撤、低开、一价和MA穿线。正式复盘②/⑤来源重算，缺失不补0，不改变选股、池状态或计划。main保持既有90自然日日线窗口及在池对象复权取数，未入池候选若缺因子则独立降级，不为新卡新增请求。见 `docs/theme-launch.md` 与 `docs/limit-pullback-evidence.md`。
 
 基于「三位一体」+「四维度短线交易法」体系的交易分析系统。
-与 OpenClaw（云服务器）协作共建。
 
 ## 本地量化回测
 
@@ -151,18 +148,7 @@ tradeSystem/
         └── __tests__/        # 前端测试
 ```
 
-## 与 OpenClaw 协作流程
-
-### 日常协作方式
-
-1. **盘前**：OpenClaw 提醒日历事件、昨日遗留关注点
-2. **盘中**：你输入实时观察，OpenClaw 辅助记录和结构化
-3. **盘后复盘**：
-  - 你提供原始数据（指数、涨跌停、板块表现等）
-  - OpenClaw 按模板生成结构化复盘
-  - 你审核并补充主观判断（情绪定性、节点判断等）
-4. **交易记录**：每笔交易后记录逻辑，OpenClaw 辅助归类
-5. **周末回顾**：汇总本周数据，更新 tracking 文件
+## 协作规范
 
 ### 协作原则
 
@@ -463,7 +449,6 @@ cp templates/daily-review.yaml daily/$(date +%Y-%m-%d)/review.yaml
 cp templates/trade-log.yaml daily/$(date +%Y-%m-%d)/trades.yaml
 ```
 
-或者直接告诉 OpenClaw："开始今天的复盘"，它会自动创建文件并引导你填写。
 也可以通过 Web 前端的「八步复盘工作台」页面直接填写。
 
 ## 盘后六组形态复核
@@ -513,8 +498,6 @@ python3 scripts/main.py recommend daily --lookback-days 5
 python3 scripts/main.py recommend weekly --lookback-days 14
 ```
 
-**由 OpenClaw 调度时**：不必部署 systemd；在 OpenClaw 里按上表配置 **工作日 07:00 / 20:00** 执行相同命令即可，**工作目录设为仓库根目录**（与 `sync_data.sh` 的路径约定一致）。请勿与 `main.py schedule` 或本机 `deploy/systemd/` 定时器同时启用，以免重复推送、重复写文件。`sync_data.sh` 会 `git push`，运行环境需已配置 SSH deploy key 或等价凭据。
-
 **环境**：复制 `scripts/.env.example` 为 `scripts/.env`，填入 `TUSHARE_TOKEN`、Discord Webhook 等；Obsidian 导出目录可用环境变量 `**OBSIDIAN_DIR`**（未设置时见 `scripts/generators/obsidian_export.py` 默认路径）。采集（`pre`/`post`/`evening`/`watchlist`/`check` 等）会临时清除 `HTTP_PROXY`/`HTTPS_PROXY`，避免 Tushare 误走本机代理；推送阶段恢复环境，Discord 等仍可走代理。若采集也必须走代理，设置 `**TRADESYSTEM_USE_HTTP_PROXY=1`**。Vault 一般在仓库外，不由 `sync_data.sh` 提交。
 
 **一次性**：若需板块节奏分析有足够历史，可在 VPS 上按需执行 `python3 scripts/backfill_sectors.py`（参数见脚本说明）。
@@ -523,7 +506,7 @@ python3 scripts/main.py recommend weekly --lookback-days 14
 
 ## 📢 推送渠道配置
 
-系统支持多渠道并行推送：Discord、QQ Bot、企业微信。
+系统支持多渠道并行推送：Discord、企业微信。
 
 ### 1. Discord Webhook
 
@@ -552,24 +535,7 @@ push:
       alerts: "交易告警"
 ```
 
-### 2. QQ Bot（通过 OpenClaw）
-
-**配置**：
-
-```yaml
-# scripts/config.yaml
-push:
-  qq:
-    enabled: true
-    channels:
-      pre_market: "user:openid_xxx"    # 私聊
-      post_market: "group:group_xxx"   # 群聊
-      alerts: "user:openid_xxx"
-```
-
-> **注意**：QQ Bot 通过 OpenClaw `message` 工具推送，无需配置 API Key。目标格式：`user:openid`（私聊）或 `group:group_id`（群聊）。
-
-### 3. 企业微信机器人
+### 2. 企业微信机器人
 
 **获取 Webhook URL**：
 
@@ -597,8 +563,6 @@ push:
 ```yaml
 push:
   discord:
-    enabled: true
-  qq:
     enabled: true
   wechat:
     enabled: false
