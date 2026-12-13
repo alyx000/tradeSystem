@@ -6,7 +6,7 @@
 
 [操作、选股目录和指标定义](scorecard.md) · [真实样本、环境对照和局限](score-validation.md) · [实施计划](score-plan.md)
 
-可直接打开本机 `data/reports/backtest/scorecards/index.html`。27 个策略含原归档、按原规则重算的独立版本。用 36 个 SSE 开放日跟踪 T+1、T+3、T+5，支持严格覆盖、分月和逐日剔除对照。每次按事实日留存，独立成绩单无需安装组合回测库。
+从[固定看板](scorecard.md#固定看板)进入。打开本机 `data/reports/backtest/dashboard.html` 直达最新标准日更，点“历史日期”看单份归档。27 个策略含原归档、按原规则重算的独立版本。用 36 个 SSE 开放日跟踪 T+1、T+3、T+5，支持严格覆盖、分月和逐日剔除对照。每次按事实日留存，独立成绩单无需安装组合回测库。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
@@ -22,7 +22,7 @@ scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 -
 | 新增策略与字段 | [策略开发指南](strategy-guide.md) · [API 和字段](api.md) |
 | 审查与处置 | [独立代码审查记录](review.md) |
 
-原实验、交付版回放、诊断和验证资料都只在本机。第一阶段的 24 份实验、净值和验证记录保存在原交付工作树的 `data/reports/backtest/index.html`。新工作树不会自动带入其他目录中的实验。每个实验都可从自己的 `config.json` 再执行。报告中使用的交易假设未经生产确认。
+原实验、交付版回放、诊断和验证资料都只在本机。第一阶段的 24 份实验、净值和验证记录保存在原交付工作树的 `data/reports/backtest/index.html`。普通开发工作树独立存放。经本机选择和验签后，已交付实验也可在主目录看板查看。每个实验都可从自己的 `config.json` 再执行。报告中使用的交易假设未经生产确认。
 
 ## 使用
 

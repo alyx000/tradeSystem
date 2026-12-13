@@ -4,6 +4,8 @@
 
 ## 调用
 
+每次涉及报告读写时单独解析[本机报告目录](scorecard.md#固定看板)，配置无效不阻断其他 API 启动。该设置不开放给 HTTP 入参。实验和成绩归档后，CLI 回执可用 `view_errors` 单列派生查看页刷新失败，工作台新建实验成功时若列表未刷新，HTTP 201 回执另含 `view_errors`，只允许固定值 `experiments.html`。归档详情与原状态保持不变。
+
 | Method | URI | 说明 |
 | --- | --- | --- |
 | GET | `/api/backtest/strategies` | 已注册策略、版本、阶段和本机依赖 |

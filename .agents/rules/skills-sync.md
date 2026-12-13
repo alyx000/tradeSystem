@@ -208,7 +208,7 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 - `scripts/db/cli.py` — CLI 子命令定义
 - `scripts/db/migrate.py` / `scripts/db/schema.py` — schema 版本、显式迁移门禁与唯一索引契约
 - `scripts/main.py` — 顶层命令注册（pre/post/schedule 等）
-- `scripts/cli/backtest.py`、`backtest`、`scripts/backtest/`、`/api/backtest/` 与 `web/src/pages/BacktestWorkbench.tsx` — `market-tasks`、[回测协议](../../docs/backtest/README.md)、`test_cli_smoke.py` 及 `scripts/tests/backtest`。核对 JSON 限长、重复键、模式默认值、本次回执、归档版本、时点、本机访问、禁推和禁写业务数据。改动 `backtest scorecard`、`/api/backtest/scorecards`、`/api/backtest/scorecards/{score_id}` 或 `/api/backtest/scorecards/{score_id}/report` 时，同步核对归档全量验签、环境可见性、日期与时槽、名单缺口和页面脚本限制。
+- `scripts/cli/backtest.py`、`backtest`、`scripts/backtest/`、`/api/backtest/` 与 `web/src/pages/BacktestWorkbench.tsx` — `market-tasks`、[回测协议](../../docs/backtest/README.md)、`test_cli_smoke.py` 及 `scripts/tests/backtest`。核对 JSON 限长、重复键、模式默认值、本次回执、归档版本、时点、本机访问、禁推和禁写业务数据。改动 `backtest scorecard`、`/api/backtest/scorecards`、`/api/backtest/scorecards/{score_id}` 或 `/api/backtest/scorecards/{score_id}/report` 时，同步核对归档全量验签、环境可见性、日期与时槽、名单缺口和页面脚本限制。固定查看入口与策略目录改动须同步检查报告目标、标准成绩选择、派生页失败回执、模型接入说明及 `test_report_home.py`。
 - `scripts/analyzers/low_price_effect.py` / `scripts/collectors/market.py` / `scripts/generators/report.py` — 标准盘后低价股赚钱效应的价格分档、样本剔除、覆盖硬门、状态语义、YAML 与报告契约
 - `scripts/cli/low_price_effect.py` / `scripts/services/low_price_effect_history.py` — 低价股历史补采、既有盘后信封原子更新、SQLite 双写、降级保护与趋势图断线契约
 - `scripts/cli/emotion_leader.py` / `scripts/services/emotion_leader/*.py` — 连板启动、情绪核心晋级、前复权生命周期统计、波段判断、归档、打开高度节点联动与三档运行语义
