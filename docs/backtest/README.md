@@ -42,7 +42,7 @@ cp scripts/backtest/requirements.txt "$research/research-requirements.txt"
 scripts/project-python -B scripts/main.py backtest list --json
 ```
 
-`scripts/project-python` 仅为 `scripts/main.py backtest list|inspect|run|optimize|compare` 与已列明的独立回测工具使用这套环境。支持常规调用和 `-B` 前缀。未安装时仍使用原有依赖。启用后，若解释器缺失、基础版本指纹或研究清单不一致，研究命令会报错。移开独立环境的 `research-requirements.txt` 可停用切换。通用 API 保持标准环境，查看需 PyArrow 的组合明细或创建实验时用[独立工作台](#工作台与-http)。
+`scripts/project-python` 仅为 `scripts/main.py backtest list|inspect|run|optimize|compare` 与独立工作台、对账工具（`backtest_workbench.py` 和 `backtest_verify.py`）使用这套环境。历史选型及缓存基准另需[选型环境](selection.md)，不在日常入口内。相对路径从项目根目录运行。支持常规调用和 `-B` 前缀。未安装时仍使用原有依赖。启用后，若解释器或虚拟环境配置缺失、基础版本指纹、基础清单或研究清单不一致，研究命令会报错。移开独立环境的 `research-requirements.txt` 可停用切换。通用 API 保持标准环境，查看需 PyArrow 的组合明细或创建实验时用[独立工作台](#工作台与-http)。
 
 数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读当前项目。输出固定写在当前项目的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
 

@@ -13,12 +13,15 @@ fi
 uses_backtest_research() {
     if [ "${1:-}" = "-B" ]; then shift; fi
     entry=${1:-}
-    entry=${entry#"$root/"}
+    case "$entry" in
+        "$root/"*) entry=${entry#"$root/"} ;;
+        *) [ "${PWD:-}" = "$root" ] || return 1 ;;
+    esac
     case "${entry#./}" in
         scripts/main.py)
             [ "${2:-}" = backtest ] || return 1
             case "${3:-}" in list|inspect|run|optimize|compare) return 0 ;; esac ;;
-        scripts/tools/backtest_workbench.py|scripts/tools/backtest_verify.py|scripts/tools/backtest_audit.py|scripts/tools/backtest_benchmark.py|scripts/tools/backtest_cache_benchmark.py) return 0 ;;
+        scripts/tools/backtest_workbench.py|scripts/tools/backtest_verify.py) return 0 ;;
     esac
     return 1
 }
@@ -31,6 +34,8 @@ if [ -L "$runtime/current" ]; then
         research="$runtime/backtest"
         if uses_backtest_research "$@" && [ -f "$research/research-requirements.txt" ]; then
             if [ -L "$research" ] || [ -L "$research/bin" ] || [ ! -x "$research/bin/python" ] ||
+                [ -L "$research/pyvenv.cfg" ] || [ ! -f "$research/pyvenv.cfg" ] || \
+                ! cmp -s "$root/scripts/requirements.txt" "$env_dir/requirements.txt" || \
                 ! cmp -s "$env_dir/.requirements-sha256" "$research/.requirements-sha256" ||
                 ! cmp -s "$root/scripts/backtest/requirements.txt" "$research/research-requirements.txt"; then
                 echo "[运行环境] 独立回测环境缺失或依赖有变化，请按 docs/backtest/README.md 重新核验。" >&2
