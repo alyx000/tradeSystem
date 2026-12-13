@@ -757,19 +757,18 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.board-break.plist
 
 ### 策略成绩单收尾步骤
 
-[策略成绩单](../../docs/backtest/scorecard.md)复用上述工作日 23:20 入口。没有新 plist、二次调度、补发、定时参数变更或业务库写入。原扫描按原环境、发送策略和状态退出。只有服务标识为 `com.alyx.tradesystem.no-new-low`、无手工参数、上海时间 23:20 至 23:59 启动且有本机版本文件时，才在扫描退出后调用 `scorecard_after_close.py`。若原扫描收到终止信号则不再启动。先记录扫描开始日，跨午夜仍按原日期查 SSE 开放日及报告时点。
+[策略成绩单](../../docs/backtest/scorecard.md)复用工作日 23:20 的 `com.alyx.tradesystem.no-new-low`。保留原 plist、原扫描参数、原推送策略和退出码。启动时固定服务标识和上海时间，只有原服务、无手工参数、23:20 至 23:59 启动且扫描未被信号中止，才会继续。手动补跑、系统休眠及错过时窗均不补发。
 
-运行代码来自同仓、干净且指定提交的 `$HOME/.codex/worktrees/<名称>/tradeSystem`。生产侧只需已审查的 `no-new-low-runner.sh`、`scorecard_after_close.py`、项目标准解释器以及本机版本文件。版本文件 `.runtime/backtest-scorecard.pin` 为一行“工作树名称、一个空格、完整的 40 位提交号”，不包括分支前缀和路径。该文件不入库。它及所在目录由运行用户所有，不允许组或其他用户写入，不可为软链接。版本文件建议为 0600。更新需核对工作树与提交，未审查修改会阻止计分。无版本文件时原任务照常执行。
+1. `scorecard_after_close.py` 只使用主项目 `/Users/alyx/tradeSystem` 的代码、解释器、数据与输出目录。要求主仓目录及入口归运行用户所有，不允许组或其他用户写入，不用软链接替换入口。版本指针和共享目录标记已停用。运行版本按本次归档指纹核对。仅离线计分进程清空继承环境，固定 `backtest scorecard --lookback 36 --input-by launchd --no-push --json`。最长 600 秒，超时或取消回收独立进程组。休市跳过，跨日只核原事实日。
+2. 日报由主项目 `scripts/automations/scorecard_dingtalk.py` 单独发送。仅显式启用时接收本轮标准 JSON，核验服务标识、同日时窗、请求者、SSE 日历、模型目录及归档摘要。计分返回 3 时仍需有有效的同日标准归档，按真实缺口汇报。无有效回执绝不取旧报告。计分 CLI、API、模拟组合和手工回放都不发送。
+3. 启用需本机用户所有的空普通文件 `.runtime/backtest-scorecard.dingtalk`，权限建议 0600。沿用原任务的钉钉机器人环境变量。投递子进程只保留钉钉凭据和必需的运行环境，行情、模型令牌与代理不转交。停发时将文件改名为 `backtest-scorecard.dingtalk.disabled`，保留本地日更。无需更改或重载服务。
+4. 核对 `/tmp/tradesystem-no-new-low.log` 中的 `scorecard`、`view_errors`、日期、覆盖和 `data/reports/backtest/scorecards/` 下的对应清单。按日排他创建 `data/reports/backtest/dingtalk/YYYY-MM-DD.json`，记录成绩 ID、正文摘要、时间与状态。`sent` 表示钉钉接口确认，`sending` 表示开始后尚未确认，`failed` 表示未获成功回执。重复运行不重发，送达不明先核查。`skipped`、`unconfigured` 等跳过原因查运行日志。原扫描返回值不代表摘要送达。
 
-仅成绩单进程清空继承环境，使用原仓的 `scripts/project-python`，切到独立工作树，固定 36 个开放日、`--input-by launchd --no-push`。计分最长 600 秒，超时或收到取消信号时回收独立进程组。原扫描退出码不会被计分状态覆盖。核查 `/tmp/tradesystem-no-new-low.log` 的 `scorecard` 行、JSON 中的日期和文件名，以及目标工作树 `data/reports/backtest/scorecards/` 的清单和文件摘要。返回 3 需核对缺口，不能只看外层退出码。
-
-人工验证只从原仓直接运行收尾脚本。这个命令以 `USER` 计入研究请求者，跳过原扫描及发送。日期按实际待验证的开放日替换。不要为了验证成绩单触发原推送任务。
+手工验证只运行主项目的收尾入口。用实际日期替换示例，不触发原扫描或钉钉。
 
 ```sh
 scripts/project-python -I -B deploy/launchd/scorecard_after_close.py 2026-12-11 USER
 ```
-
-停用时将本机 `.runtime/backtest-scorecard.pin` 改名为 `backtest-scorecard.pin.disabled`。保留已归档版本，不需要卸载或重载原服务。若设备休眠、服务被停用或原任务未启动，成绩单也不会自行补跑。
 
 ## 低位换手再突破观察（工作日 20:45）
 

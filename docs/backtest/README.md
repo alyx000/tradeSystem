@@ -6,7 +6,7 @@
 
 [操作、选股目录和指标定义](scorecard.md) · [真实样本、环境对照和局限](score-validation.md) · [实施计划](score-plan.md)
 
-从[固定看板](scorecard.md#固定看板)进入。打开本机 `data/reports/backtest/dashboard.html` 直达最新标准日更，点“历史日期”看单份归档。27 个策略含原归档、按原规则重算的独立版本。用 36 个 SSE 开放日跟踪 T+1、T+3、T+5，支持严格覆盖、分月和逐日剔除对照。每次按事实日留存，独立成绩单无需安装组合回测库。
+交易日晚间由主项目生成成绩，钉钉只发[当日摘要](scorecard.md#钉钉日报)。需要明细时从[固定看板](scorecard.md#固定看板)进入。打开本机 `data/reports/backtest/dashboard.html` 直达最新标准日更，点“历史日期”看单份归档。27 个策略含原归档、按原规则重算的独立版本。用 36 个 SSE 开放日跟踪 T+1、T+3、T+5，支持严格覆盖、分月和逐日剔除对照。每次按事实日留存，独立成绩单无需安装组合回测库。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
@@ -22,11 +22,11 @@ scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 -
 | 新增策略与字段 | [策略开发指南](strategy-guide.md) · [API 和字段](api.md) |
 | 审查与处置 | [独立代码审查记录](review.md) |
 
-原实验、交付版回放、诊断和验证资料都只在本机。第一阶段的 24 份实验、净值和验证记录保存在原交付工作树的 `data/reports/backtest/index.html`。普通开发工作树独立存放。经本机选择和验签后，已交付实验也可在主目录看板查看。每个实验都可从自己的 `config.json` 再执行。报告中使用的交易假设未经生产确认。
+历史实验、诊断和验证资料都只在本机。已验档案从主项目的 [回测实验](../../data/reports/backtest/experiments.html) 打开。各实验可用自己的 `config.json` 再执行，原件不覆盖。实验中的交易假设只用于研究。
 
 ## 使用
 
-在隔离工作树中运行。系统 Python、生产 `scripts/requirements.txt` 和业务数据库均无需更改。[选型报告](selection.md)载有各引擎许可限制。以下命令限本地研究。
+只有运行组合实验时才需要以下额外研究依赖，单独准备隔离的研究环境。日更、查看看板和摘要推送都使用主项目原有环境。系统 Python、生产 `scripts/requirements.txt` 和业务数据库均无需更改。[选型报告](selection.md)载有各引擎许可限制。以下命令限本地研究。
 
 ```sh
 make bootstrap-python
@@ -35,7 +35,7 @@ uv pip check --python .runtime/python/current/bin/python
 scripts/project-python -B scripts/main.py backtest list --json
 ```
 
-数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读本工作树。输出固定写在执行工作树的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
+数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读当前项目。输出固定写在当前项目的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest inspect --strategy board-break --start 2026-11-15 --end 2026-12-11 --source-root /Users/alyx/tradeSystem --json
@@ -77,7 +77,7 @@ scripts/project-python -B scripts/main.py backtest run --strategy daily-leaders 
 
 ## 工作台与 HTTP
 
-已有 React 路由 `/backtest`，FastAPI 统一挂接至 `/api/backtest`。独立工作树若不启动全部业务，可在项目根目录运行以下命令，访问 [本机工作台](http://127.0.0.1:8765/backtest)。该预览只注册回测能力，停止服务用 Ctrl+C。
+已有 React 路由 `/backtest`，FastAPI 统一挂接至 `/api/backtest`。若只看回测工作台，可在项目根目录运行以下命令，访问 [本机工作台](http://127.0.0.1:8765/backtest)。该预览只注册回测能力，停止服务用 Ctrl+C。
 
 ```sh
 npm ci --prefix web --ignore-scripts --no-audit --no-fund
