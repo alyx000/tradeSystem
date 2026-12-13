@@ -224,6 +224,107 @@ def test_daily_leaders_proposal_integrity(source, bad):
         assert not b.signals and b.batches and not b.batches[0]["verified"]
 
 
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("front", 1),
+        ("other_three", 0),
+        ("zero", 0),
+        ("mismatch", None),
+        ("duplicate", None),
+        ("unknown_height", None),
+        ("unverified_second", None),
+        ("unverified_third", None),
+        ("conflicting_legacy", None),
+        ("missing_price", 1),
+        ("source_failed", None),
+        ("partial", None),
+        ("wrong_date", None),
+        ("late", None),
+    ],
+)
+def test_two_to_three_uses_next_open_close_and_same_codes(source, case, expected):
+    from backtest.scorecard.build import _score_day
+
+    # 周五的原名单只有 A。周一的另一只三板和 A 的正收益都不能代替晋级。
+    before, after = DAYS[1:3]
+    selected = [
+        {
+            "strategy": "emotion-leader",
+            "stage": "post-emotion",
+            "code": A,
+            "returns": {"1": 0.10, "3": None, "5": None},
+        }
+    ]
+    other = {"code": "600003.SH", "name": "其他", "limit_times": 3}
+    item = {"code": A, "name": "示例", "limit_times": 3}
+    rows = [other, item]
+    block = {"_source": "tushare:limit_list_d", "stocks": rows}
+    if case == "other_three":
+        rows.pop()
+    elif case == "zero":
+        rows.clear()
+    elif case == "mismatch":
+        item["limit_times"] = 4
+    elif case == "duplicate":
+        rows.append(item)
+    elif case == "unknown_height":
+        del item["limit_times"]
+    elif case == "unverified_third":
+        item["limit_times_verified"] = False
+    elif case == "conflicting_legacy":
+        item["limit_stat"] = "1/1"
+    elif case == "missing_price":
+        selected[0]["returns"]["1"] = None
+    elif case == "source_failed":
+        block["status"] = "source_failed"
+    elif case == "partial":
+        block["_status"] = "partial"
+    elif case == "wrong_date":
+        block["trade_date"] = before
+    block["count"] = len(rows)
+    base = {
+        "_source": "tushare:limit_list_d",
+        "stocks": [
+            {
+                "code": A,
+                "name": "示例",
+                "limit_times": 2,
+                "limit_times_verified": case != "unverified_second",
+            }
+        ],
+        "count": 1,
+    }
+    with sqlite3.connect(source / "data/trade.db") as db:
+        for day, section in ((before, base), (after, block)):
+            raw = json.loads(
+                db.execute(
+                    "SELECT raw_data FROM daily_market WHERE date=?", (day,)
+                ).fetchone()[0]
+            )
+            raw["raw_data"]["limit_up"] = section
+            db.execute(
+                "UPDATE daily_market SET raw_data=? WHERE date=?",
+                (json.dumps(raw), day),
+            )
+    asof = local(after, "19:00" if case == "late" else "23:20")
+    with Market(source, before, after) as m:
+        meta = {"day": before, "n": 1}
+        h = _score_day(m, meta, selected, asof)["horizons"]
+        assert h["1"]["promoted_to_three"] == expected
+        assert h["1"]["end"] == after
+        assert h["1"]["wins"] == (None if case == "missing_price" else 1)
+        assert "promoted_to_three" not in h["3"]
+        assert (f"two_to_three:{after}" in m.gaps) == (expected is None)
+        if expected is not None:
+            assert f"sqlite:daily_market:limit_up:{after}" in m.inputs
+        selected[0].update(strategy="trend-leader", stage="post-trend")
+        assert (
+            "promoted_to_three"
+            not in _score_day(m, meta, selected, asof)["horizons"]["1"]
+        )
+
+
 def test_emotion_checks_contemporaneous_limit_chain_and_last_write(source):
     day = DAYS[1]
     r = {

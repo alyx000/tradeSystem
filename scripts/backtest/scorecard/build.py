@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 
 from ..data.calendar import stamp
+from ..data.sources import INVALID
 from ..registry import strategy
 from ..reports.formatting import SLOT
+from ..strategies.post_sources import verified_limit_count
 from .context import BUCKETS, environment
 from .metrics import HORIZONS, SCOPES, aggregate, daily, feedback, slice_stats
 
@@ -141,6 +143,18 @@ def _sample(m, s, asof):
     )
 
 
+def _promoted_to_three(m, day, end, selected, asof):
+    """只追踪原名单。涨幅和核心标签都不能证明收盘三板。"""
+    try:
+        codes = {s["code"] for s in selected}
+        if verified_limit_count(m, day, codes, 2, asof) != len(selected):
+            raise ValueError("二板原名单与收盘涨停榜不一致")
+        return verified_limit_count(m, end, codes, 3, asof)
+    except INVALID as exc:
+        m.missing(f"two_to_three:{end}", exc)
+        return None
+
+
 def _score_day(m, meta, selected, asof):
     if meta["n"] is None:
         return meta
@@ -155,6 +169,16 @@ def _score_day(m, meta, selected, asof):
             _benchmark(m, d, h, asof) if selected else None,
         )
         horizons[k]["end"] = m.shift(d, h)
+    next_day = horizons["1"]["end"]
+    if (
+        next_day
+        and selected
+        and selected[0]["strategy"] == "emotion-leader"
+        and selected[0]["stage"] == "post-emotion"
+    ):
+        horizons["1"]["promoted_to_three"] = _promoted_to_three(
+            m, d, next_day, selected, asof
+        )
     return {**meta, "n": len(selected), "horizons": horizons}
 
 

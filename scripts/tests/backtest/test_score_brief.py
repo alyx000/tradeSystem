@@ -67,6 +67,57 @@ def test_report_summarizes_actual_lists_without_replays_or_pk_duplicates():
     assert len(copy) < 370
 
 
+def second_board():
+    item = row("post-emotion", 6, 5, 0.0596)
+    item["strategy"] = "emotion-leader"
+    return item
+
+
+@pytest.mark.parametrize("count", [3, 0, None])
+def test_second_board_shows_gains_and_promotion_separately(count):
+    item = second_board()
+    part = item["daily"][0]["horizons"]["1"]
+    part["promoted_to_three"] = count
+    text = render_brief(document(item))
+    assert "昨日二板股今日表现" in text and "新增二连板" not in text
+    assert "入选 6 只，5 只上涨，平均 **+5.96%**" in text
+    assert text.count("二进三晋级率") == 1
+    if count is None:
+        assert "二进三晋级率未核实" in text and "0/6" not in text
+    else:
+        assert f"二进三晋级率 **{count / 6:.1%}**（{count}/6）" in text
+
+
+def test_promotion_rounds_half_up_like_the_dashboard():
+    item = row("post-emotion", 16, 3, -0.02)
+    item["strategy"] = "emotion-leader"
+    item["daily"][0]["horizons"]["1"]["promoted_to_three"] = 1
+    assert "二进三晋级率 **6.3%**（1/16）" in render_brief(document(item))
+
+
+def test_promotion_respects_ranking_and_older_archives():
+    item = second_board()
+    assert "二进三晋级率未核实" in render_brief(document(item))
+    others = [
+        row("tail", 7, 5, 0.09),
+        row("no-new-low", 7, 4, 0.08),
+        row("tgb-wide-range", 6, 2, -0.02),
+        row("volume-buildup", 7, 3, -0.01),
+    ]
+    text = render_brief(document(item, *others))
+    assert "二进三" not in text and text.count("\n- ") == 4
+    item["origin"] = "recomputed"
+    assert "二进三" not in render_brief(document(item))
+
+
+@pytest.mark.parametrize("bad", [-1, 7, True, "3", 1.5])
+def test_promotion_rejects_invalid_counts(bad):
+    item = second_board()
+    item["daily"][0]["horizons"]["1"]["promoted_to_three"] = bad
+    with pytest.raises(ValueError):
+        render_brief(document(item))
+
+
 def test_no_ranking_for_tiny_samples_and_no_invented_zero():
     one = row("volume-buildup", 1, 0, 0)
     text = render_brief(document(one))
