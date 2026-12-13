@@ -411,7 +411,7 @@ def main():
         parser.error('须提供请求者和任务归档目录')
     path = cohorts.archived_recent(run, {})
     _, full = prepare(run, args.input_by, path)
-    _, short = prepare_card(run, full, args.input_by)
+    _, short = prepare_card(run, full, args.input_by, preview=True)
     info = dict(date=run.name, status='verified_preview', full_report=full,
                 mobile=full[:-len('.full.md')] + '.mobile.md', **short)
     print(json.dumps(info, ensure_ascii=False))

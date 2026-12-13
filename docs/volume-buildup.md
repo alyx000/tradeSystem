@@ -2,22 +2,34 @@
 
 2026-11-17 用户确认回看最近 5 个交易日，并允许 A 阶段第三根为高低点同时上移的阴线。规则版本：`recent-five-raised-range-hs-no-limit-down-2026-11-17`。
 
-## 2026-12-06 手机短卡与完整报告
+## 2026-12-13 钉钉短卡与量能跟踪
 
-钉钉消息开头列当日持续堆量和涨停后缩量的数量，近五日仅历史命中以数量呈现。最多点名三只。A 组分别展示可比候选中 5 日均量放大倍数相对其申万二级中位数最高者，以及连续单日成交量达到各自此前 20 日均量 2 倍最久者。同股合并，并列时显示数量。B 组有命中时展示最近涨停事件的回调量。样本不足、资格待核和旧 B 结构变化按实际覆盖披露。
+筛选条件不变。首屏分三行列当日 A 组的三日成交量递增只数、其中连续至少两日达 2 倍只数和 B 组的涨停后缩量只数。日量倍数为当天成交量除以各自此前 20 个开放日均量，连续天数最多核 10 日，达到上限标“至少”。统一使用最近 30 个 SSE 开放日，缺日、无效量和重复日期留缺。
+
+- 当日最多点名三只。A 组分别展示 5 日量倍数相对申万二级中位数最高者和连续达 2 倍最久者，附板内排名和持续天数。同股合并，并列列数量。B 组展示最近涨停事件的回调量。
+- 同一申万二级有至少两只 A 组股票时，列出命中最多的板块和占 A 组的比例，另列可比成分股的 5 日量倍数中位数。5 日量倍数为最近 5 日均量除以此前 20 日均量。并列板块列数量，未分类单独保留。
+- 近 5 个开放日中仅历史命中且今日已核验不满足的股票，列总数和当日日量仍达 2 倍的只数。从达标者中选日量倍数前两只和连续最久者，重合时按日量倍数补至最多三只。箭头比较原始成交量与上一开放日的变化。历史 B 结构失效和待核标记继续保留。
+- 上期只取严格上一开放日已核验短卡点名的 A 股，报告连续放量中断情况。退出 A 组本身不代表放量中断。上期文案失败时，仅可从唯一、已确认送达且绑定同一归档的授权预览恢复重点。证据不全时列待核。
+- 反重力只在程序核验后的等义短句中选词。新文案生成失败或返回不合规时整份丢弃，使用已验证的固定模板，记录 `verified_template` 和失败类别。已有缓存漂移、事实、日期或摘要验证异常时停止发送。行情和行业部分覆盖继续显示。
 
 完整报告保留两个阶段的逐股名单、五日历史、同板块量能持续性对照，以及可核验的首次命中后 1／3／5 个开放日的同业相对涨幅和最大回撤。筛选口径沿用下节，阈值尚未回测。
 
 仓库中的 `tools.volume_buildup` 使用已经采集和验证的研究底稿。当天的严格版底稿与验证须由同一版代码生成。以下命令从仓库根目录运行，`DAY` 为北京时间今天的开放日，且当日行情已归档。
 
 ```sh
-RUN="data/reports/volume-buildup/runs/${DAY}"
-PYTHONPATH=scripts python3 -m tools.volume_buildup.enrich --run-dir "$RUN" --input-by codex_automation
-PYTHONPATH=scripts python3 -m tools.volume_buildup.verify_enriched --run-dir "$RUN" --input-by codex_automation
-PYTHONPATH=scripts python3 -m tools.volume_buildup.deliver_enriched --run-dir "$RUN" --input-by codex_automation
+(
+  cd scripts || exit 1
+  RUN="../data/reports/volume-buildup/runs/${DAY}"
+  ./project-python -B -m tools.volume_buildup.enrich --run-dir "$RUN" --input-by codex_automation &&
+  ./project-python -B -m tools.volume_buildup.verify_enriched --run-dir "$RUN" --input-by codex_automation &&
+  ./project-python -B -m tools.volume_buildup.deliver_enriched --run-dir "$RUN" --input-by codex_automation &&
+  ./project-python -B -m tools.volume_buildup.audit_tracking --run-dir "$RUN" --input-by codex_automation
+)
 ```
 
-核对返回的 `phone_card`、`phone_card_validation` 和 `full_report` 后，经授权的发送在最后一条命令追加 `--send`。按当日正文 SHA 去重。同一短稿对应不同报告版时，已发记录保留原完整报告的摘要。短卡与逐股明细均归档，合并日回执可同时绑定两者。旧日用 `tools.volume_buildup.final_comparison` 做本地预览，参数为 `--run-dir` 与 `--input-by`。其中 `phone_card` 是短卡正文，`mobile` 是完整逐股明细。程序从本机可信归档读取输入，提交仓库里的源代码本身不会配置调度或记录凭据。
+准备阶段保存 `enhanced-v2/delivery-prepared.json`。核对 `phone_card`、`phone_card_validation` 和 `full_report` 后，经授权的当日发送在上面的 `deliver_enriched` 命令追加 `--send`。发送时锁内复核准备稿、证据及文案，按当日事实和正文摘要去重。送达未知时禁止重发。再用上面的 `audit_tracking` 命令追加 `--finalize`，合并真实发送回执、历史跟踪、完整名单和文案来源。送达未确认时只保存独立失败快照，保留原始证据。
+
+历史本地预览用 `tools.volume_buildup.final_comparison`，同样传入 `--run-dir` 与 `--input-by`。预览使用固定措辞，不调用模型或发送消息。程序从本机可信归档读取输入，源代码不含调度配置、凭据、历史报告或一次性发送脚本。
 
 ## 2026-11-17 筛选口径与旧版展示
 
