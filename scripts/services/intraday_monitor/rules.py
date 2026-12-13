@@ -1518,6 +1518,26 @@ STAR50_GAP_FILL_1246_39_20261127 = MonitorRule(
 )
 
 
+ANJING_TOUCH_WEEKLY_MA5_20261214_20270313 = MonitorRule(
+    rule_id="anjing-touch-weekly-ma5-20261214-20270313",
+    instrument_name="安井食品", code="603345.SH",
+    threshold=None, direction="below", inclusive=True, emit_on_initial_match=True,
+    action_label="触及或跌破", valid_from=date(2026, 12, 14), valid_until=date(2027, 3, 13),
+    value_label="价格", value_unit="元", threshold_mode="intraday_ma", threshold_window=5,
+    threshold_period="week", threshold_provider="tushare", threshold_label="动态前复权5周均线",
+)
+
+
+ANJING_TOUCH_MONTHLY_MA5_20261214_20270313 = MonitorRule(
+    rule_id="anjing-touch-monthly-ma5-20261214-20270313",
+    instrument_name="安井食品", code="603345.SH",
+    threshold=None, direction="below", inclusive=True, emit_on_initial_match=True,
+    action_label="触及或跌破", valid_from=date(2026, 12, 14), valid_until=date(2027, 3, 13),
+    value_label="价格", value_unit="元", threshold_mode="intraday_ma", threshold_window=5,
+    threshold_period="month", threshold_provider="tushare", threshold_label="动态前复权5月均线",
+)
+
+
 # 长期规则保留上证指数站上 3955；历史个股规则不再启用。
 # 动态涨停价与前收盘均线能力由 MonitorRule.threshold_mode 统一扩展。
 # 科创50 1700 与凯莱英 172.26 临时规则覆盖 8 月 21 日与 24 日两个
@@ -1592,6 +1612,8 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     BABI_TOUCH_MA250_20261208_14,
     GRINM_MATERIALS_NEAR_MA30_20261208_10,
     STAR50_DESCENDING_CLOSE_20261209_11,
+    ANJING_TOUCH_WEEKLY_MA5_20261214_20270313,
+    ANJING_TOUCH_MONTHLY_MA5_20261214_20270313,
 )
 
 
