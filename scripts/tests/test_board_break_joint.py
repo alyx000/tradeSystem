@@ -207,3 +207,67 @@ def test_no_cross_source_price_comparison():
     assert '-1.20%→+2.10%' in mobile_brief._opening_moves(current,cards)[0]
     current['opening_comparison']['changes']=[{'code':CODE}]
     assert not mobile_brief._opening_moves(current,cards)
+
+
+@pytest.mark.parametrize('stage', ['open-review-5m', 'open-review', 'tail'])
+def test_live_astra_high_requests_through_verified_copy(monkeypatch, stage):
+    """在 HTTP 边界核对三次请求，文案只有经原批证据复验后才能采用。"""
+    from types import SimpleNamespace
+
+    r = source(stage)
+    r['mode'] = r['model_input']['mode'] = 'live'
+    second = deepcopy(r['candidates'][0])
+    second.update(code='600101.SH', name='乙样本')
+    for i, bar in enumerate(second['minute']['rows']):
+        price = 10 - i * .001
+        bar.update(open=price, close=price, high=price+.01, low=price-.01, amount=bar['vol']*price)
+    second['minute']['raw_sha256'] = data.digest(second['minute']['rows'])
+    r['candidates'].append(second)
+    r['candidate_count'] = 2
+    if 'parent' in r:
+        r['parent']['candidate_codes'].append(second['code'])
+        r['parent']['selected_codes'] = []
+    if stage == 'open-review':
+        r['opening_comparison'] = dict(status='complete', compared=10, changes=[], gaps=[],
+            ranks=[dict(name=s['name'], before=2-i, after=1+i) for i, s in enumerate(r['candidates'])])
+    calls = []
+
+    def post(url, **kwargs):
+        body = kwargs['json']
+        assert body['model'] == 'gpt-6.3-astra' and body['reasoning'] == {'effort': 'high'}
+        assert body['store'] is False and 'tools' not in body
+        prompt = body['input']
+        assert '私人内容' not in prompt
+        if not calls:
+            facts = json.loads(prompt.split('输入证据：')[1])
+            assert facts['scores'] == [[1, 1, 0], [2, 0, 0]]
+            text = json.dumps(dict(evidence_sha256=facts['evidence_sha256'],
+                                   ranks=[dict(id=1, rank=1), dict(id=2, rank=2)]))
+        elif len(calls) == 1:
+            obj = reply(r)
+            obj['candidates'][0]['reason'] = '承接较稳，仍需看均价能否守住。'
+            obj['candidates'].append(dict(code=second['code'], assessment='不纳入',
+                                          reason='走势偏弱，留意承接能否修复。', front_quote=''))
+            text = json.dumps(obj)
+        else:
+            facts = json.loads(prompt.split('\n\n', 1)[1])
+            assert '测试股是前排' not in prompt
+            assert [row['名次'] for row in facts['PK名次']] == [1, 2]
+            text = '\n'.join(['环境谨慎，数值候选2只，正式观察0只，PK 1场。',
+                              *facts['补充事实'], *facts['数据缺口'],
+                              '第1名 测试股（600100.SH）1胜0负，胜乙样本（量价承接与走势均占优），不纳入。',
+                              '第2名 乙样本（600101.SH）0胜1负，负于测试股（量价承接与走势均占优），不纳入。'])
+        calls.append('text' in body)
+        message = dict(type='message', status='completed', content=[dict(type='output_text', text=text)])
+        return SimpleNamespace(status_code=200, json=lambda: dict(
+            model=body['model'], status='completed', output=[message]))
+
+    monkeypatch.setenv('OPENAI_API_KEY', 'test')
+    monkeypatch.setattr(astra_api.api.requests, 'post', post)
+    monkeypatch.setattr(astra_api, 'generate', lambda prompt, **kw: astra_api._request(
+        prompt, timeout=kw['timeout'], schema=kw.get('schema')))
+    r['pk'] = pk.run_model(pk_evidence.build_evidence(r))
+    r['evaluation'] = joint.evaluate(r, 60)
+    pages, audit = final_copy.generate(r, 60)
+    assert calls == [True, True, False]
+    assert pages and audit['status'] == 'complete' and audit['source'] == 'astra'
