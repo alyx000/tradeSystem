@@ -369,6 +369,24 @@ describe('本地回测工作台', () => {
     })
   })
 
+  it('原档保存成功后单独提示列表异常，无需重复计算', async () => {
+    const existing = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
+      opt?.method === 'POST'
+        ? json({ ...signal, view_errors: ['experiments.html'] }, 201)
+        : existing(url, opt),
+    )
+    renderPage()
+    await screen.findByText('-7.23%')
+    fireEvent.click(screen.getByRole('button', { name: /新建实验/ }))
+    const form = screen.getByRole('form', { name: '新建回测' })
+    fireEvent.click(within(form).getByRole('button', { name: '运行并归档' }))
+    expect(await screen.findByText(/本机看板的实验列表未刷新/)).toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([, opt]) => opt?.method === 'POST')).toHaveLength(1)
+    fireEvent.change(screen.getByLabelText('实验记录'), { target: { value: id } })
+    expect(screen.queryByText(/本机看板的实验列表未刷新/)).toBeNull()
+  })
+
   it('展示组合状态、覆盖缺口、分组和成交明细', async () => {
     renderPage()
     expect(await screen.findByText('-7.23%')).toBeInTheDocument()

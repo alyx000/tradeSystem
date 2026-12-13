@@ -118,14 +118,14 @@ def catalog():
 def scorecards(limit: Annotated[int, Query(ge=1, le=100)] = 30):
     """只读最近档案，每个候选包的四份文件都通过校验后才可见。"""
     try:
-        return score_store.history(archive.OUTPUT, limit)
+        return score_store.history(archive.destination(), limit)
     except (OSError, ValueError) as exc:
         raise HTTPException(409, "本地成绩目录不可用") from exc
 
 
 def _score_file(score_id: str, name: str):
     try:
-        return score_store.read(archive.OUTPUT, score_id, name)
+        return score_store.read(archive.destination(), score_id, name)
     except (OSError, ValueError) as exc:
         raise HTTPException(404, "未找到通过完整校验的本地成绩单") from exc
 
@@ -184,7 +184,7 @@ def score_page(score_id: str):
 @router.get("/runs")
 def history(limit: Annotated[int, Query(ge=1, le=500)] = 50):
     try:
-        return archive.list_runs(archive.OUTPUT, limit)
+        return archive.list_runs(archive.destination(), limit)
     except (OSError, ValueError) as exc:
         raise HTTPException(409, "本地回测目录不可用") from exc
 
@@ -192,14 +192,14 @@ def history(limit: Annotated[int, Query(ge=1, le=500)] = 50):
 @router.get("/compare")
 def compare(runs: Annotated[list[str], Query(min_length=2, max_length=12)]):
     try:
-        return archive.compare(archive.OUTPUT, runs)
+        return archive.compare(archive.destination(), runs)
     except (OSError, ValueError) as exc:
         raise HTTPException(422, "请选取 2 至 12 个不同且能通过文件校验的实验") from exc
 
 
 def _verified(run_id):
     try:
-        run = archive.load(archive.OUTPUT, run_id)
+        run = archive.load(archive.destination(), run_id)
     except (ValueError, OSError) as exc:
         raise HTTPException(404, "未找到通过完整校验的本地实验") from exc
     if archive.summary_for(run.manifest)["status"] == "superseded":
@@ -249,7 +249,8 @@ def _worker(source, body):
         "--json",
     ]
     try:
-        before = archive.existing_ids(archive.OUTPUT)
+        output = archive.destination()
+        before = archive.existing_ids(output)
         result = invoke(
             argv,
             cwd=archive.ROOT,
@@ -278,7 +279,7 @@ def _worker(source, body):
             raise HTTPException(422, detail[:160])
         if payload["run_id"] in before:
             raise ValueError("工作进程返回既有记录")
-        run = archive.load(archive.OUTPUT, payload["run_id"])
+        run = archive.load(output, payload["run_id"])
         summary = archive.summary_for(run.manifest)
         if (
             payload.get("local_only") is not True
@@ -291,6 +292,10 @@ def _worker(source, body):
             or summary["status"] == "superseded"
         ):
             raise ValueError("实验回执与请求不符")
+        # 只传固定展示页名，忽略工作进程的其他路径或附带文本。
+        failed_views = payload.get("view_errors")
+        if isinstance(failed_views, list) and "experiments.html" in failed_views:
+            return {**summary, "view_errors": ["experiments.html"]}
         return summary
     except TimeoutExpired as exc:
         raise HTTPException(504, "计算超时，请核对实验记录后缩小范围") from exc

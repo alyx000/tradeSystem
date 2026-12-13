@@ -339,6 +339,9 @@ export default function BacktestWorkbench() {
         </div>
       </div>
       <Scorecards />
+      {launch.data?.run_id === id && launch.data.view_errors?.includes('experiments.html') && (
+        <Notice type="warning">实验已归档。本机看板的实验列表未刷新，当前记录可查看，无需重复运行。</Notice>
+      )}
       {error && <Notice type="error">{failure(error)}</Notice>}
       {(list.isLoading || catalog.isLoading) && (
         <p className="bt-muted" role="status">

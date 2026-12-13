@@ -1,3 +1,4 @@
 # 每台机器单独选择已经核对的运行工作树和提交
 /backtest-scorecard.pin
 /backtest-scorecard.pin.disabled
+/backtest-primary

@@ -284,6 +284,8 @@ def test_http_only_accepts_current_matching_receipt_and_real_gap(
             )
             assert info["status"] == "missing_data"
             response = {**info, "local_only": True, "directory": "/private"}
+        if mode == "view_failed":
+            response["view_errors"] = ["experiments.html", "/private/not-allowed"]
         if mode == "wrong_status":
             response["status"] = "complete"
         if mode == "wrong_count":
@@ -293,9 +295,19 @@ def test_http_only_accepts_current_matching_receipt_and_real_gap(
         )
 
     monkeypatch.setattr(bt, "invoke", fake)
-    for mode in ("valid", "replay", "wrong_status", "wrong_count", "wrong_rc"):
+    for mode in (
+        "valid",
+        "replay",
+        "wrong_status",
+        "wrong_count",
+        "wrong_rc",
+        "view_failed",
+    ):
         r = c.post(BASE + "/runs", json=ENVELOPE)
-        assert r.status_code == (201 if mode == "valid" else 502), mode
+        assert r.status_code == (201 if mode in ("valid", "view_failed") else 502), mode
+        if mode == "view_failed":
+            assert r.json()["view_errors"] == ["experiments.html"]
+            assert "/private" not in r.text and r.json()["status"] == "missing_data"
 
 
 def test_scorecards_are_verified_local_files_with_an_embedded_script(

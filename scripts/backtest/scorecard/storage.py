@@ -136,7 +136,7 @@ def _brief(info):
     }
 
 
-def history(output, limit=30):
+def history(output, limit=30, *, include_standard=False):
     base = root(output)
     results = []
     invalid = []
@@ -145,7 +145,7 @@ def history(output, limit=30):
             continue
         try:
             results.append(_brief(_check(folder, folder.name, ())))
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, OSError):
             invalid.append(folder.name)
     results.sort(
         key=lambda r: (r["date"], r["standard"], r["created_at"], r["score_id"]),
@@ -153,19 +153,30 @@ def history(output, limit=30):
     )
     # 仅对将要展示的每个包完整验签，不直接链接被替换的 HTML。
     verified = []
+    latest = None
     for item in results:
         if len(verified) >= limit:
-            break
+            if not include_standard or latest is not None:
+                break
+            if not item["standard"]:
+                continue
         try:
-            verified.append(_brief(load(output, item["score_id"])))
-        except (ValueError, KeyError):
+            checked = _brief(load(output, item["score_id"]))
+            if checked["standard"] and latest is None:
+                latest = checked
+            if len(verified) < limit:
+                verified.append(checked)
+        except (ValueError, KeyError, OSError):
             invalid.append(item["score_id"])
-    return {"items": verified, "invalid": sorted(invalid)}
+    result = {"items": verified, "invalid": sorted(invalid)}
+    if include_standard:
+        result["standard"] = latest
+    return result
 
 
 def _directory(output):
     base = root(output)
-    index = history(output, 500)
+    index = history(output, 500, include_standard=True)
     rows = []
     for item in index["items"]:
         count = item["today_signals"]
@@ -179,15 +190,21 @@ def _directory(output):
         '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         "<title>策略每日成绩单 · 历史</title><style>body{margin:5vw auto;padding:0 18px;max-width:1000px;font:16px/1.6 system-ui;color:#162b40}"
         "a{color:#03665b;font-weight:700}td,th{padding:12px;border-bottom:1px solid #d4e2ed;white-space:nowrap}table{border-collapse:collapse;text-align:left;width:100%}</style>"
+        '<a href="../dashboard.html">← 回到最新成绩</a>'
         "<h1>策略每日成绩单</h1><p>按事实日倒序，点击日期查看对应版本。仅本地研究，信号数按策略和时槽计次。</p>"
         f"<p>校验异常 {len(index['invalid'])} 份。仅列最近 500 份已核档案。</p>"
         '<div style="overflow:auto"><table><thead><tr><th>日期</th><th>策略</th><th>窗口</th><th>当日已核信号</th><th>覆盖</th><th>生成于上海时间</th></tr></thead><tbody>'
         + "".join(rows)
         + "</tbody></table></div></html>"
     )
-    with tempfile.NamedTemporaryFile(dir=base, delete=False) as f:
-        f.write(page.encode())
-    os.replace(f.name, base / "index.html")
+    from ..reports import home
+
+    errors = []
+    home.attempt(
+        errors, "scorecards/index.html", home.write_page, base / "index.html", page
+    )
+    home.dashboard(output, index, errors)
+    return errors
 
 
 def publish(output, request, code, sources, doc, samples, now):
@@ -240,9 +257,14 @@ def publish(output, request, code, sources, doc, samples, now):
             _check(stage, identifier, FILES)
             stage.rename(path)
     checked = load(output, identifier)
-    _directory(output)
+    from ..reports import home
+
+    errors = []
+    failed = home.attempt(errors, "scorecards/index.html", _directory, output)
+    errors.extend(failed or [])
     return dict(
         **_brief(checked),
+        **({"view_errors": errors} if errors else {}),
         local_only=True,
         reused=reused,
         report=str(path / "index.html"),

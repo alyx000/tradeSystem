@@ -293,7 +293,10 @@ export const backtests = {
         ]),
     ),
   create: (data: Task) =>
-    request<Experiment>('/backtest/runs', { method: 'POST', body: JSON.stringify(data) }),
+    request<Experiment & { view_errors?: string[] }>('/backtest/runs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
 }
 
 export function failure(e: Error) {

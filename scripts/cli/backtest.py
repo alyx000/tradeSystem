@@ -217,7 +217,7 @@ def dispatch(args):
 
         return run(
             args.source_root,
-            archive.OUTPUT,
+            archive.destination(),
             args.date,
             args.lookback,
             args.input_by,
@@ -225,14 +225,14 @@ def dispatch(args):
         )
     if args.bt_command == "list":
         if args.runs:
-            return archive.list_runs(archive.OUTPUT)
+            return archive.list_runs(archive.destination())
         return {
             "strategies": [s.describe() for s in strategies()],
             "local_only": True,
             "frameworks": archive.frameworks(),
         }
     if args.bt_command == "compare":
-        return archive.compare(archive.OUTPUT, args.runs)
+        return archive.compare(archive.destination(), args.runs)
     if args.bt_command == "inspect":
         info = {
             "strategy": strategy(args.strategy).describe(),
@@ -251,10 +251,11 @@ def dispatch(args):
             info["coverage"] = inspect(args.source_root, job)
         return info
     job = _job(args)
-    info = execute(args.source_root, archive.OUTPUT, job, args.input_by)
+    output = archive.destination()
+    info = execute(args.source_root, output, job, args.input_by)
     return {
         **info,
-        "directory": str(archive.OUTPUT / info["run_id"]),
+        "directory": str(output / info["run_id"]),
         "local_only": True,
     }
 
