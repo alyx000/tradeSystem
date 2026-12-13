@@ -17,6 +17,9 @@ SCOPES = {
 }
 MIN_DAYS = 5
 MIN_SIGNALS = 20
+TREND_WINDOW = 5
+MIN_TREND_DAYS = 3
+MIN_TREND_PICKS = 10
 SEED = 1212
 RESAMPLES = 2000
 
@@ -172,6 +175,48 @@ def aggregate(rows, step="1", *, scope="observed"):
         "pending_n": pending,
         "excluded_n": excluded,
         "missing_n": missing,
+    }
+
+
+def recent_trend(rows, *, scope="observed"):
+    """按最近十个到期信号日固定分窗。日报与看板使用相同的逐次等权结果。"""
+    history = rows[:-1]
+
+    def window(items):
+        s = aggregate(items, scope=scope)
+        return {
+            **{k: s[k] for k in ("days", "n", "wins", "partial_days", "excluded_n")},
+            # 在同一处舍入，避免网页与钉钉在恰好半个末位时显示不同。
+            "rate_pct": round(s["rate"] * 100, 1) if s["n"] else None,
+            "mean_pct": (round(s["mean"] * 100, 2) or 0.0) if s["n"] else None,
+            "enough": (
+                len(items) == TREND_WINDOW
+                and s["days"] >= MIN_TREND_DAYS
+                and s["n"] >= MIN_TREND_PICKS
+            ),
+        }
+
+    before = window(history[-2 * TREND_WINDOW : -TREND_WINDOW])
+    recent = window(history[-TREND_WINDOW:])
+    direction = "样本不足"
+    if before["enough"] and recent["enough"]:
+        rate = recent["rate_pct"] - before["rate_pct"]
+        mean = recent["mean_pct"] - before["mean_pct"]
+        if min(rate, mean) > 0:
+            direction = "走强"
+        elif max(rate, mean) < 0:
+            direction = "走弱"
+        elif rate * mean < 0:
+            direction = "分化"
+        elif rate or mean:
+            direction = "单项变化"
+        else:
+            direction = "持平"
+    return {
+        "before": before,
+        "recent": recent,
+        "direction": direction,
+        "loss_run": aggregate(history, scope=scope)["loss_run"],
     }
 
 

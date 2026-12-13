@@ -5,7 +5,14 @@ from types import SimpleNamespace
 import pytest
 from backtest.data.calendar import local
 from backtest.data.point_in_time import Market
-from backtest.scorecard.metrics import aggregate, compare, daily, feedback, slice_stats
+from backtest.scorecard.metrics import (
+    aggregate,
+    compare,
+    daily,
+    feedback,
+    recent_trend,
+    slice_stats,
+)
 
 from .conftest import DAYS, A, B, write_day
 
@@ -172,3 +179,64 @@ def test_halt_disclosure_requires_visible_signed_evidence(source):
     (base / "volume-buildup/runs" / d / f"suspensions-{d}.pkl").write_bytes(b"corrupt")
     with Market(source, DAYS[0], d) as m:
         assert feedback(m, s, local(d, "23:00"))["gap_reason"] != "全天停牌"
+
+
+def test_trend_two_distinct_five_session_windows_measure_wins_and_mean():
+    rows = [
+        row(1, *([0.9] * 20)),
+        *[row(i, 0.01, -0.02, -0.03, -0.04) for i in range(2, 7)],
+        *[row(i, 0.03, -0.01, 0.05, 0.01) for i in range(7, 12)],
+        row(12, None, pending=True),
+    ]
+    value = recent_trend(rows)
+    assert value["direction"] == "走强"
+    assert value["before"]["wins"] == 5 and value["recent"]["wins"] == 15
+    assert value["before"]["rate_pct"] == 25.0 and value["recent"]["rate_pct"] == 75.0
+    assert value["before"]["mean_pct"] == -2.0
+    assert value["recent"]["mean_pct"] == 2.0
+    assert value["recent"]["days"] == 5 and value["recent"]["n"] == 20
+    assert recent_trend(rows[2:])["direction"] == "样本不足"
+
+
+def test_trend_filters_do_not_move_windows_and_unverified_breaks_streak():
+    rows = [
+        *[row(i, 0.05, 0.06, 0.09, -0.02) for i in range(1, 6)],
+        row(6, *[-0.03] * 4, state="partial"),
+        row(7, *[-0.03] * 4, state="partial"),
+        row(8, *[-0.03] * 4, state="partial"),
+        row(9, 0.2, None),
+        row(10, -0.02),
+        row(11, None, pending=True),
+    ]
+    value = recent_trend(rows)
+    assert value["direction"] == "走弱"
+    assert value["recent"]["days"] == 4 and value["recent"]["n"] == 13
+    assert value["recent"]["partial_days"] == 3
+    assert value["recent"]["excluded_n"] == 2
+    assert value["loss_run"] == 1
+    strict = recent_trend(rows, scope="strict")
+    assert strict["recent"]["n"] == 1 and strict["direction"] == "样本不足"
+    partial = recent_trend(rows, scope="partial")
+    assert partial["recent"]["n"] == 12 and partial["before"]["mean_pct"] is None
+    assert partial["loss_run"] is None and partial["direction"] == "样本不足"
+
+
+def test_trend_no_data_keeps_gaps_and_minimum_count_in_each_period():
+    rows = [row(i, state="unarchived") for i in range(1, 12)]
+    empty = recent_trend(rows)
+    assert empty["loss_run"] is None and empty["recent"]["rate_pct"] is None
+    assert empty["direction"] == "样本不足"
+    for i in (0, 1, 2, 5, 6, 7):
+        rows[i] = row(i + 1, 0.03, 0.01, -0.01)
+    assert recent_trend(rows)["direction"] == "样本不足"
+    rows[2] = row(3, 0.02, 0.03, -0.01, 0.04)
+    rows[7] = row(8, 0.02, 0.03, -0.01, 0.04)
+    assert recent_trend(rows)["direction"] == "持平"
+
+
+def test_trend_rounding_is_shared_and_ties_do_not_create_negative_zero():
+    rows = [row(i, 0.00015, *[-0.00001] * 15) for i in range(1, 11)]
+    stats = recent_trend([*rows, row(11, None, pending=True)])
+    assert stats["before"]["rate_pct"] == 6.2
+    assert stats["recent"]["mean_pct"] == 0.0
+    assert stats["direction"] == "持平"
