@@ -54,7 +54,7 @@ scripts/project-python -B scripts/main.py backtest run --engine rqalpha \
 
 用 `backtest inspect --strategy 名称 --start 起日 --end 止日 --source-root 数据根 --json` 检查单策略。需要原始条件或具体成交时，从独立实验的配置、批次、信号、订单、交易表和 HTML 核对。
 
-## 27 个策略、37 个原始时槽
+## 29 个策略、39 个原始时槽
 
 以下是固定目录。时槽表示同一个策略的不同观察时点或分组。相同代码可在不同策略、不同日期和不同观察时点重复出现。版本或断板原榜规则变化会拆行。不能混用旧版、人工样卡、补采与当时发布的名单。
 
@@ -68,6 +68,7 @@ scripts/project-python -B scripts/main.py backtest run --engine rqalpha \
 | 课程二复算 | `course-amp-close` | 昨日非一字 20cm 涨停，今日振幅大于 8%，涨跌幅大于 −5% 且不超过 3%，剔除收盘涨停。核对当天真实限价 |
 | 课程三复算 | `course-yin-pool`、`course-yin-close` | 放量大阴线观察池。收盘研究分为 `yin-first`、`yin-variant` 和 `yin-doji`，不与盘中名单合并 |
 | 持续堆量与涨停后缩量 | `volume-buildup`、`limit-shrink` | 使用同一归档中最终通过的 A 与 B 当日集合。历史出现、排除项、未核清项不并入。缺 B 的部分批次不证明市场上没有信号 |
+| 板后高量再缩量 C 组 | `limit-contraction`、`limit-contraction-close` | [同一规则](../volume-buildup.md)分列正式名单和收盘复算。前者只认同日合并回执绑定的最终 C 组当日命中，后者按当时可见的 29 个开放日日线、因子、当日上市和 ST 身份、最近 9 日限价复算。历史出现与待核不计入当日。两组不得相加 |
 | 宽幅震荡 | `tgb-wide-range` | 读取已核验的 MA30 版当日名单。逐项核对规则、日期、覆盖和证据 |
 | 趋势突破 | `trend-breakout` | 严格 30 个开放日复权价量。复用原启动条件，阳线突破前五日高点、成交量达到前五日均量 1.5 倍，并以原状态判定当日启动 |
 | 周线回撤 | `weekly-dip` | 260 个开放日，复用周线规则。金叉所在周已结束为 `weekly-closed`，仍在形成的周为 `weekly-forming`。只看到当天，不能把周中信号当成已收周线 |

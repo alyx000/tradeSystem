@@ -6,7 +6,7 @@
 
 [操作、选股目录和指标定义](scorecard.md) · [真实样本、环境对照和局限](score-validation.md) · [实施计划](score-plan.md)
 
-交易日晚间由主项目生成成绩，钉钉只发[当日摘要](scorecard.md#钉钉日报)。需要明细时从[固定看板](scorecard.md#固定看板)进入。打开本机 `data/reports/backtest/dashboard.html` 直达最新标准日更，点“历史日期”看单份归档。27 个策略含原归档、按原规则重算的独立版本。用 36 个 SSE 开放日跟踪 T+1、T+3、T+5，支持严格覆盖、分月和逐日剔除对照。每次按事实日留存，独立成绩单无需安装组合回测库。
+交易日晚间由主项目生成成绩，钉钉只发[当日摘要](scorecard.md#钉钉日报)。需要明细时从[固定看板](scorecard.md#固定看板)进入。打开本机 `data/reports/backtest/dashboard.html` 直达最新标准日更，点“历史日期”看单份归档。29 个策略含原归档、按原规则重算的独立版本。用 36 个 SSE 开放日跟踪 T+1、T+3、T+5，支持严格覆盖、分月和逐日剔除对照。每次按事实日留存，独立成绩单无需安装组合回测库。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 --source-root /Users/alyx/tradeSystem --input-by USER --no-push --json
