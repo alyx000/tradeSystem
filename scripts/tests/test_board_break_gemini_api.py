@@ -109,3 +109,56 @@ def test_network_error_and_child_start_failure(monkeypatch):
     with pytest.raises(gemini_api.GeminiError,match='model_start_failed'):
         gemini_api.generate('test',timeout=20,audit=audit)
     assert audit['requests']==0 and audit['estimated_usd'] is None and 'secret' not in str(audit)
+
+
+@pytest.mark.parametrize('reason,backup,switched', [
+    ('quota_exhausted', 'backup', True), ('quota_exhausted', 'primary', False),
+    ('quota_exhausted', '', False), ('auth_failed', 'backup', False),
+    ('rate_limited', 'backup', False), ('timeout', 'backup', False),
+])
+def test_generate_quota_fallback(monkeypatch, reason, backup, switched):
+    monkeypatch.setenv('GEMINI_API_KEY', 'primary')
+    monkeypatch.setenv('GEMINI_API_KEY_BACK', backup)
+    monkeypatch.delenv('LLM_TIMEOUT_SECONDS', raising=False)
+    calls = []
+
+    def run(command, *, input, env, timeout, **kwargs):
+        assert 'GEMINI_API_KEY_BACK' not in env
+        assert 'primary' not in input and 'backup' not in input
+        assert 0 < timeout <= 10
+        calls.append(env['GEMINI_API_KEY'])
+        body = {'error': reason, 'audit': {'http_status': 429}} if len(calls) == 1 else {
+            'text': 'ok', 'audit': {'http_status': 200}}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(body))
+
+    audit = {}
+    monkeypatch.setattr(gemini_api.subprocess, 'run', run)
+    if switched:
+        assert gemini_api.generate('x', timeout=10, audit=audit) == 'ok'
+        assert audit['http_status'] == 200
+    else:
+        with pytest.raises(gemini_api.GeminiError, match=reason):
+            gemini_api.generate('x', timeout=10, audit=audit)
+    assert calls == (['primary', 'backup'] if switched else ['primary'])
+    assert audit['requests'] == len(calls)
+    assert 'primary' not in str(audit) and 'backup' not in str(audit)
+    assert gemini_api.os.environ['GEMINI_API_KEY'] == 'primary'
+
+
+def test_double_quota_failure_has_one_deadline(monkeypatch):
+    monkeypatch.setenv('GEMINI_API_KEY', 'primary')
+    monkeypatch.setenv('GEMINI_API_KEY_BACK', 'backup')
+    monkeypatch.delenv('LLM_TIMEOUT_SECONDS', raising=False)
+    elapsed = [0]
+    budgets = []
+
+    def run(command, *, input, timeout, **kwargs):
+        budgets.append((timeout, json.loads(input)['timeout']))
+        elapsed[0] += 3
+        return SimpleNamespace(returncode=0, stdout='{"error":"quota_exhausted"}')
+
+    monkeypatch.setattr(gemini_api.time, 'monotonic', lambda: elapsed[0])
+    monkeypatch.setattr(gemini_api.subprocess, 'run', run)
+    with pytest.raises(gemini_api.GeminiError, match='quota_exhausted'):
+        gemini_api.generate('x', timeout=10)
+    assert budgets == [(10, 10), (7, 7)]

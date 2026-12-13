@@ -9,12 +9,17 @@ import time
 import requests
 from urllib3.util import Timeout
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from utils.gemini_quota import backup_key, is_quota_error
+
 MODEL = 'gemini-4-neon'
 THINKING_LEVEL = 'HIGH'
 PROVIDER = 'gemini'
 ENDPOINT = f'https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent'
 _CHILD_ENV = frozenset({
-    'GEMINI_API_KEY', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
     'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
     'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
 })
@@ -52,8 +57,7 @@ def _http_error(response):
     except (ValueError, AttributeError, RecursionError):
         detail = ''
     # 429 也可能只是每分钟限流，按具体配额证据分类，原报错绝不出子进程。
-    if code == 402 or any(t in detail for t in (
-            'per_day', 'per day', 'perday', 'daily quota', 'billing', 'credit balance', 'spend limit')):
+    if is_quota_error(code, detail):
         return 'quota_exhausted'
     if code == 429:
         return 'rate_limited'
@@ -129,25 +133,46 @@ def generate(prompt, *, timeout, schema=None, audit=None):
 
 
 def _generate(prompt, *, timeout, schema, metrics):
-    if not os.getenv('GEMINI_API_KEY', '').strip():
+    api_key = os.getenv('GEMINI_API_KEY', '').strip()
+    if not api_key:
         raise GeminiError('model_start_failed')
     try:
         timeout = min(timeout, max(1, int(os.getenv('LLM_TIMEOUT_SECONDS', timeout))))
     except ValueError:
         pass
+    metrics['timeout_seconds'] = timeout
+    deadline = time.monotonic() + timeout
+    try:
+        return _run_child(api_key, prompt, timeout, schema, metrics)
+    except GeminiError as exc:
+        if exc.reason != 'quota_exhausted':
+            raise
+        backup = backup_key(api_key)
+        if not backup:
+            raise
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise GeminiError('timeout')
+    return _run_child(backup, prompt, remaining, schema, metrics)
+
+
+def _run_child(api_key, prompt, timeout, schema, metrics):
     # HTTP 读超时按单次收包计算。由父进程对整个 HTTPS 请求计时并终止超时子进程。
     try:
-        metrics.update(requests=1, timeout_seconds=timeout)
+        metrics['requests'] += 1
+        metrics.pop('http_status', None)
+        env = {key: value for key, value in os.environ.items() if key in _CHILD_ENV}
+        env['GEMINI_API_KEY'] = api_key
         run = subprocess.run(
             [sys.executable, str(Path(__file__).resolve())],
-            env={key: value for key, value in os.environ.items() if key in _CHILD_ENV},
+            env=env,
             input=json.dumps(dict(prompt=prompt, timeout=timeout, schema=schema), ensure_ascii=False),
             capture_output=True, text=True, encoding='utf-8', timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         raise GeminiError('timeout') from None
     except OSError:
-        metrics['requests'] = 0
+        metrics['requests'] -= 1
         raise GeminiError('model_start_failed') from None
     if run.returncode:
         raise GeminiError('model_api_failed')
