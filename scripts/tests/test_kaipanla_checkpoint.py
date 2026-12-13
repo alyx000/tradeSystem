@@ -193,3 +193,81 @@ def test_etf_status_and_final_gate_reject_the_same_missing_price(monkeypatch):
     assert 'ETF:涨幅榜' in status['completed_slots']
     assert not status['field_issues']
     assert evidence.etf_gate(Path('.'), FACT, '2026-11-26', '2026-11-25') == 2
+
+
+def test_stock_totals_reopen_bad_slots_immediately():
+    data = checkpoint.parse_pipe(
+        f"header|181|31|{TIME}\ngroup|甲|141|{TIME}\ntail|百日新高按板块|1|true|{TIME}\n"
+        f"stock|甲|000001|甲|true|10|1%|1亿|{TIME}\ntail|百日新高按个股|1|true|{TIME}", FACT, {})
+    state = checkpoint.resume_status(data, {}, {}, FACT)
+    assert {"百日新高按板块", "百日新高按个股"} <= set(state["remaining_slots"])
+    assert "141" in state["field_issues"][0]["reason"]
+    data["header"][0].update(total="1", new="0")
+    data["group"][0]["count"] = "1"
+    state = checkpoint.resume_status(data, {}, {}, FACT)
+    assert [issue["field"] for issue in state["field_issues"]] == ["total/NEW"]
+    data["header"][0]["new"] = "1"
+    assert not checkpoint.resume_status(data, {}, {}, FACT)["field_issues"]
+
+
+def test_live_endpoints_require_independent_stable_observations(tmp_path):
+    text = (f"category-list|化工|{TIME}\ncommodity|精选|甲|化工|--|{TIME}\n"
+            f"stable|精选|1|甲|化工|{TIME}|{LATER}|{FACT}T21:07:00+08:00\n"
+            f"stable|化工|0|||{TIME}|{LATER}|{FACT}T21:07:00+08:00")
+    data = checkpoint.merge_records(checkpoint.parse_pipe(text, FACT, {}))
+    prior = tmp_path / "2026-11-26"
+    state = checkpoint.resume_status(data, {}, {}, FACT, prior=prior)
+    assert [r["field"] for r in state["field_issues"]] == ["baseline"]
+    assert "商品:前日名册" in state["remaining_slots"]
+    assert state["recheck_by_view"] == {"精选": [["甲", "化工"]]}
+    for field, value in (("last_name", "乙"), ("last_key", "能源"), ("read_at", TIME), ("unique_rows", "2")):
+        broken = checkpoint.parse_pipe(text, FACT, {})
+        broken["bottom"][1][field] = value
+        state = checkpoint.resume_status(broken, {}, {}, FACT, prior=prior)
+        assert "商品:精选" in state["remaining_slots"]
+        assert not state["recheck_by_view"]
+    data["commodity"][0]["read_at"] = LATER
+    assert checkpoint.coverage_issues(data, {"商品:精选"}, True)
+
+
+def test_previous_goods_difference_needs_later_evidence(tmp_path):
+    prior = tmp_path / "2026-11-26"
+    prior.mkdir()
+    files = {
+        "coverage-receipt.md": f"fact_date={prior.name}\nrun_mode=live\ncommodity_verification=complete\n"
+                               "pending_verification=0\npublication_eligible=true\n",
+        "commodity-snapshots.csv": f"date,name,category,views\n{prior.name},乙腈,化工,精选\n",
+    }
+    for name, content in files.items():
+        (prior / name).write_text(content, encoding="utf-8")
+    (prior / "artifact-sha256.txt").write_text("".join(
+        f"{checkpoint.digest(content.encode())}  {name}\n" for name, content in files.items()))
+    data = checkpoint.parse_pipe(
+        f"category-list|化工|{TIME}\ncommodity|精选|甲|化工|0.00%|{TIME}\n"
+        f"stable|精选|1|甲|化工|{TIME}|{LATER}|{FACT}T21:07:00+08:00\n"
+        f"stable|化工|0|||{TIME}|{LATER}|{FACT}T21:07:00+08:00", FACT, {})
+    state = checkpoint.resume_status(data, {}, {}, FACT, prior=prior)
+    assert state["pending_commodity"][0]["name"] == "乙腈"
+    assert state["missing_from_previous"][0]["views"] == "精选"
+    assert not state["recheck_by_view"]
+    data["absent"] = checkpoint.parse_pipe(
+        f"absent|乙腈|化工|{prior.name}|确认撤下：精选复核未列出|{LATER}", FACT, {})["absent"]
+    assert checkpoint.missing_goods(data, prior)
+    later = dict(data["absent"][0], read_at=FACT + "T21:08:00+08:00")
+    for evidence in ("待核", "未加载", "确认撤下：化工复核未列出", "--"):
+        assert checkpoint.missing_goods(dict(data, absent=[dict(later, evidence=evidence)]), prior)
+    data = checkpoint.merge_records(data, {"absent": [later]})
+    assert len(data["absent"]) == 2
+    assert not checkpoint.resume_status(data, {}, {}, FACT, prior=prior)["pending_commodity"]
+    assert [r["name"] for r in checkpoint.reconcile(data, FACT)[0]] == ["甲"]
+
+
+def test_stable_rejects_reversed_times_and_recheck_requires_explicit_value():
+    import pytest
+
+    with pytest.raises(ValueError, match="严格递增"):
+        checkpoint.parse_pipe(f"stable|精选|1|乙腈|化工|{LATER}|{TIME}|{FACT}T21:08:00+08:00", FACT, {})
+    with pytest.raises(ValueError, match="原值"):
+        checkpoint.parse_pipe(f"recheck|精选|化工|0%|乙腈、甲|{LATER}", FACT, {})
+    rows = checkpoint.parse_pipe(f"recheck|精选|化工|--|乙腈、甲|{LATER}", FACT, {})
+    assert rows["one-view-recheck"] == [quote("精选", n, stamp=LATER) for n in ("乙腈", "甲")]

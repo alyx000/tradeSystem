@@ -1,10 +1,10 @@
-"""通过 Gemini API 单次结构化评估；失败保留缺口。"""
+"""通过 GPT-6.3 Astra 单次结构化评估；失败保留缺口。"""
 import json
 import re
 from datetime import datetime
 
 from services.recommend.formatter import REDLINE_KEYWORDS
-from . import gemini_api
+from . import astra_api
 from .data import digest, expected_minutes, TZ
 
 PROMPT = '''你是断板反包研究复核员，只依据给定截至时点的证据，以简体中文返回严格JSON。
@@ -127,16 +127,16 @@ SUMMARY_GUIDANCE = ('summary 控制在 120–220 个字符以内，每只股票�
 def evaluate(payload):
     checksum = digest(payload)
     instructions = PROMPT + '\n' + SUMMARY_GUIDANCE + '\n' + COMPACT_SCHEMA
-    audit = dict(provider=gemini_api.PROVIDER, model=gemini_api.MODEL, thinking_level=gemini_api.THINKING_LEVEL,
+    audit = dict(provider=astra_api.PROVIDER, model=astra_api.MODEL, reasoning_effort=astra_api.REASONING_EFFORT,
                  prompt_sha256=digest(instructions), evidence_sha256=checksum,
                  started_at=datetime.now(TZ).isoformat(), status='failed')
     try:
         evidence = json.dumps(_compact(payload), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         prompt = instructions + '\n证据哈希：' + checksum + '\n输入证据：' + evidence
-        raw = gemini_api.generate(prompt, timeout=180, schema=ASSESSMENT_SCHEMA)
+        raw = astra_api.generate(prompt, timeout=180, schema=ASSESSMENT_SCHEMA)
         obj = validate(json.loads(raw), payload)
         audit.update(status='complete', response=obj, response_sha256=digest(obj))
-    except gemini_api.GeminiError as exc:
+    except astra_api.AstraError as exc:
         audit['error'] = exc.reason
     except (ValueError, TypeError, KeyError, RecursionError):
         audit['error'] = 'invalid_structured_response'

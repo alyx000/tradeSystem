@@ -20,7 +20,7 @@ from html import escape
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from kaipanla_checkpoint import checkpoint_data, commodity_reconcile, commodity_views, write_projection
+from kaipanla_checkpoint import checkpoint_data, commodity_reconcile, commodity_views, resume_status, write_projection
 from kaipanla_etf import analyze_etf
 from kaipanla_evidence import (
     ALERT_FIELDS, SHANGHAI, alert_facts, calendar, dated, digest, etf_gate, pct, read,
@@ -336,17 +336,11 @@ def stock_summary(stocks, group_compare, total, new, old_total, fact):
         return "、".join(r["分组"] for r in group_compare if r["变化"] == state and r["分组"] != "其他")
 
     priorities = [r for r in group_compare if r["持续增加"]]
-    priorities.sort(key=lambda r: r[fact], reverse=True)
+    priorities.sort(key=lambda r: (int(r["变化"]), r[fact]), reverse=True)
     last_three = [field for field in group_compare[0] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", field)][-3:] if group_compare else []
-    expansion = "、".join(r["分组"] + "→".join(str(r[d]) for d in last_three) for r in priorities[:2])
-    comparison = f"前日{old_total}" if old_total is not None else "前日无可比快照"
-    notes = [f"{total}只（{comparison}），新增{new}只。"]
-    if expansion:
-        notes.append(expansion + "。")
-    if names("新增单列"):
-        notes.append(names("新增单列") + "新增单列。")
-    if names("未独立展示"):
-        notes.append(names("未独立展示") + "未独立展示。")
+    trend = {r["分组"]: "→".join(str(r[d]) for d in last_three) for r in priorities}
+    comparison = f"较前日 {total - old_total:+d}" if old_total is not None else "前日无可比快照"
+    notes = [f"{total}只（{comparison}） · 新增 {new}只"]
     direction_order = {
         r["分组"]: (r["持续增加"], r["变化"] == "新增单列",
                   int(r["变化"]) if r["变化"].lstrip("+-").isdigit() else 0)
@@ -359,19 +353,28 @@ def stock_summary(stocks, group_compare, total, new, old_total, fact):
         key=lambda r: (direction_order[r["category"]], r["new"] == "true", pct(r["raw_pct"])),
         reverse=True,
     )
-    by_direction = list({r["category"]: r for r in reversed(qualifying)}.values())[::-1]
+    first_in_group = {}
+    for row in qualifying:
+        first_in_group.setdefault(row["category"], row)
+    by_direction = list(first_in_group.values())
     selected = (by_direction + [r for r in qualifying if r not in by_direction])[:3]
-    picks = []
+    shown = set()
     for r in selected:
-        growing, added, _ = direction_order[r["category"]]
-        reason = "持续扩散" if growing else "新列分组" if added else (
-            "分组扩张" if direction_order[r["category"]][2] > 0 else "新增新高"
-        )
-        new_label = "，新高新增" if r["new"] == "true" and (growing or direction_order[r["category"]][2] > 0) else ""
-        picks.append(f"{r['name']}{r['code']}（{r['category']}{reason}{new_label}）")
-    if picks:
-        notes.append("观察〔判断〕" + "、".join(picks) + "。")
-    return "".join(notes)
+        group = r["category"]
+        _, added, delta = direction_order[group]
+        reason = trend.get(group) or ("新增单列" if added else f"增加{delta}只" if delta > 0 else "新增新高")
+        mark = "（新进）" if r["new"] == "true" and reason != "新增新高" else ""
+        notes.append(f"{group} {reason}｜{r['name']} {r['code']}{mark}")
+        shown.add(group)
+    for group in list(trend)[:3]:
+        if group not in shown:
+            notes.append(f"{group} {trend[group]}")
+    for state in ("新增单列", "未独立展示"):
+        if names(state):
+            notes.append(f"{state}｜{names(state)}")
+    if len(notes) == 1:
+        notes.append("暂无符合条件的观察股")
+    return "\n".join(notes)
 
 
 def mapping_index(root, days, fact, source):
@@ -382,7 +385,14 @@ def mapping_index(root, days, fact, source):
     for path in paths:
         if path.is_file():
             for row in read(path):
-                if row.get("sources", "").startswith("https://") and row.get("checked_at", "9999")[:10] <= fact:
+                try:
+                    checked = date.fromisoformat(row.get("checked_at", "")[:10])
+                except ValueError:
+                    continue
+                if (row.get("sources", "").startswith("https://") and checked.isoformat() <= fact
+                        and re.fullmatch(r"[0-9]{6}(?:\.(?:SH|SZ|BJ))?", row.get("code", ""))
+                        and all(row.get(k, "").strip() not in {"", "--"} for k in
+                                ("commodity", "company", "relationship", "disclosure"))):
                     result[row["commodity"]] = row
     return result
 
@@ -390,27 +400,25 @@ def mapping_index(root, days, fact, source):
 def commodity_summary(hits, mapping):
     def show(row, info):
         m = mapping.get(row["name"], {})
-        business = f"（{m['company']}{m['code'].split('.')[0]}）" if m else ""
-        return row["name"].split("（")[0].split("(")[0] + info + business
+        business = f"｜{m['company']} {m['code'].split('.')[0]}" if m else ""
+        return row["name"] + " " + info + business
 
     single = sorted((r for r in hits if r["day_surge"]), key=lambda r: Decimal(r["pct"]), reverse=True)[:2]
     streak = sorted((r for r in hits if "连涨" in r["hits"] and r not in single),
                     key=lambda r: Decimal(r["streak_gain"]), reverse=True)[:2]
     slow = [r for r in hits if "日累涨" in r["hits"] and r not in single + streak]
     segments = []
-    if single:
-        segments.append("单日 " + "、".join(show(r, f"{Decimal(r['pct']):+.2f}%") for r in single))
-    if streak:
-        def streak_line(r):
-            return f"{r['streak_boundary']}{r['streak']}日{Decimal(r['streak_gain']):+.2f}%"
 
-        companies = {mapping.get(r["name"], {}).get("code") for r in streak}
-        if len(streak) > 1 and len(companies) == 1 and None not in companies:
-            segments.append("连涨 " + "、".join(
-                r["name"] + streak_line(r) if r is not streak[-1] else show(r, streak_line(r)) for r in streak
-            ))
-        else:
-            segments.append("连涨 " + "、".join(show(r, streak_line(r)) for r in streak))
+    def streak_line(r):
+        return f"{r['streak_boundary']}{r['streak']}日{Decimal(r['streak_gain']):+.2f}%"
+
+    for row in single:
+        info = f"{Decimal(row['pct']):+.2f}%"
+        if "连涨" in row["hits"]:
+            info += "，连涨" + streak_line(row)
+        segments.append("单日 " + show(row, info))
+    for row in streak:
+        segments.append("连涨 " + show(row, streak_line(row)))
     if slow:
         def strongest(row):
             qualified = [n for n in (5, 10, 20) if f"{n}日累涨" in row["hits"].split("、")]
@@ -422,22 +430,82 @@ def commodity_summary(hits, mapping):
         segments.append("累涨 " + show(
             representative, f"当日{Decimal(representative['pct']):+.2f}%，{n}日{gain:+.2f}%（{representative[f'up_{n}']}日涨）"
         ))
-    return "。".join(segments) + "。" if segments else "已核验样本中未命中观察阈值。"
+    return "\n".join(segments) if segments else "已核验样本中未命中观察阈值。"
+
+
+def cross_signals(stocks, groups, alerts, etf_changes, hits, mappings, fact, next_open):
+    """Join verified identities only. ETF updates describe intervals, not same-day flows."""
+    expanding = {r["分组"]: int(r["变化"]) for r in groups if r["持续增加"]}
+    highs = {(r["code"], r["name"]): r for r in stocks if r["date"] == fact}
+    signals = []
+    for row in etf_changes:
+        label = row["name"].removesuffix("ETF")
+        if (label not in expanding or row["bucket_2"] != "连续净申购"
+                or row["updated_at_2"][:10] != fact
+                or not row["days_2"].isdecimal() or int(row["days_2"]) < 2
+                or row["flow_2"] in {"", "--"}):
+            continue
+        signals.append(f"{label}新高股增加{expanding[label]}只，{row['name']}连续净申购{row['days_2']}日")
+    for row in hits:
+        mapping = mappings.get(row["name"])
+        labels = (["单日大涨"] if row.get("day_surge") else []) + ([row["hits"]] if row["hits"] else [])
+        if not mapping or not labels or not mapping.get("relationship") or not mapping.get("disclosure"):
+            continue
+        code = mapping["code"].split(".")[0]
+        if (code, mapping["company"]) in highs:
+            signals.append(f"{row['name']}命中{'、'.join(labels)}，关联股{mapping['company']} {code} 创百日新高")
+    for row in alerts:
+        stock = highs.get((row["code"], row["name"]))
+        if not stock or row["fact_date"] != fact:
+            continue
+        label = stock["category"]
+        if row["section"] == "次日测算" and row["forecast_date"] == next_open:
+            prefix = f"{label}扩散，" if label in expanding else ""
+            signals.append(f"{prefix}{stock['name']} {stock['code']} 创百日新高，进入次日异动测算名单")
+        elif row["section"] == "当日异动" and row["status"] == "触发严重异动":
+            signals.append(f"{stock['name']} {stock['code']} 创百日新高并触发严重异动")
+    return signals
 
 
 def alert_summary(rows, next_open):
     fired = [r for r in rows if r["section"] == "当日异动" and r["status"] == "触发严重异动"]
     forecast = sorted((r for r in rows if r["section"] == "次日测算"), key=lambda r: pct(r["trigger_pct"]))
     date_label = f"{int(next_open[5:7])}/{int(next_open[8:10])}"
-    text = "已触发 " + "、".join(f"{r['name']}{r['code']}" for r in fired[:3]) + "。" if fired else "当日已触发 0 条。"
-    if forecast:
-        text += date_label + "测算 " + "、".join(f"{r['name']}{r['code']} {r['trigger_pct']}" for r in forecast[:2]) + "。"
+    today = f"当日触发 {len(fired)} 只"
+    if fired:
+        today += "｜" + "、".join(f"{r['name']} {r['code']}" for r in fired[:3])
+        if len(fired) > 3:
+            today += "等"
+    lines = [today]
+    for r in forecast[:2]:
+        lines.append(f"{date_label} 测算｜{r['name']} {r['code']} 触发涨幅 {r['trigger_pct']}")
     monitoring = [r for r in rows if r["monitor_start"][:10] in {next_open, r["fact_date"]}]
     if monitoring:
-        text += "新进监控 " + "、".join(
-            f"{r['name']}（{int(r['monitor_start'][5:7])}/{int(r['monitor_start'][8:10])}）" for r in monitoring[:3]
-        ) + "。"
-    return text
+        lines.append("新进监控 " + "、".join(
+            f"{r['name']} {r['code']}（{int(r['monitor_start'][5:7])}/{int(r['monitor_start'][8:10])}）"
+            for r in monitoring[:3]
+        ))
+    return "\n".join(lines)
+
+
+def dingtalk_markdown(title, high, signals, alerts, etf, goods, coverage):
+    """Keep the archived Markdown identical to the mobile message body."""
+    headline, *groups = high.splitlines()
+    blocks = [f"# {title}", f"**百日新高 {headline}**"]
+    if signals:
+        blocks.append("**交叉观察〔判断〕**\n\n" + "\n".join(f"- {s}" for s in signals[:2]))
+    for heading, lines in (
+        ("01 近3日新高与观察股〔判断〕" if any("→" in line for line in groups)
+         else "01 板块与观察股〔判断〕", groups),
+        ("02 严重异动与监控", alerts.splitlines()),
+        ("03 ETF 趋势〔判断〕", etf.splitlines()),
+        ("04 商品现货与 A 股映射", goods.splitlines()),
+    ):
+        # A two-space continuation belongs to its ETF, not a second list item.
+        items = [line if line.startswith("  ") else f"- {line}" for line in lines if line.strip()]
+        blocks.append(f"**{heading}**\n\n" + "\n".join(items))
+    blocks.append(f"> {coverage}")
+    return "\n\n".join(blocks) + "\n"
 
 
 def html_table(rows, columns):
@@ -452,7 +520,7 @@ def html_report(title, sections, detail_sections):
     return (
         '<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{escape(title)}</title><style>body{{max-width:820px;margin:22px auto;padding:0 14px;color:#24344b;"
-        "font:16px/1.65 system-ui,sans-serif}h1{font-size:1.6rem}details{border:1px solid #dbe4f0;border-radius:8px;"
+        "font:16px/1.65 system-ui,sans-serif}p{white-space:pre-line;overflow-wrap:anywhere}strong,summary{color:#124e65}h1{font-size:1.6rem}details{border:1px solid #dbe4f0;border-radius:8px;"
         "padding:10px;margin:8px 0}summary{cursor:pointer}.table-wrap{overflow:auto}table{border-collapse:collapse;"
         "width:100%}th,td{padding:7px;border-bottom:1px solid #dbe4f0;text-align:left;min-width:6em}</style>"
         f"<body><h1>{escape(title)}</h1>{body}{detail}</body></html>"
@@ -500,15 +568,23 @@ def build_output(folder, root, source, fact, days, next_open, actor, *, mode):
     hit_maps = [mappings[r["name"]] for r in hits if r["name"] in mappings]
     observed = len(current) - len(gaps)
     title = f"开盘啦日报｜{int(fact[5:7])}月{int(fact[8:10])}日"
-    sections = [
-        ("百日新高", stock_summary(stocks, compare, stock_total, stock_new, old_total, fact)),
-        ("异动", alert_summary(alerts, next_open)),
+    signals = cross_signals(stocks, compare, alerts, etf["changes"], hits, mappings, fact, next_open)
+    high = stock_summary(stocks, compare, stock_total, stock_new, old_total, fact)
+    alert_text = alert_summary(alerts, next_open)
+    goods = commodity_summary(hits, mappings)
+    scope = (f"商品核验{len(current)}项，{observed}项有涨幅，{len(gaps)}项未显示。"
+             f"20日完整窗口{coverage[20]}项，累计涨幅为近似值。"
+             + (f"历史快照缺{historical_gaps}日。" if historical_gaps else ""))
+    sections = []
+    if signals:
+        sections.append(("交叉观察〔判断〕", "。".join(signals[:2]) + "。"))
+    sections.extend([
+        ("百日新高及观察股〔判断〕", high),
+        ("异动", alert_text),
         ("ETF趋势〔判断〕", etf["summary"]),
-        ("商品", commodity_summary(hits, mappings)),
-        ("覆盖", f"商品{len(current)}项已核验，{observed}项有涨幅、{len(gaps)}项未显示，"
-                 f"20日完整窗{coverage[20]}项，累计近似。"
-                 + (f"历史快照缺{historical_gaps}日。" if historical_gaps else "")),
-    ]
+        ("商品与A股映射", goods),
+        ("覆盖", scope),
+    ])
     stock_cols = [(k, k) for k in (list(compare[0]) if compare else ["分组"])]
     alert_cols = [("section", "分区"), ("name", "名称"), ("code", "代码"), ("status", "状态"),
                   ("actual_pct", "涨幅"), ("trigger_pct", "触发测算"), ("deviation_pct", "偏离值"),
@@ -530,9 +606,14 @@ def build_output(folder, root, source, fact, days, next_open, actor, *, mode):
          '<p><a href="commodity-screening.csv">全量筛选</a> · <a href="commodity-a-share-mapping.csv">映射披露依据</a> · '
          '<a href="verified-source-gaps.csv">来源缺值</a></p>'),
     ]
-    md = f"# {title}\n\n" + "\n\n".join(f"**{label}** {value}" for label, value in sections) + "\n"
+    if signals:
+        details.insert(0, ("交叉观察依据", "<ul>" + "".join(f"<li>{escape(line)}</li>" for line in signals)
+                           + "</ul><p>按同名分组、披露映射及证券代码和名称核对。ETF以动向更新时间为准，"
+                             "次日测算仅表示触发条件。</p>"))
+    md = dingtalk_markdown(title, high, signals, alert_text, etf["mobile"], goods, scope)
     save(folder / "report.md", md)
-    save(folder / "report.html", html_report(title, sections, details))
+    display_title = title + (" · 本地回放" if mode == "replay" else "")
+    save(folder / "report.html", html_report(display_title, sections, details))
     write_csv(folder / "sector-comparison.csv", compare)
     write_csv(folder / "stock-snapshots.csv", stocks, list(read_header(ui / "stock.csv")))
     write_csv(folder / "sector-snapshots.csv", [
@@ -579,6 +660,7 @@ complete_5d={coverage[5]}
 complete_10d={coverage[10]}
 complete_20d={coverage[20]}
 confirmed_hits={len(hits)}
+cross_signals={len(signals)}
 commodity_history_missing_days={historical_gaps}
 commodity_history_repair_rows={repaired_count}
 {delivery_field}
@@ -697,8 +779,12 @@ def main():
                         require(stage.is_dir(), f"还没有{fact}采集批次")
                         with (stage / ".checkpoint.lock").open("a") as lock, TemporaryDirectory(dir=args.root) as temp:
                             fcntl.flock(lock, fcntl.LOCK_EX)
-                            data, _, _ = checkpoint_data(stage, fact)
-                            write_projection(stage, data, fact)
+                            data, receipts, corrections = checkpoint_data(stage, fact)
+                            state = resume_status(data, receipts, corrections, fact, prior=args.root / days[-1])
+                            require(not any(state[key] for key in ("remaining_slots", "pending_commodity", "field_issues")),
+                                    f"断点尚未通过，待补{state['remaining_slots']}，"
+                                    f"待核商品{len(state['pending_commodity'])}项，请查看 status")
+                            write_projection(stage, data, fact, state["pending_commodity"])
                             candidate = Path(temp) / "archive"
                             candidate.mkdir()
                             build_output(candidate, args.root, stage, fact, days, next_open, args.input_by, mode="live")

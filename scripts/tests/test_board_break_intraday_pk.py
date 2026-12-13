@@ -1,6 +1,7 @@
 """板块、量价承接、两阶段走势与缺源不补排名的逐场回归。"""
 from copy import deepcopy
 from itertools import combinations
+import json
 
 import pytest
 
@@ -16,6 +17,37 @@ def candidate(i):
 def evidence(n=2, stage='tail'):
     return dict(stage=stage, date='2026-11-27', cutoff='14:50' if stage == 'tail' else '09:40',
                 candidates=[candidate(i) for i in range(n)])
+
+
+@pytest.mark.parametrize('defect', ['late', 'other_cutoff', 'missing', 'wrong_tie'])
+def test_astra_ranking_rejects_wrong_batch_or_invalid_ranks(monkeypatch, defect):
+    now = [0]
+    previous = []
+
+    def rank(prompt, *, timeout, schema):
+        assert schema == pk.RANKING_SCHEMA and timeout == 60
+        facts = json.loads(prompt.split('输入证据：', 1)[1])
+        assert '600000.SH' not in prompt and '样本0' not in prompt
+        response = dict(evidence_sha256=facts['evidence_sha256'], ranks=[dict(id=2, rank=2), dict(id=1, rank=1)])
+        if not previous:
+            previous.append(response)
+        elif defect == 'late':
+            now[0] += timeout
+        elif defect == 'other_cutoff':
+            response = previous[0]
+        elif defect == 'missing':
+            response['ranks'].pop()
+        elif defect == 'wrong_tie':
+            response['ranks'][0]['rank'] = 1
+        return json.dumps(response)
+
+    monkeypatch.setattr(pk.astra_api, 'generate', rank)
+    valid = pk.run_model(evidence(), clock=lambda: now[0])
+    assert valid['status'] == 'complete' and [r['rank'] for r in valid['rows']] == [1, 2]
+    rejected = pk.run_model(evidence(stage='open-review'), clock=lambda: now[0])
+    assert rejected['status'] == 'incomplete' and rejected['rows'] == []
+    assert len(rejected['matches']) == 1 and rejected['ranking_model']['status'] == 'failed'
+    assert rejected['ranking_model']['error'] == ('timeout' if defect == 'late' else 'invalid_structured_response')
 
 
 def industry(name, median, breadth):
@@ -176,3 +208,45 @@ def test_empty_single_duplicates_and_timeout_preserve_semantics():
     timed = pk.run(evidence(3), clock=lambda: next(clock), budget_seconds=2)
     assert timed['status'] == 'incomplete' and timed['reason'] == 'PK超时'
     assert len(timed['matches']) == 1 and timed['rows'] == []
+
+
+@pytest.mark.parametrize('defect', [None, 'broken_tie', 'duplicate', 'bool', 'hash', 'timeout'])
+def test_astra_rank_requires_complete_identities_and_competition_ranks(monkeypatch, defect):
+    e = evidence(4)
+    a, b, c, d = [row['code'] for row in e['candidates']]
+    # 甲乙丙互有胜负并且都输给丁，产生 1、2、2、2 的竞赛名次。
+    outcomes = {(a, b): a, (a, c): c, (b, c): b, (a, d): d, (b, d): d, (c, d): d}
+
+    def match(i, left, right, *_):
+        pair = (left['code'], right['code'])
+        return dict(id=i, a=pair[0], b=pair[1], state='valid', winner=outcomes[pair], reason='核验证据')
+
+    def generate(prompt, *, timeout, schema):
+        facts = json.loads(prompt.split('输入证据：', 1)[1])
+        assert 0 < timeout <= 60 and a not in prompt and schema['additionalProperties'] is False
+        assert facts['scores'] == [[1, 1, 1], [2, 1, 1], [3, 1, 1], [4, 3, 0]]
+        ranks = [dict(id=i, rank=1 if i == 4 else 2) for i in (4, 3, 2, 1)]
+        answer = dict(evidence_sha256=facts['evidence_sha256'], ranks=ranks)
+        if defect == 'broken_tie':
+            ranks[2]['rank'] = 3
+        elif defect == 'duplicate':
+            ranks[2]['id'] = 3
+        elif defect == 'bool':
+            ranks[0]['rank'] = True
+        elif defect == 'hash':
+            answer['evidence_sha256'] = 'wrong'
+        elif defect == 'timeout':
+            raise pk.astra_api.AstraError('timeout')
+        return json.dumps(answer)
+
+    monkeypatch.setattr(pk, '_match', match)
+    monkeypatch.setattr(pk.astra_api, 'generate', generate)
+    result = pk.run_model(e)
+    assert len(result['matches']) == result['total'] == 6
+    assert result['ranking_model']['model'] == 'gpt-6.3-astra'
+    if defect is None:
+        assert result['status'] == result['ranking_model']['status'] == 'complete'
+        assert [row['rank'] for row in result['rows']] == [1, 2, 2, 2]
+    else:
+        assert result['status'] == 'incomplete' and result['rows'] == []
+        assert result['ranking_model']['status'] == 'failed'

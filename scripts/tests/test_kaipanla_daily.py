@@ -129,3 +129,76 @@ def test_verified_history_repair_preserves_base_and_feeds_replay(tmp_path, monke
     (revision / 'corrections.csv').write_text('tampered')
     with pytest.raises(ValueError, match='归档哈希不一致'):
         daily.history_inputs(tmp_path, [day])
+
+
+def test_cross_signals_only_join_verified_direction_stock_and_date():
+    fact, next_open = "2026-12-11", "2026-12-14"
+    stock = dict(date=fact, category="医药", name="甲股份", code="000001")
+    groups = [{"分组": "医药", "变化": "+2", "持续增加": True}]
+    forecast = dict(fact_date=fact, section="次日测算", name="甲股份", code="000001", forecast_date=next_open)
+    trend = dict(name="医药ETF", bucket_2="连续净申购", updated_at_2=fact + " 21:00", days_2="4", flow_2="2亿")
+    mapping = dict(company="甲股份", code="000001.SZ", relationship="生产", disclosure="年报")
+    hits = [dict(name="乙", hits="5日累涨")]
+
+    def signals():
+        return daily.cross_signals([stock], groups, [forecast], [trend], hits, {"乙": mapping}, fact, next_open)
+
+    result = signals()
+    assert len(result) == 3 and "次日异动测算" in result[-1] and "已触发" not in result[-1]
+    hits[0].update(hits="", day_surge=True)
+    assert "单日大涨" in signals()[1]
+    trend["name"] = "港股医药ETF"
+    forecast["forecast_date"] = fact
+    mapping["code"] = "000002.SZ"
+    assert signals() == []
+    trend.update(name="医药ETF", updated_at_2="2026-12-10 21:00")
+    mapping.update(code="000001.SZ", company="另一家公司")
+    forecast.update(section="当日异动", status="当日候选")
+    assert signals() == []
+    forecast["status"] = "触发严重异动"
+    assert "触发严重异动" in signals()[0]
+
+
+def test_summary_keeps_streak_and_full_identity_on_day_surge():
+    key = ("丁二烯（华东）", "化工")
+    sample = dict(quote("1.0"), name=key[0])
+    history = [{}] * 16 + [{key: sample}] * 3
+    rows = daily.compute_commodity([dict(sample, pct="3.13")], history)
+    text = daily.commodity_summary(rows, {})
+    assert "丁二烯（华东） +3.13%" in text and "至少4日" in text
+    assert text.count("丁二烯") == 1
+
+
+def test_mobile_report_keeps_headline_identity_dates_and_coverage():
+    fact = "2026-12-11"
+    group = {"分组": "食品", "变化": "+6", "持续增加": True,
+             "2026-12-09": 7, "2026-12-10": 12, fact: 18}
+    stock = dict(name="样本", code="000001", category="食品", new="true", raw_pct="1%")
+    high = daily.stock_summary([stock], [group], 181, 31, 163, fact)
+    alert = daily.alert_summary([dict(section="次日测算", name="样本", code="000001", trigger_pct="7.53%",
+                                          monitor_start="", fact_date=fact)], "2026-12-14")
+    body = daily.dingtalk_markdown("开盘啦日报｜12月11日", high, ["交叉样本"], alert,
+                                   "动向 12/11 21:07\n**背离** 示例ETF  \n  累计 -2亿",
+                                   "单日 丁二烯 +3.13%", "381项，216项未显示")
+    assert "- **背离** 示例ETF  \n  累计 -2亿" in body
+    assert body.startswith("# 开盘啦日报｜12月11日\n\n**百日新高 181只")
+    assert "较前日 +18" in body and "新增 31只" in body
+    assert body.index("交叉样本") < body.index("01 ") < body.index("02 ") < body.index("03 ") < body.index("04 ")
+    assert "食品 7→12→18｜样本 000001（新进）" in body
+    assert "当日触发 0" in body and "12/14 测算" in body and "触发涨幅 7.53%" in body
+    assert body.rstrip().endswith("381项，216项未显示")
+    assert "None" not in body and "|" not in body
+
+
+def test_mobile_empty_results_and_multiple_commodity_mappings():
+    high = daily.stock_summary([], [], 0, 0, None, "2026-12-11")
+    body = daily.dingtalk_markdown("日报", high, [], daily.alert_summary([], "2026-12-14"),
+                                   "本期无可展示记录", daily.commodity_summary([], {}), "来源未显示")
+    assert "交叉观察" not in body and "无可比快照" in body
+    assert "已核验样本中未命中" in body and "测算" not in body
+    assert not any(s.strip() == "-" for s in body.splitlines())
+    hits = [dict(name=n, day_surge=False, hits="连涨", streak_boundary="", streak=3,
+                 streak_gain="6.00") for n in ("甲", "乙")]
+    maps = {n: dict(company="示例", code="000001.SZ") for n in ("甲", "乙")}
+    lines = daily.commodity_summary(hits, maps).splitlines()
+    assert len(lines) == 2 and all("示例 000001" in line for line in lines)

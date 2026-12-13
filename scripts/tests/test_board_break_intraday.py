@@ -19,6 +19,7 @@ CODE='600715.SH'
 @pytest.fixture(autouse=True)
 def no_live_copy_generation(monkeypatch):
     monkeypatch.setattr(store.final_copy, 'generate', lambda *args, **kwargs: (None, None))
+    monkeypatch.setattr(llm.astra_api, 'generate', lambda *a, **kw: pytest.fail('禁止真实模型请求'))
 
 
 def minutes(day=DAY,cutoff='09:40',price=10.5):
@@ -473,11 +474,26 @@ def test_morning_reverses_tail_rank_from_its_own_ten_bars(wired, tmp_path, monke
             dict(code=row['code'], assessment='不纳入', reason='没有手写前排依据', front_quote='')
             for row in payload['candidates']]))
 
+    calls = []
+
+    def judge(prompt, *, timeout, schema):
+        facts = json.loads(prompt.split('输入证据：', 1)[1])
+        assert 'ranks' in schema['required'] and 0 < timeout <= 60
+        calls.append(facts['cutoff'][11:16])
+        return json.dumps(dict(evidence_sha256=facts['evidence_sha256'],
+                               ranks=[dict(id=i, rank=2-wins) for i, wins, direct in facts['scores']]))
+
+    monkeypatch.setattr(llm.astra_api, 'generate', judge)
     components = (TwoStocks, classify, ctx)
     tail = run(components, tmp_path)
     parent = store.save(tmp_path, tail, service.render(tail))
     morning = run(components, tmp_path, 'open-review', NEXT, batch=parent)
-    for result, top in ((tail, CODE), (morning, other)):
+    five = run(components, tmp_path, 'open-review-5m', NEXT, batch=parent)
+    assert calls == ['14:50', '09:40', '09:35']
+    for result, top in ((tail, CODE), (morning, other), (five, other)):
+        assert result['pk']['ranking_model']['model'] == 'gpt-6.3-astra'
+        assert result['pk']['ranking_model']['reasoning_effort'] == 'high'
+        assert 'gpt-6.3-astra（核验通过）' in service.render(result)
         assert result['status'] == 'complete' and result['selected_codes'] == []
         assert result['pk']['rows'][0]['code'] == top
         assert next(r['pct_chg'] for r in result['candidates'] if r['code'] == top) < 0
@@ -963,7 +979,7 @@ def test_cli_delivery_error_keeps_complete_manifest(wired, tmp_path, monkeypatch
     assert 'sensitive-url' not in response['delivery']['reason']
 
 
-def test_gemini_sends_complete_long_evidence_in_one_request(monkeypatch):
+def test_astra_sends_complete_long_evidence_in_one_request(monkeypatch):
     field = 'verified evidence field ' * 8
     payload = {
         'context': {}, 'candidates': [], 'detail': '量价证据' * 22000,
@@ -981,11 +997,12 @@ def test_gemini_sends_complete_long_evidence_in_one_request(monkeypatch):
         assert schema['properties']['candidates']['items']['additionalProperties'] is False
         return json.dumps(response)
 
-    monkeypatch.setattr(llm.gemini_api, 'generate', generate)
+    monkeypatch.setattr(llm.astra_api, 'generate', generate)
     audit = llm.evaluate(payload)
     assert calls == [180]
-    assert (audit['status'], audit['provider'], audit['model'], audit['thinking_level']) == (
-        'complete', 'gemini', 'gemini-4-neon', 'HIGH')
+    assert audit['reasoning_effort'] == 'high'
+    assert (audit['status'], audit['provider'], audit['model']) == (
+        'complete', 'openai', 'gpt-6.3-astra')
 
 
 @pytest.mark.parametrize('module_name',['openai_responses','lmstudio'])
@@ -1040,7 +1057,7 @@ def test_environment_model_receives_two_distinct_breadth_denominators(
         assert facts['summary'] in prompt and 'advance_ratio' not in prompt
         assert 'advance_decline_multiple' in prompt and 'advance_share_pct' in prompt
         return json.dumps(response)
-    monkeypatch.setattr(llm.gemini_api, 'generate', capture)
+    monkeypatch.setattr(llm.astra_api, 'generate', capture)
     audit = llm.evaluate(payload)
     assert audit['status'] == 'complete'
 

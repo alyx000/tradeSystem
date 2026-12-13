@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 from collections import defaultdict
 from datetime import date, datetime
@@ -19,14 +20,16 @@ from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
 
 if __package__:
-    from .kaipanla_evidence import etf_field_issues, etf_flow_key
+    from .kaipanla_evidence import calendar, etf_field_issues, etf_flow_key, read, verify_manifest
 else:
-    from kaipanla_evidence import etf_field_issues, etf_flow_key
+    from kaipanla_evidence import calendar, etf_field_issues, etf_flow_key, read, verify_manifest
 
 
 FIELDS = {
     'commodity': 'date view name category raw_pct read_at',
     'tail': 'date view unique_rows tail read_at',
+    'bottom': 'date view unique_rows last_name last_key read_at',
+    'absent': 'date name category previous evidence read_at',
     'one-view-recheck': 'date view name category raw_pct read_at',
     'group': 'date name count read_at',
     'stock': 'date name code category new price raw_pct amount read_at',
@@ -93,7 +96,7 @@ def merge_records(*snapshots: dict) -> dict:
     for records in snapshots:
         for key, rows in records.items():
             columns = FIELDS[key].split()
-            if key != 'one-view-recheck':
+            if key not in {'one-view-recheck', 'bottom', 'absent'}:
                 columns = columns[:-1]
             by_value = merged[key]
             for row in rows:
@@ -361,7 +364,103 @@ def etf_slots(data: dict, completed: set[str], fact: str) -> set[str]:
     return {f'ETF:{key}' for key in wanted}
 
 
-def resume_status(data: dict, receipts: dict, corrections: dict, fact: str) -> dict:
+def coverage_issues(data, completed, strict):
+    """Refuse self-consistent but incomplete counts while the page is still open."""
+    issues = []
+
+    def add(slot, field, reason):
+        issues.append(dict(slot=slot, page=slot, identity=slot, name='', field=field, reason=reason, read_at=''))
+
+    headers = data.get('header', [])
+    if '百日新高表头' in completed:
+        total, new = int(headers[0]['total']), int(headers[0]['new'])
+        groups = data.get('group', [])
+        stocks = data.get('stock', [])
+        if '百日新高按板块' in completed:
+            if any(not r['count'].isdecimal() for r in groups):
+                add('百日新高按板块', 'count', '分组数量无效')
+            else:
+                actual = sum(int(r['count']) for r in groups)
+                if actual != total:
+                    add('百日新高按板块', 'count', f'分组合计{actual}，表头{total}，请续查末页')
+        if '百日新高按个股' in completed:
+            actual_new = sum(r['new'] == 'true' for r in stocks)
+            if len(stocks) != total or actual_new != new or any(r['new'] not in {'true', 'false'} for r in stocks):
+                add('百日新高按个股', 'total/NEW', f'实采{len(stocks)}/{actual_new}，表头{total}/{new}')
+    if not strict:
+        return issues
+
+    # A loaded footer can precede the last visible row. Require the same endpoint
+    # before and after two additional scrolls, including the actual unique count.
+    keys = defaultdict(set)
+    latest = {}
+    for kind, view, field in [('stock', '百日新高按个股', 'code'), ('group', '百日新高按板块', ''),
+                              ('commodity', '', 'category')]:
+        for row in data.get(kind, []):
+            page = view or row['view']
+            keys[page].add((row['name'], row.get(field, '')))
+            stamp = read_moment(row)
+            latest[page] = max(latest.get(page, stamp), stamp)
+    observations = defaultdict(list)
+    for row in data.get('bottom', []):
+        observations[row['view']].append(row)
+    for slot in sorted(completed):
+        if slot not in STOCK_VIEWS and not slot.startswith('商品:'):
+            continue
+        if slot == '商品:分类列表':
+            continue
+        view = slot.removeprefix('商品:')
+        seen = sorted(observations[view], key=read_moment)[-3:]
+        endpoints = {(r['last_name'], r['last_key']) for r in seen}
+        count = len(keys[view])
+        if (len({read_moment(r) for r in seen}) != 3 or len(endpoints) != 1
+                or not endpoints <= (keys[view] or {('', '')})
+                or any(r['unique_rows'] != str(count) for r in seen)
+                or (count and read_moment(seen[0]) < latest[view])):
+            add(slot, 'bottom', f'已读{count}项，需滚动前及再下滚两次的稳定末行、去重条数和独立时刻')
+    return issues
+
+
+def missing_goods(data, prior):
+    """Only a verified removal can close a missing identity. It never becomes a quote."""
+    if not prior or not prior.is_dir():
+        raise ValueError(f'上一开放日商品名册缺失：{prior}')
+    verify_manifest(prior, 'artifact-sha256.txt', {'coverage-receipt.md', 'commodity-snapshots.csv'})
+    flags = set((prior / 'coverage-receipt.md').read_text(encoding='utf-8').splitlines())
+    if not {f'fact_date={prior.name}', 'run_mode=live', 'commodity_verification=complete',
+            'pending_verification=0', 'publication_eligible=true'} <= flags:
+        raise ValueError('上一开放日商品验收不完整')
+    previous = read(prior / 'commodity-snapshots.csv')
+    if not previous or any(r['date'] != prior.name for r in previous):
+        raise ValueError('前日商品名册为空或日期不符')
+    present = {(r['name'], r['category']) for r in data.get('commodity', [])}
+    last_boundary = max((read_moment(r) for r in data.get('bottom', [])
+                         if r['view'] not in STOCK_VIEWS), default=None)
+    evidence = {(r['name'], r['category']): f"确认撤下：{r['views']}复核未列出" for r in previous if r['views']}
+    confirmed = {(r['name'], r['category']) for r in data.get('absent', [])
+                 if r['previous'] == prior.name and r['evidence'] == evidence.get((r['name'], r['category']))
+                 and last_boundary and read_moment(r) > last_boundary}
+    resolved = present | confirmed
+    return [dict(date=prior.name, name=r['name'], category=r['category'], views=r['views'],
+                 reason='前日有、今日未见，需按原入口核对是否撤下或漏采')
+            for r in previous if (r['name'], r['category']) not in resolved]
+
+
+def recheck_plan(data, pending):
+    """Order only unresolved identities by their original page and capture time."""
+    wanted = {(r['name'], r['category']) for r in pending}
+    plan = defaultdict(list)
+    for row in sorted(data.get('commodity', []), key=read_moment):
+        if (row['name'], row['category']) in wanted:
+            plan[row['view']].append([row['name'], row['category']])
+    return dict(plan)
+
+
+def resume_status(data: dict, receipts: dict, corrections: dict, fact: str, *, day=None, prior=None) -> dict:
+    strict = prior is not None
+    if day is not None and day.parent.name == '.staging':
+        root = day.parent.parent
+        strict = not (root / fact).exists()
     expected, complete = commodity_views(data)
     _, pending, verified = reconcile(data, fact)
     completed = {f'商品:{view}' for view in complete}
@@ -372,7 +471,25 @@ def resume_status(data: dict, receipts: dict, corrections: dict, fact: str) -> d
     wanted.update(alert_slots(data, completed))
     wanted.update(etf_slots(data, completed, fact))
     field_issues = etf_field_issues(data, fact)
+    field_issues.extend(coverage_issues(data, completed, strict))
     completed.difference_update(issue['slot'] for issue in field_issues)
+    ready = len(expected) > 1 and all(f'商品:{view}' in completed for view in expected)
+    missing = []
+    if strict and ready:
+        if prior is None:
+            dates = calendar(Path(__file__).resolve().parents[2] / 'data/trade.db', fact)
+            if not dates:
+                raise ValueError('休市日不能验收商品')
+            prior = root / dates[0][-1]
+        try:
+            missing = missing_goods(data, prior)
+        except (OSError, ValueError, KeyError) as exc:
+            slot = '商品:前日名册'
+            wanted.add(slot)
+            field_issues.append(dict(slot=slot, page=slot, identity=prior.name, name='', field='baseline',
+                                     reason=str(exc), read_at=''))
+        pending.extend(dict(date=fact, name=r['name'], category=r['category'], reason=r['reason']) for r in missing)
+    plan = recheck_plan(data, pending) if ready else {}
     return {
         'fact_date': fact,
         'recorded_batches': receipts,
@@ -382,11 +499,13 @@ def resume_status(data: dict, receipts: dict, corrections: dict, fact: str) -> d
         'pending_commodity': pending,
         'field_issues': field_issues,
         'single_view_verified_count': verified,
+        'missing_from_previous': missing,
+        'recheck_by_view': plan,
         'row_counts': {key: len(rows) for key, rows in data.items()},
     }
 
 
-def write_projection(day: Path, data: dict, fact: str) -> None:
+def write_projection(day: Path, data: dict, fact: str, pending=None) -> None:
     ui = day / 'ui-resume-evidence'
     ui.mkdir(exist_ok=True)
     hashes = []
@@ -397,10 +516,13 @@ def write_projection(day: Path, data: dict, fact: str) -> None:
         writer.writerows(rows)
         raw = content.getvalue().encode()
         name = f'{key}.csv'
-        atomic(ui / name, raw)
+        path = ui / name
+        if not path.exists() or path.read_bytes() != raw:
+            atomic(path, raw)
         hashes.append(f'{digest(raw)}  {name}\n')
     atomic(ui / 'SHA256SUMS', ''.join(hashes).encode())
-    _, pending, _ = reconcile(data, fact)
+    if pending is None:
+        _, pending, _ = reconcile(data, fact)
     content = StringIO(newline='')
     writer = csv.DictWriter(content, fieldnames=['date', 'name', 'category', 'reason'])
     writer.writeheader()
@@ -419,7 +541,21 @@ def parse_pipe(raw: str, fact: str, current: dict) -> dict:
         if not line.strip():
             continue
         kind, *values = line.split('|')
-        if kind in {'compact', 'bulk', 'match'}:
+        if kind == 'stable':
+            view, count, name, key, first, second, last = values
+            times = [read_moment({'read_at': t}) for t in (first, second, last)]
+            if any(t.utcoffset() is None for t in times) or not times[0] < times[1] < times[2]:
+                raise ValueError('末行三次核验时刻须含时区并严格递增')
+            for stamp in (first, second, last):
+                add_pipe(result, 'bottom', fact, [view, count, name, key, stamp])
+            add_pipe(result, 'tail', fact, [view, count, 'true', last])
+        elif kind == 'recheck':
+            view, category, raw_pct, names, stamp = values
+            if raw_pct != '--' or not all(names.split('、')):
+                raise ValueError('批量空值复核须明确记录同屏品种和原值 --')
+            for name in names.split('、'):
+                add_pipe(result, 'one-view-recheck', fact, [view, name, category, raw_pct, stamp])
+        elif kind in {'compact', 'bulk', 'match'}:
             if kind == 'compact':
                 view, category, stamp, packed = values
                 for pair in packed.split('、'):
@@ -504,8 +640,9 @@ def change_checkpoint(args, day: Path, fact: str) -> dict:
                         raise ValueError('更正须重交旧批次的全部表，包括其余记录')
                 save_batch(path, fact, args.input_by, args.batch_id, rows, correction)
             data, receipts, corrections = checkpoint_data(day, fact)
-        write_projection(day, data, fact)
-    return resume_status(data, receipts, corrections, fact)
+        state = resume_status(data, receipts, corrections, fact, day=day.resolve())
+        write_projection(day, data, fact, state['pending_commodity'])
+    return state
 
 
 def main(argv=None) -> int:
@@ -530,11 +667,11 @@ def main(argv=None) -> int:
             raise ValueError('日期须为 YYYY-MM-DD')
         if args.action == 'status':
             data, receipts, corrections = checkpoint_data(args.day_dir, fact)
-            state = resume_status(data, receipts, corrections, fact)
+            state = resume_status(data, receipts, corrections, fact, day=args.day_dir.resolve())
         else:
             state = change_checkpoint(args, args.day_dir, fact)
         print(json.dumps(state, ensure_ascii=False, indent=2))
-    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, IndexError, sqlite3.Error) as exc:
         print(f'断点读取或写入失败：{exc}', file=sys.stderr)
         return 2
     return 0

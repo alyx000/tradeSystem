@@ -119,7 +119,7 @@ def _tail_minute_retries(pending, cutoff, result):
 
 def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
         batch=None, no_llm=False, source_factory=data.MarketSource, evaluator=None,
-        ranker=pk.run, now=None):
+        ranker=pk.run_model, now=None):
     started = time.monotonic()
     clock = now or datetime.now(data.TZ)
     result = initial_result(stage, day, mode, input_by, clock)

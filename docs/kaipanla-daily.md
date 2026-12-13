@@ -41,29 +41,41 @@ UI 操作仅用 Computer Use 的 `cua_repl`。先查询运行应用，遇到 `co
 ```bash
 date_to_check=YYYY-MM-DD
 stage="data/reports/kaipanla-daily/.staging/$date_to_check"
-python3 scripts/automations/kaipanla_daily.py calendar --date "$date_to_check"
-python3 scripts/automations/kaipanla_checkpoint.py status --date "$date_to_check" --day-dir "$stage"
+scripts/project-python -B scripts/automations/kaipanla_daily.py calendar --date "$date_to_check"
+scripts/project-python -B scripts/automations/kaipanla_checkpoint.py status --date "$date_to_check" --day-dir "$stage"
 ```
 
 按 `remaining_slots` 续采，复用 `completed_slots`。ETF 的 `field_issues` 在批次落盘后列出页面、代码或方向、字段及原因，与定稿共用字段校验。已有页尾但有字段待核时，只回读对应行。商品单入口空值只对 `pending_commodity` 剩余项批量复核。每批用 `record` 保存，包含独立批次编号、明确的事实日、读取时间和证据。数据保存在临时日期目录，批次日志以哈希核验，原始 CSV 可在中断后重建。
 
 ```bash
-python3 scripts/automations/kaipanla_checkpoint.py record --date "$date_to_check" --day-dir "$stage" \
+scripts/project-python -B scripts/automations/kaipanla_checkpoint.py record --date "$date_to_check" --day-dir "$stage" \
   --input-by codex_automation --batch-id "商品-化工-01" --input "batch.json"
-python3 scripts/automations/kaipanla_checkpoint.py materialize --date "$date_to_check" --day-dir "$stage" \
+scripts/project-python -B scripts/automations/kaipanla_checkpoint.py materialize --date "$date_to_check" --day-dir "$stage" \
   --input-by codex_automation
 ```
 
 可启动 `kaipanla_capture_bridge.py --date "$date_to_check" --day-dir "$stage" --input-by codex_automation`。Computer Use 在本机临时表单提交管道分隔文本。表单保留同源提交所需的来源标头，批次由本机地址和令牌校验保护。每行首列为证据类型，后续列按 `kaipanla_checkpoint.py` 的 `FIELDS` 顺序，事实日由批次写入。JSON 模式接受文件基本名到原始行数组的映射。单批重试用原编号和原证据，后续复核用新编号。明确更正时通过 `record --supersedes OLD_ID --reason "同日原页复核依据"` 追加完整替代批次，保留旧批次证据和哈希。采完关闭表单与进程。
 
+#### 末页与批量复核
+
+- 对百日新高按板块、按个股、商品精选和各分类，在列表内滚动，避开右侧快速定位条。看到页脚后，等加载完成并记录末项，在列表内再向下滚动两次，每次等稳定后核实。只有连续三次末项身份、去重数均一致才提交。还有新行就续采再核对。分组合计、个股数和 NEW 对不上表头时，立即回到对应视图检查。原页尾有误用完整更正批次替换，禁止虚构时间。
+- 通过表单一次提交 `stable|视图|去重数|末项名|末项键|初见时间|一次下滚后时间|二次下滚后时间`，自动保存三条 `bottom` 和一条 `tail`。时间使用带时区的 ISO 8601 实际时刻，严格递增。按板块填末组名并留空键，按个股填名称和代码，商品填名称和分类。核实空榜才可填 0 且两列留空。其他模块沿用各自原有页尾和范围证据。
+- 全部商品视图验收后，按 `recheck_by_view` 的页面和原采集顺序批量核对。只有实际同屏、同分类、第二次原值仍为 `--` 的单入口品种可合并写 `recheck|视图|分类|--|名称一、名称二|复查时间`。有数字时按 `one-view-recheck` 保存逐行原值，冲突须核实。只复核待核项，不逐个点详情、不重采完整历史。断点恢复仅改写有变化的数据表。
+- 核对严格上一开放日正式归档、哈希和名册。缺基线或校验失败保留断点，不放行。按 `missing_from_previous` 所列名称、分类和原入口查漏，发现漏行补录并重验受影响页尾。确已撤下者须在所有商品页尾核验完成以后，按原入口再次核对，写 `absent|名称|分类|前日日期|确认撤下：原入口复核未列出|复查时间`。原入口照抄 `views`，例如 `确认撤下：化工、精选复核未列出`。未加载、待核、仅无涨幅或变更规格均不能据此核销。撤下记录不生成报价。
+- `remaining_slots`、`field_issues`、`pending_commodity` 和 `missing_from_previous` 均为空才进入定稿。历史回放只读原验收证据，不为旧日期补造滚动记录或撤下依据，不触发发布。
+
+#### 交叉观察
+
+摘要最多展示两条，完整匹配见本地 HTML。连续三日扩散的分组只与当日更新、名称去掉 ETF 后完全一致、连续净申购至少两日且有金额的方向匹配。单日大涨、连涨或区间累涨品种须有截至事实日已核实的披露映射，按公司名称和代码与百日新高名单双重核对。新高与当日已触发、次一开放日异动测算分开写。ETF 动向优先展示区间涨跌与申赎方向背离扩大的可比样本，保留日期和实际范围。无匹配时省略对应判断，不推断价格或盈利。
+
 ETF 涨幅榜及当天申赎列的验收凭证保存实际范围和表头日期。短榜在元数据边界写 `分页条数:高/低` 或 `分页条数:方向净申购/方向净赎回/个基净申购/个基净赎回` 的数字实值，说明核对到尾页、空榜或来源未披露的依据。同日已核实未显示的单个字段在相应边界备注 `源缺字段 证券代码或方向名称/字段名` 及证据。动向保存更新时间、两个榜单的源公布条数及页尾证据。商品分类及精选也保留各自尾页和独立计数。
 
 ```bash
-python3 scripts/automations/kaipanla_daily.py finalize --date "$date_to_check" --input-by codex_automation
-python3 scripts/automations/kaipanla_daily.py publish --date "$date_to_check" --input-by codex_automation
+scripts/project-python -B scripts/automations/kaipanla_daily.py finalize --date "$date_to_check" --input-by codex_automation
+scripts/project-python -B scripts/automations/kaipanla_daily.py publish --date "$date_to_check" --input-by codex_automation
 ```
 
-`finalize` 从批次日志重建原值并验收四个模块，再生成正式归档。已存前日快照先核验后比较，缺前日快照时标不可比，异动历史以可核实的本月边界验收。缺少的商品历史日期在计算中保留空位。`publish` 只接受 21:00 后的当日正式归档，重复成功回执直接跳过。尝试与成功回执独立于归档哈希保存，发送结果不明时先核对钉钉。回放采用 `replay --date YYYY-MM-DD --input-by USER --output <新目录>`，新版预览保留在指定目录，回执标记无发布资格。 核验和成功发送回执均记录运行脚本的 `runtime_sha256`，用于核对定稿和发送时使用的版本。
+`finalize` 从批次日志重建原值并验收四个模块，再生成正式归档。实时定稿要求前一开放日商品名册核验通过。其他比较缺少可比快照时标不可比，异动历史以可核实的本月边界验收。缺少的商品历史日期在计算中保留空位。`publish` 只接受 21:00 后的当日正式归档，重复成功回执直接跳过。尝试与成功回执独立于归档哈希保存，发送结果不明时先核对钉钉。回放采用 `replay --date YYYY-MM-DD --input-by USER --output <新目录>`，新版预览保留在指定目录，回执标记无发布资格。 核验和成功发送回执均记录运行脚本的 `runtime_sha256`，用于核对定稿和发送时使用的版本。
 
 ## 百日新高口径
 
@@ -139,7 +151,7 @@ python3 scripts/automations/kaipanla_daily.py publish --date "$date_to_check" --
 历史短缺优先检查近 20 日只缺一天的品种，按日期和分类成批查源。分类页未见的少量品种再核对详情标题、日期和明确涨幅。可见的 `0.00%` 按原值保存。
 
 ```bash
-python3 scripts/automations/kaipanla_daily.py repair-history \
+scripts/project-python -B scripts/automations/kaipanla_daily.py repair-history \
   --date "$date_to_check" --input-by USER --repair-input "verified-history.csv"
 ```
 
@@ -163,15 +175,19 @@ python3 scripts/automations/kaipanla_daily.py repair-history \
 | `日期/market-alerts.csv`、`market-alert-coverage.md` | 异动提醒原值、结构化字段、核验覆盖与历史增量边界 |
 | `日期/etf-market.csv`、`etf-flows.csv`、`etf-trends.csv`、`etf-coverage.md` | ETF 榜单原值、行情与申赎数据日、动向、筛选范围及披露覆盖 |
 | `日期/report.html`、`report-vN.html` | 当前报告和历史版本，完整命中名单及方法折叠展示 |
-| `日期/report.txt`、`report-vN.txt` | 本次保存的推送摘要文本，后续可使用 Markdown |
+| `日期/report.md` | 钉钉原文，直接作为发送正文与哈希核对依据 |
 | `日期/quote-repair-audit.csv`、`quote-repair-receipt.txt` | 本次逐项修复审计和覆盖验收 |
-| `日期/delivery-receipt.txt` | 版本、发送结果与内容哈希回执，后续可使用 Markdown |
+| `日期/delivery-receipt.md` | 版本、发送结果与内容哈希回执 |
 
 当前逐日 CSV 字段为 `date,name,category,pct,status,source`，详情历史补采另存 `price`。后续执行须连同读取时间、原页面涨幅和补算依据保存，扩展字段或另存证据文件均需保持原始依据可查。旧档没有的信息不得追填为当时已记录。
 
 同品种同日期重复数据先核对来源和版本，数值冲突须复核，不能盲目覆盖。早期 `commodity-baseline.csv`、20 日汇总和逐日文件是不同版本或视图，不得全数拼接导致重复计数。不直接写 SQLite、YAML 或手拼业务 JSON，不写关注池、持仓、认知和交易计划。
 
-钉钉摘要约 350～550 字，短标题、短行。顺序为百日新高及附入选理由的观察股、异动提醒、ETF、商品单日明显上涨与持续涨价，末尾列总核验量、有涨幅量、来源未显示数和 20 日完整窗。慢涨代表注明当日、区间涨幅及上涨日数，优先展现当日回落但区间仍走强的代表。完整名单保留在本地 HTML，全量结果和 5/10/20 日覆盖保留 CSV 和回执。解读标 `[判断]`。
+### 钉钉手机排版
+
+首屏列百日新高总数、较上日净变化和新增数，三者分开。仅有证据时加交叉观察，最多两条。四段依次为板块与观察股、异动与监控、ETF 趋势、商品与 A 股映射。使用加粗小标题和短列表，不用宽表格。板块近三日数量与观察股名称、代码同行。分开写当日触发和下个开放日测算。ETF 先写背离或同向，金额与区间涨跌在同一项目内换行，单独注明申赎披露日和动向更新时间。每个商品一条，映射股跟随对应品种。底部引用行列总核验量、有涨幅量、来源未显示数和 20 日完整窗。回放与正式定稿使用相同的正文模板，旧稿只读，不补发。
+
+慢涨代表注明当日、区间涨幅及上涨日数，优先展现当日回落但区间仍走强的代表。完整名单保留在本地 HTML，全量结果和 5/10/20 日覆盖保留 CSV 和回执。解读标 `[判断]`。
 
 使用既有 [DingTalkPusher](../scripts/pushers/dingtalk_pusher.py)，安全加载 `scripts/.env`，不展示或归档凭据。`initialize` 成功后调用 `send_markdown`。只有返回成功才标记已发送，保存发送结果和内容哈希。同事实日同内容已有成功回执则跳过，明确失败可有限重试，结果不确定先核验以免重复。采集完成、归档完成和发送成功分别确认。
 

@@ -115,6 +115,10 @@ def render_rows(result):
     stage = "09:40 开盘复核" if result["stage"] == "open-review" else WINDOWS[result["stage"]].title
     matches = [match for match in pk.get("matches", []) if match["state"] == "valid"]
     lines = ["", f"## {stage} PK 排名 [判断]", ""]
+    ranking = pk.get("ranking_model")
+    if ranking:
+        label = "核验通过" if ranking["status"] == "complete" else "未通过核验"
+        lines.append(f'排名模型 {ranking["model"]}（{label}）。')
     current = pk.get("policy") in {POLICY, POLICY_FIVE_MINUTES}
     if current:
         lines.extend(_sector_summary(pk))
