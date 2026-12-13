@@ -14,6 +14,7 @@ export type Experiment = {
   entry: string | null
   status: string
   coverage: string
+  signal_source?: string
   execution_status: string | null
   cohort: string
   top_k: number
@@ -34,7 +35,14 @@ export type Experiment = {
   scored_folds: Value
   result_sha256: string
 }
-export type Strategy = { name: string; title: string; stages: string[]; version: string }
+export type Strategy = {
+  name: string
+  title: string
+  stages: string[]
+  version: string
+  signal_source?: string
+  standard_scorecard?: boolean
+}
 export type Catalog = { strategies: Strategy[]; frameworks: Record<string, string | null> }
 export type VersionMap = Record<
   string,

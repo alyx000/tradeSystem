@@ -141,6 +141,8 @@ function Headline({ run }: { run: Details }) {
               {label(r)}
               {r.hold != null ? ' · 持有 ' + r.hold + ' 日' : ''}
             </span>
+            {r.signal_source === 'signals.sqlite3' && <span>名单来源 · 统一信号历史库</span>}
+            {r.signal_source === 'legacy_archives' && <span>名单来源 · 指定目录的旧版原档</span>}
           </div>
         </div>
         <a
