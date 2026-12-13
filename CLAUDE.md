@@ -3,7 +3,7 @@
 
 使用 `scripts/project-python`。盘后主报告、涨停溢价回填、严重异动反馈、关注池日报、两融与指数联动、板块相关性、宏观快讯、盘前简报均暂停钉钉自动推送，继续原有采集和本地归档。观察池异动提醒暂停，核心关注的到价提醒保留。手动补跑遵守相同偏好。两日及每周交易复盘仅在本地交付，账本明细不外发。相关配置优先于下方历史说明。
 
-[本地量化回测](docs/backtest/README.md)用 `backtest list|inspect|scorecard|run|optimize|compare`。手工生成须 `--input-by USER --no-push`，CLI 和工作台不发送、不补采、不写业务表。仅主项目 23:20 原任务收尾可按开放日发一条[钉钉摘要](docs/backtest/scorecard.md#钉钉日报)，明细留在本机看板。
+[本地量化回测](docs/backtest/README.md)用 `backtest list|inspect|scorecard|signals|run|optimize|compare`。从[统一信号历史库](docs/backtest/signals.md)读名单，23:20 原任务先导入再计分。手工生成须 `--input-by USER --no-push`，CLI 和工作台不发送、不补采、不写业务表。仅主项目 23:20 原任务收尾可按开放日发一条[钉钉摘要](docs/backtest/scorecard.md#钉钉日报)，明细留在本机看板。
 
 工作日 09:15、09:20、09:21、09:24 的竞价采样与正常交易时段分开。十分钟时槽保留封开板与题材扩散证据，盘后按事实日核对。盘中指数监控沿用各自的行情源、时段和回执。手动回验不补发历史。
 

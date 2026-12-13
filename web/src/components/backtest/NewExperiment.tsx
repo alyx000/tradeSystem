@@ -86,6 +86,8 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
     ),
   )
   const selected = catalog.strategies.filter((s) => names.includes(s.name))
+  const extras = selected.filter((s) => s.standard_scorecard === false)
+  const library = selected.length > 0 && selected.every((s) => s.signal_source === 'signals.sqlite3')
   const slots = [...new Set(selected.flatMap((s) => s.stages))]
   const filtered = selected.filter(
     (s) => stages.length > 0 && !s.stages.some((k) => stages.includes(k)),
@@ -180,7 +182,7 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
     <form className="bt-panel bt-form" aria-label="新建回测" onSubmit={onSubmit}>
       <div className="bt-between">
         <h3>新建实验</h3>
-        <span className="bt-muted">上海时间 · 仅使用本地历史档案</span>
+        <span className="bt-muted">上海时间 · {library ? '统一信号历史库' : '仅使用本地历史档案'}</span>
       </div>
       <fieldset disabled={busy}>
         <div className="bt-modes">
@@ -243,6 +245,11 @@ export default function NewExperiment({ catalog, previous, busy, issue, submit, 
           <p className="bt-muted" aria-live="polite">
             当前选择 · {selected.map((s) => s.title).join('、') || '尚未选择策略'}
           </p>
+          {extras.length > 0 && (
+            <p className="bt-muted">
+              补充模型 · {extras.map((s) => s.title).join('、')}。可单独回测，不计入标准日更。
+            </p>
+          )}
           {stages.length > 0 && (
             <p className="bt-muted" aria-live="polite">
               生效时段 · {stages.map(translate).join('、')}

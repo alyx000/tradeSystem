@@ -107,12 +107,26 @@ def test_engine_import_keeps_caller_decimal_context():
     import subprocess
     from pathlib import Path
 
-    if not find_spec("rqalpha"):
+    spec = find_spec("rqalpha")
+    if not spec:
         pytest.skip("可选依赖")
     root = Path(__file__).resolve().parents[3]
-    code = "import decimal,sys;sys.path.insert(0,'scripts');decimal.getcontext().prec=31; import backtest.engines.rqalpha_engine; assert decimal.getcontext().prec==31"
+    # project-python -c 默认是标准环境，子进程沿用本次引擎测试已选中的独立依赖。
+    code = """
+import decimal, sys
+sys.path[:0] = ["scripts", sys.argv[1]]
+decimal.getcontext().prec = 31
+import backtest.engines.rqalpha_engine
+assert decimal.getcontext().prec == 31
+"""
     subprocess.run(
-        [str(root / "scripts/project-python"), "-B", "-c", code],
+        [
+            str(root / "scripts/project-python"),
+            "-B",
+            "-c",
+            code,
+            str(Path(spec.origin).parents[1]),
+        ],
         cwd=root,
         check=True,
         timeout=60,

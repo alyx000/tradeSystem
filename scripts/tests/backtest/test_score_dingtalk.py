@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from automations import scorecard_dingtalk as notify
 from backtest.data.calendar import local
+from backtest.reports import archive
 from backtest.scorecard import runner
 from pushers.dingtalk_pusher import DingTalkPusher
 
@@ -32,7 +33,11 @@ def ready(source, monkeypatch):
     flag.parent.mkdir()
     flag.touch(mode=0o600)
     out = source / "data/reports/backtest"
-    reply = runner.run(source, out, D, 36, "launchd", now=local(D, "23:24"))
+    monkeypatch.setattr(archive, "ROOT", source)
+    monkeypatch.setattr(archive, "OUTPUT", out)
+    reply = runner.run(
+        source, out, D, 36, "launchd", now=local(D, "23:24"), sync_signals=True
+    )
     assert reply["standard"] and reply["status"] == "partial"
     monkeypatch.setattr(notify, "ROOT", source)
     monkeypatch.setattr(notify, "_now", lambda: local(D, "23:26"))
@@ -52,11 +57,12 @@ def ready(source, monkeypatch):
     return reply, out / "dingtalk" / (D + ".json"), calls
 
 
-def test_receipt_dedups_even_after_different_score_id(ready):
+def test_receipt_dedups_even_after_different_score_id(ready, monkeypatch):
     reply, receipt, calls = ready
     assert notify.deliver(D, reply) == "sent"
     assert notify.deliver(D, reply) == "duplicate"
-    volume(notify.ROOT, DAYS[-4])
+    # 已封存选股不会因补入原件而改变。用同日程序版本变化模拟另一次计分。
+    monkeypatch.setattr(archive, "code_identity", lambda: {"commit": "updated"})
     changed = runner.run(
         notify.ROOT, receipt.parents[1], D, 36, "launchd", now=local(D, "23:25")
     )

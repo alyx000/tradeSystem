@@ -139,7 +139,7 @@ def test_after_scan_preserves_exit_and_frozen_date_strips_secrets(env, rc):
     _home, root, _flag, _deploy = env
     calls, result = run(env, rc=rc)
     assert calls[1:] == [
-        f"secondary -B scripts/main.py backtest scorecard --date 2026-12-11 --lookback 36 --source-root {root} --input-by launchd --no-push --json",
+        f"secondary -B scripts/main.py backtest scorecard --date 2026-12-11 --lookback 36 --source-root {root} --input-by launchd --no-push --sync-signals --json",
         "notify",
     ]
     assert "scorecard" in result.stderr

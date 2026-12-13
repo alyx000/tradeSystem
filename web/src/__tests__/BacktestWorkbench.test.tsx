@@ -229,6 +229,31 @@ afterEach(() => {
 })
 
 describe('本地回测工作台', () => {
+  it('按本次回执展示信号来源，单独标识补充模型并保留旧档读法', async () => {
+    const existing = fetchMock.getMockImplementation()!
+    const models = [
+      ...strategies.map((model) => ({ ...model, standard_scorecard: true })),
+      { name: 'new-high', title: '历史新高', version: 'v1', stages: ['close'], standard_scorecard: false },
+    ].map((model) => ({ ...model, signal_source: 'signals.sqlite3' }))
+    fetchMock.mockImplementation(async (url: string, opt?: RequestInit) => {
+      if (url.endsWith('/strategies')) return json({ strategies: models, frameworks: {} })
+      if (url.endsWith('/' + id))
+        return json({ ...detail, summary: { ...run, signal_source: 'signals.sqlite3' } })
+      return existing(url, opt)
+    })
+    renderPage()
+    expect(await screen.findByText('名单来源 · 统一信号历史库')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('实验记录'), { target: { value: id2 } })
+    await screen.findByText(/不模拟成交/)
+    expect(screen.queryByText('名单来源 · 统一信号历史库')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /新建实验/ }))
+    const form = within(screen.getByRole('form', { name: '新建回测' }))
+    expect(form.getByText(/上海时间 · 统一信号历史库/)).toBeInTheDocument()
+    fireEvent.click(form.getByLabelText('历史新高'))
+    expect(form.getByText(/补充模型.*历史新高/)).toBeInTheDocument()
+    expect(form.getByLabelText('盘后')).toBeInTheDocument()
+  })
+
   it('核验本地成绩单切换和缺失值，刷新失败时不复用旧入口', async () => {
     renderPage()
     const block = within(await screen.findByRole('region', { name: '策略每日成绩单' }))

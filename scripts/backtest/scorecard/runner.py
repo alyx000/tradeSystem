@@ -12,9 +12,10 @@ from db.connection import get_readonly_connection
 from ..data.calendar import TZ, local, stamp
 from ..data.history import open_days
 from ..data.point_in_time import Market
-from ..registry import strategies
+from ..registry import strategies, strategy
 from ..reports import archive
 from ..service import actor_name
+from ..signals import playback
 from . import storage
 from .build import assemble
 
@@ -40,7 +41,9 @@ def window(source, day, lookback):
         )
 
 
-def run(source, output, day, lookback, actor, names=None, *, now=None):
+def run(
+    source, output, day, lookback, actor, names=None, *, now=None, sync_signals=False
+):
     actor = actor_name(actor)
     now = stamp(now) if now else datetime.now(TZ)
     if date.fromisoformat(day).isoformat() != day or day > now.date().isoformat():
@@ -50,8 +53,17 @@ def run(source, output, day, lookback, actor, names=None, *, now=None):
     all_names = [model.name for model in strategies()]
     if names is None:
         names = all_names
-    if not names or len(set(names)) != len(names) or set(names) - set(all_names):
+    for name in names:
+        strategy(name)
+    if not names or len(set(names)) != len(names):
         raise ValueError("策略为空、重复或未接入")
+    if sync_signals and (
+        lookback != 36
+        or names != all_names
+        or Path(source).resolve() != archive.ROOT
+        or Path(output).resolve() != archive.OUTPUT
+    ):
+        raise ValueError("信号历史库只接受本机全部模型 36 个开放日的标准成绩")
     days = window(source, day, lookback)
     if not days or now < local(day, "15:00"):
         return {
@@ -65,17 +77,63 @@ def run(source, output, day, lookback, actor, names=None, *, now=None):
         "date": day,
         "lookback": lookback,
         "strategies": list(names),
-        "standard": lookback == 36 and names == all_names,
+        "standard": False,
     }
     with storage.lock(output):
         code = archive.code_identity()
-        with Market(source, days[0], day) as market:
-            if market.days != days:
-                raise RuntimeError("计算期间开放日历变化")
-            doc, samples = assemble(
-                market, names, min(now, local(day, "23:59:59.999999"))
-            )
-            sources = {"inputs": market.inputs, "gaps": market.gaps}
-        if code != archive.code_identity():
-            raise RuntimeError("计算期间源码变化，未发布")
-        return storage.publish(output, request, code, sources, doc, samples, now)
+        asof = min(now, local(day, "23:59:59.999999"))
+
+        def publish(db=None, *, expected=None, context=None, outcomes=None):
+            with Market(source, days[0], day) as market:
+                if market.days != days:
+                    raise RuntimeError("计算期间开放日历变化")
+                books = playback.load(market, names, asof=asof, db=db)
+                request["standard"] = (
+                    lookback == 36
+                    and names == all_names
+                    and market.root == archive.ROOT
+                    and market.signal_source == playback.SOURCE
+                    and all(
+                        f"sqlite:signals:{day}:{name}:{stage}" in market.inputs
+                        for name in names
+                        for stage in strategy(name).stages
+                    )
+                )
+                doc, samples = assemble(market, names, asof, books=books)
+                if db is not None:
+                    playback.require(doc["signals"] == expected, "与成绩单信号计数不符")
+                    playback.require(doc["context"] == context, "计分期间市场环境变化")
+                    for row in samples:
+                        label = outcomes[row["day"], row["code"]]
+                        playback.require(
+                            all(
+                                row[k][h] == label[k][h]
+                                for k in ("returns", "states")
+                                for h in row[k]
+                            ),
+                            "计分期间反馈行情变化",
+                        )
+                sources = {
+                    "inputs": market.inputs,
+                    "gaps": market.gaps,
+                    "signal_source": market.signal_source,
+                }
+                if code != archive.code_identity():
+                    raise RuntimeError("计算期间源码变化，未发布")
+                result = storage.publish(
+                    output,
+                    request,
+                    code,
+                    sources,
+                    doc,
+                    samples,
+                    now,
+                    defer=db is not None,
+                )
+                return dict(result, signal_source=market.signal_source)
+
+        if not sync_signals:
+            return publish()
+        from ..signals.sync import update
+
+        return update(source, output, actor, now, asof, days, names, publish)

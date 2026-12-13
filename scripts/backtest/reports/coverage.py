@@ -49,7 +49,10 @@ def describe(market, book, job):
     if not verified:
         status = (
             "source_failed"
-            if any(b["status"] != "skipped" for b in book.batches)
+            if any(
+                b["status"] not in ("skipped", "unarchived", "missing_data")
+                for b in book.batches
+            )
             else "missing_data"
         )
     elif any(b["state"] != "complete" for b in by_slot) or not valid:
@@ -60,6 +63,7 @@ def describe(market, book, job):
     signals = book.signals
     return {
         "status": status,
+        "signal_source": getattr(market, "signal_source", "legacy_archives"),
         "days": market.days,
         "open_days": len(market.days),
         "batches": len(book.batches),

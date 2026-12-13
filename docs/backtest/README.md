@@ -2,6 +2,8 @@
 
 本地实验只消费已存在的事实，不启动采集、在线模型、消息、调度、实盘扫描或交易写入。信号收益、模拟组合与历史留出使用不同分母。参数只用于研究。参见[资产审计](audit.md)、[逐项覆盖](coverage.md)、[技术选型与性能](selection.md)、[实施与验收](plan.md)。
 
+本机回测直接从[统一信号历史库](signals.md)获取名单。工作台、区间覆盖查询、两个研究引擎、参数优化和成绩单共用同一读库入口。日更先导入新增批次，再读库计分。交易日、成交、复权和后续反馈仍按截止日从本地行情核验。查看实验回执的 `signal_source` 和 `coverage`，缺档不能作为零候选。
+
 ## 每日成绩与环境
 
 [操作、选股目录和指标定义](scorecard.md) · [真实样本、环境对照和局限](score-validation.md) · [实施计划](score-plan.md)
@@ -44,7 +46,7 @@ scripts/project-python -B scripts/main.py backtest list --json
 
 `scripts/project-python` 仅为 `scripts/main.py backtest list|inspect|run|optimize|compare` 与独立工作台、对账工具（`backtest_workbench.py` 和 `backtest_verify.py`）使用这套环境。历史选型及缓存基准另需[选型环境](selection.md)，不在日常入口内。相对路径从项目根目录运行。支持常规调用和 `-B` 前缀。未安装时仍使用原有依赖。启用后，若解释器或虚拟环境配置缺失、基础版本指纹、基础清单或研究清单不一致，研究命令会报错。移开独立环境的 `research-requirements.txt` 可停用切换。通用 API 保持标准环境，查看需 PyArrow 的组合明细或创建实验时用[独立工作台](#工作台与-http)。
 
-数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读当前项目。输出固定写在当前项目的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
+数据放在其他项目时，CLI 用 `--source-root` 只读指定其根目录。默认读当前项目的 `data/reports/backtest/signals.sqlite3`。仅外部未建库目录兼容旧版原档，并标记 `legacy_archives`。输出固定写在当前项目的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest inspect --strategy board-break --start 2026-11-15 --end 2026-12-11 --source-root /Users/alyx/tradeSystem --json
@@ -55,7 +57,7 @@ scripts/project-python -B scripts/main.py backtest list --runs --json
 scripts/project-python -B scripts/main.py backtest compare --runs RUN_ID_1 RUN_ID_2 --json
 ```
 
-- `inspect` 不指定日期时返回策略描述和默认参数。指定日期则必须同时提供起止日，核对档案、版本和时槽。`list --runs` 只核对清单，`compare` 校验全部文件后比较 2 至 12 次实验。
+- `inspect` 不指定日期时返回策略描述和默认参数。指定日期则必须同时提供起止日，核对 `coverage.signal_source`、版本和时槽。`list` 的 `standard_scorecard` 标记标准日更范围。其余补充选股可单独回测。`list --runs` 只核对清单，`compare` 校验全部文件后比较 2 至 12 次实验。
 - `run` 默认 `vectorbt`，生成独立信号研究。`rqalpha` 额外模拟共享现金组合。`optimize` 默认双引擎，在输入参数组合之外逐一模拟各网格和同窗基准。`--config` 支持本地 YAML、JSON 或相同操作的旧 `config.json`，显式命令行选项覆盖对应字段。禁止重复键、别名、路径和执行指令。`--strategy` 与 `--stage` 可重复。
 - `--cohort pk|ranked|all|observed|not-observed|rejected|mechanical` 分别指定原榜前 K、同榜全体、全部候选、正式观察、正式名单外、明确不纳入、纯量价前 K。`pk` 必须有完整原榜，`mechanical` 为当前规则单独重算，并列全部保留。默认只取完整批次，`--include-partial` 可单独做敏感性实验，不能把缺失判断变成入选。
 - `--entry minute` 限实际可用后第一根完整交易分钟，`next-window` 为实际可用后且信号日之后首个符合条件的开放日，使用 09:32、09:42 实际行情时点之间的累积量额差。`--hold 1|2|3|5`，`--stop-loss 0.03|0.05|0.07|off`，`--allocation equal|fixed`，`--weight`、`--max-exposure`、`--participation` 均用小数比例。`--commission-bps`、`--slippage-bps` 用基点，`--minimum-fee`、`--initial-cash` 用元。`--min-amount-yi` 用亿元，`--index-ma 0|5|20` 用严格上日上证，`--min-sector-pct` 用截止前申万二级行业剔除个股后的涨幅中位数，单位为百分点。字段未知不能通过所需过滤。详见 `backtest run --help`。

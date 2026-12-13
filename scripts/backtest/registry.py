@@ -112,9 +112,11 @@ class Strategy:
     version: str
     stages: tuple[str, ...]
     archive: str
-    replay: Replay
+    replay: Replay | None
 
     def describe(self):
+        from .signals.store import FILE
+
         return {
             "name": self.name,
             "title": self.title,
@@ -122,6 +124,8 @@ class Strategy:
             "stages": list(self.stages),
             "archive": self.archive,
             "mode": "local_only",
+            "signal_source": FILE,
+            "standard_scorecard": self.replay is not None,
         }
 
 
@@ -142,8 +146,32 @@ def strategies():
     ]
 
 
+def catalog():
+    """补充正式选股允许单独回测。日更和推送仍使用原注册清单。"""
+    return [
+        *strategies(),
+        *(
+            Strategy(name, title, "supplement-v1", slots, "signals.sqlite3", None)
+            for name, title, slots in (
+                ("board-break-close", "断板反包 · 盘后", ("close",)),
+                ("new-high", "前复权历史新高", ("close",)),
+                ("course-0811", "0811 · 梯量和二波", ("ladder", "wave")),
+                ("course-0823", "0823 · 平台首破初筛", ("2015",)),
+                (
+                    "course-0323",
+                    "0323 · 正式盘后选股",
+                    ("wave", "weekly", "monthly", "earnings"),
+                ),
+                ("course-0408-weak", "0408 · 弱转强事前名单", ("prepared",)),
+                ("course-0408-volume", "0408 · 均量线事前名单", ("prepared",)),
+                ("course-0408-string", "0408 · 串阳首阴事前名单", ("prepared",)),
+            )
+        ),
+    ]
+
+
 def strategy(name):
-    for item in strategies():
+    for item in catalog():
         if item.name == name:
             return item
     raise ValueError(f"未知策略 {name}")

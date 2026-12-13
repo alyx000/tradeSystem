@@ -82,6 +82,7 @@ def run(args):
         "--input-by",
         actor,
         "--no-push",
+        "--sync-signals",
         "--json",
     ]
     # 仅计分进程及其子进程使用独立进程组。原扫描已经退出，超时不影响下一次扫描。

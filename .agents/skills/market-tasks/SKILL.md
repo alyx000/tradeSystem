@@ -87,9 +87,11 @@ python3 main.py post --date YYYY-MM-DD
 
 ## 本地回测
 
+- [选股信号历史库](../../../docs/backtest/signals.md)用 `backtest signals --date YYYY-MM-DD --json` 只读查询，或打开 `data/reports/backtest/signals.html`。23:20 收尾以 `--sync-signals` 先导入再读库计分，核对 `signal_history` 和批次覆盖。原档、复算、复核和事件分开。
+
 - 优先给[本机看板](../../../docs/backtest/scorecard.md#固定看板)的稳定入口 `data/reports/backtest/dashboard.html`。核对事实日、标准批次、校验异常及 `view_errors`。新模型按[接入步骤](../../../docs/backtest/strategy-guide.md)明确注册，验证名单、时点、历史覆盖和实际运行版本。主项目 23:20 原任务收尾生成成绩并按开放日发送一条钉钉摘要，核对同日档案和送达回执。CLI、工作台和手动回放禁推，禁止补发或另建时钟。
 
-- 先 `backtest list --json`，用 `backtest inspect --strategy board-break --start YYYY-MM-DD --end YYYY-MM-DD --json` 核实覆盖，日期按上海时间。详见[本地回测](../../../docs/backtest/README.md)。
+- 先 `backtest list --json`，用 `backtest inspect --strategy board-break --start YYYY-MM-DD --end YYYY-MM-DD --json` 核实覆盖，日期按上海时间。主项目的实验、优化和成绩单直接读库，核对 `signal_source=signals.sqlite3`，缺档留缺。目录的 `standard_scorecard` 区分日更与补充策略。详见[本地回测](../../../docs/backtest/README.md)。
 - `backtest run`、`backtest optimize` 显式带 `--input-by USER --no-push`，仅写独立实验包。`backtest list --runs` 查记录，`backtest compare --runs ID1 ID2` 校验后并列。固定禁止推送、联网补采及重问历史 AI。
 - `board-break` 优先。本地 `daily-leaders` 候选稿、`trend-leader` 当日启动、`emotion-leader` 新增二连板以原档为准，含盘后策略选 `--cohort all` 和次日窗口。部分覆盖须显式选择并注明。人工入口 `/backtest` 复用同一协议，仅本机访问，不经业务写入。
 - 分列独立信号反馈、实际约束模拟、历史留出。先核对输入版本、同榜分母、时点、未平仓及未到期样本。实验参数不得转写交易计划。

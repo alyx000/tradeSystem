@@ -1,4 +1,4 @@
-"""仅消费本地原始证据的统一服务。CLI 和 HTTP 不接收代码、执行器或发送目标。"""
+"""从统一信号历史库读取名单的离线服务。CLI 和 HTTP 不接收代码、执行器或发送目标。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from .optimization.grid import Grid, optimize
 from .registry import Playback, strategy
 from .reports import archive
 from .reports.coverage import describe, outcome_coverage
+from .signals import playback
 
 
 class Job(Request):
@@ -57,8 +58,8 @@ def actor_name(value):
 
 def _replay(market, job):
     book = Playback()
-    for name in job.strategies:
-        book.extend(strategy(name).replay(market))
+    for candidate_set in playback.load(market, job.strategies).values():
+        book.extend(candidate_set)
     book.signals.sort(key=lambda s: (s.available_at, s.strategy, s.batch, s.code))
     if len({s.key for s in book.signals}) != len(book.signals):
         raise ValueError("跨批次信号身份重复")
@@ -81,6 +82,7 @@ def _metadata(job, actor, code, market, book):
     is_trade = job.engine == "rqalpha"
     return {
         "actor": actor,
+        "signal_source": market.signal_source,
         "operation": job.operation,
         "engine": job.engine,
         "code": code,
@@ -181,6 +183,7 @@ def _summary(job, metrics, study, coverage, extra):
         "end": job.end,
         "status": status,
         "coverage": coverage["status"],
+        "signal_source": coverage["signal_source"],
         "execution_status": metrics.get("status"),
         "cohort": p.cohort,
         "top_k": p.top_k,

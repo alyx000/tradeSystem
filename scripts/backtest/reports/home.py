@@ -11,7 +11,7 @@ import os
 import tempfile
 from html import escape
 
-from ..registry import strategies
+from ..registry import catalog
 from . import archive
 from .formatting import STATUS, pct
 
@@ -54,6 +54,7 @@ def write_page(path, text):
 def _bar(root, current):
     links = [
         ("dashboard", "最新成绩"),
+        ("signals", "信号历史库"),
         ("scorecards/index", "历史日期"),
         ("experiments", "回测实验"),
     ]
@@ -169,11 +170,13 @@ def _models(root, doc):
         for row in doc.get("rows", [])
         if row["cohort"] == "all" and row["scopes"]["observed"]["horizons"]["1"]["days"]
     }
-    models = strategies()
+    models = catalog()
     rows = []
     for m in models:
         state = (
-            "未在这份成绩单中"
+            "可单独回测"
+            if m.replay is None
+            else "未在这份成绩单中"
             if m.name not in members
             else "已有到期成绩"
             if m.name in scored
@@ -185,7 +188,8 @@ def _models(root, doc):
         )
     count = sum(m.name in scored for m in models)
     body = (
-        f"<p>已注册 {len(models)} 个策略。最近标准成绩单截至 <time>{escape(doc.get('date', '待生成'))}</time>，"
+        f"<p>回测从统一信号历史库读取名单。已注册 {len(models)} 个策略，其中 {sum(m.replay is None for m in models)} 个补充策略可单独回测。"
+        f"最近标准成绩单截至 <time>{escape(doc.get('date', '待生成'))}</time>，"
         f"其中 {count} 个已注册策略有可计分的 T+1 样本。仅本机查看。</p>"
         "<article><b>已有选股程序时，发给助手</b>"
         "<p>把「模型名或脚本路径」接入回测和每日成绩单，核对原名单和时间，验证后更新本机看板。</p>"

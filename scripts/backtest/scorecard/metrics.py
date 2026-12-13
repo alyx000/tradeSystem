@@ -24,11 +24,11 @@ SEED = 1212
 RESAMPLES = 2000
 
 
-def feedback(m, s, asof):
+def feedback(m, s, asof, *, horizons=HORIZONS):
     """保留原价和因子。任一中间开市日缺证，后续不再跳日取价。"""
     prices = {}
     gap = reason = None
-    for h in range(max(HORIZONS) + 1):
+    for h in range(max(horizons) + 1):
         d = m.shift(s.day, h)
         if not d:
             break
@@ -56,7 +56,7 @@ def feedback(m, s, asof):
     closes = {}
     returns = {}
     states = {}
-    for h in HORIZONS:
+    for h in horizons:
         key = str(h)
         end = ends[key] = m.shift(s.day, h)
         closes[key] = prices.get(h)

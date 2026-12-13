@@ -138,6 +138,10 @@ def _story(doc, data):
             ),
         ]
     extra = f"档案覆盖 · {STATUS[c['status']]}　{c['open_days']} 个开放日，{c['batches']} 批原档，{c['verified_batches']} 批通过核验，{c['unarchived']} 个日期时槽无归档。"
+    if c.get("signal_source") == "signals.sqlite3":
+        extra = "名单来自统一信号历史库 signals.sqlite3。" + extra
+    elif c.get("signal_source") == "legacy_archives":
+        extra = "名单来自指定目录的旧版原档。" + extra
     if m["kind"] == "portfolio":
         extra += f"　成交核验 · {STATUS[m['status']]}"
     hero = f'<div class="hero"><p class="fact">[事实] {e(fact)}</p><p class="judgment">[判断] {e(judgment)}</p><div class="cards">{"".join(cards)}</div><p class="note">{e(extra)}</p></div>'
