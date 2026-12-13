@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from services.board_break_intraday import pk
+from services.board_break_intraday import astra_api, pk
 
 
 def candidate(i):
@@ -19,16 +19,16 @@ def evidence(n=2, stage='tail'):
                 candidates=[candidate(i) for i in range(n)])
 
 
-@pytest.mark.parametrize('defect', ['late', 'other_cutoff', 'missing', 'wrong_tie'])
+@pytest.mark.parametrize('defect', ['late', 'other_cutoff', 'missing', 'wrong_pair'])
 def test_astra_ranking_rejects_wrong_batch_or_invalid_ranks(monkeypatch, defect):
     now = [0]
     previous = []
 
-    def rank(prompt, *, timeout, schema):
-        assert schema == pk.RANKING_SCHEMA and timeout == 60
+    def rank(prompt, *, timeout, schema, audit):
+        assert 'matches' in schema['required'] and timeout == 60
         facts = json.loads(prompt.split('输入证据：', 1)[1])
         assert '600000.SH' not in prompt and '样本0' not in prompt
-        response = dict(evidence_sha256=facts['evidence_sha256'], ranks=[dict(id=2, rank=2), dict(id=1, rank=1)])
+        response = dict(evidence_sha256=facts['evidence_sha256'], matches=[dict(id=1, winner=2, basis='走势')])
         if not previous:
             previous.append(response)
         elif defect == 'late':
@@ -36,17 +36,17 @@ def test_astra_ranking_rejects_wrong_batch_or_invalid_ranks(monkeypatch, defect)
         elif defect == 'other_cutoff':
             response = previous[0]
         elif defect == 'missing':
-            response['ranks'].pop()
-        elif defect == 'wrong_tie':
-            response['ranks'][0]['rank'] = 1
+            response['matches'].pop()
+        elif defect == 'wrong_pair':
+            response['matches'][0]['winner'] = 3
         return json.dumps(response)
 
-    monkeypatch.setattr(pk.astra_api, 'generate', rank)
+    monkeypatch.setattr(astra_api, 'generate', rank)
     valid = pk.run_model(evidence(), clock=lambda: now[0])
     assert valid['status'] == 'complete' and [r['rank'] for r in valid['rows']] == [1, 2]
     rejected = pk.run_model(evidence(stage='open-review'), clock=lambda: now[0])
     assert rejected['status'] == 'incomplete' and rejected['rows'] == []
-    assert len(rejected['matches']) == 1 and rejected['ranking_model']['status'] == 'failed'
+    assert not rejected['matches'] and rejected['ranking_model']['status'] == 'failed'
     assert rejected['ranking_model']['error'] == ('timeout' if defect == 'late' else 'invalid_structured_response')
 
 
@@ -210,39 +210,41 @@ def test_empty_single_duplicates_and_timeout_preserve_semantics():
     assert len(timed['matches']) == 1 and timed['rows'] == []
 
 
-@pytest.mark.parametrize('defect', [None, 'broken_tie', 'duplicate', 'bool', 'hash', 'timeout'])
+@pytest.mark.parametrize('defect', [None, 'wrong_basis', 'duplicate', 'bool', 'hash', 'timeout'])
 def test_astra_rank_requires_complete_identities_and_competition_ranks(monkeypatch, defect):
     e = evidence(4)
     a, b, c, d = [row['code'] for row in e['candidates']]
     # 甲乙丙互有胜负并且都输给丁，产生 1、2、2、2 的竞赛名次。
     outcomes = {(a, b): a, (a, c): c, (b, c): b, (a, d): d, (b, d): d, (c, d): d}
 
-    def match(i, left, right, *_):
-        pair = (left['code'], right['code'])
-        return dict(id=i, a=pair[0], b=pair[1], state='valid', winner=outcomes[pair], reason='核验证据')
+    sectors(e, industry('行业甲', 3, 88), industry('行业乙', 1, 30))
+    codes = [a,b,c,d]
 
-    def generate(prompt, *, timeout, schema):
+    def generate(prompt, *, timeout, schema, audit):
         facts = json.loads(prompt.split('输入证据：', 1)[1])
         assert 0 < timeout <= 60 and a not in prompt and schema['additionalProperties'] is False
-        assert facts['scores'] == [[1, 1, 1], [2, 1, 1], [3, 1, 1], [4, 3, 0]]
-        ranks = [dict(id=i, rank=1 if i == 4 else 2) for i in (4, 3, 2, 1)]
-        answer = dict(evidence_sha256=facts['evidence_sha256'], ranks=ranks)
-        if defect == 'broken_tie':
-            ranks[2]['rank'] = 3
+        assert 'scores' not in facts and 'wins' not in prompt
+        assert facts['cards'][0]['行业']['中位涨幅'] == [3,3]
+        assert facts['cards'][0]['承接']['上涨分钟额占比'] == 65
+        matches = [dict(id=i, winner=codes.index(outcomes[codes[x-1],codes[y-1]])+1, basis='走势')
+                   for i,x,y in facts['pairs']]
+        answer = dict(evidence_sha256=facts['evidence_sha256'], matches=matches)
+        if defect == 'wrong_basis':
+            matches[1]['basis'] = '承接'
         elif defect == 'duplicate':
-            ranks[2]['id'] = 3
+            matches[2]['id'] = 1
         elif defect == 'bool':
-            ranks[0]['rank'] = True
+            matches[0]['winner'] = True
         elif defect == 'hash':
             answer['evidence_sha256'] = 'wrong'
         elif defect == 'timeout':
-            raise pk.astra_api.AstraError('timeout')
+            raise astra_api.AstraError('timeout')
         return json.dumps(answer)
 
-    monkeypatch.setattr(pk, '_match', match)
-    monkeypatch.setattr(pk.astra_api, 'generate', generate)
+    monkeypatch.setattr(pk, '_match', lambda *_: pytest.fail('不应预判'))
+    monkeypatch.setattr(astra_api, 'generate', generate)
     result = pk.run_model(e)
-    assert len(result['matches']) == result['total'] == 6
+    assert result['total'] == 6
     assert result['ranking_model']['model'] == 'gpt-6.3-astra'
     if defect is None:
         assert result['status'] == result['ranking_model']['status'] == 'complete'
@@ -250,3 +252,47 @@ def test_astra_rank_requires_complete_identities_and_competition_ranks(monkeypat
     else:
         assert result['status'] == 'incomplete' and result['rows'] == []
         assert result['ranking_model']['status'] == 'failed'
+
+
+def test_real_duel_can_overturn_industry_and_replay_without_another_call(monkeypatch):
+    from services.board_break_intraday import data
+    e = evidence()
+    sectors(e, industry('甲', 1, 35), industry('乙', 3, 80))
+    e['candidates'][0].update(volume_windows=[5, 100, 200, 2.0], path={'14:50': 0.1})
+    assert pk.run(e)['rows'][0]['name'] == '样本1'
+
+    def choose(prompt, *, timeout, schema, audit):
+        packet = json.loads(prompt.split('输入证据：')[1])
+        assert packet['cards'][0]['成交额对照'][-1] == 2
+        assert packet['cards'][0]['路径较昨收'] == {'14:50': 0.1}
+        assert not {'scores', 'wins', 'ranks'}.intersection(packet)
+        return json.dumps(dict(evidence_sha256=packet['evidence_sha256'],
+                               matches=[dict(id=1, winner=1, basis='承接')]))
+
+    monkeypatch.setattr(astra_api, 'generate', choose)
+    result = pk.run_model(e)
+    assert result['rows'][0]['name'] == '样本0'
+    monkeypatch.setattr(astra_api, 'generate', lambda *a, **kw: pytest.fail('离线复验不调用模型'))
+    saved = json.loads(json.dumps(result, sort_keys=True))
+    assert pk.verify_model(saved)['rows'] == result['rows']
+    for key in ('prompt_sha256', 'response_sha256', 'evidence_sha256'):
+        changed = deepcopy(saved)
+        changed['ranking_model']['batches'][0][key] = 'wrong'
+        with pytest.raises(data.EvidenceError):
+            pk.verify_model(changed)
+    saved['ranking_model']['batches'][0]['response']['matches'][0]['winner'] = 2
+    with pytest.raises(data.EvidenceError):
+        pk.verify_model(saved)
+
+
+def test_failed_second_batch_has_no_partial_ranks(monkeypatch):
+    def choose(prompt, **kwargs):
+        p = json.loads(prompt.split('输入证据：')[1])
+        if p['pairs'][0][0] > 1:
+            raise astra_api.AstraError('timeout')
+        return json.dumps(dict(evidence_sha256=p['evidence_sha256'], matches=[
+            dict(id=i, winner=a, basis='承接') for i,a,b in p['pairs']]))
+    monkeypatch.setattr(astra_api, 'generate', choose)
+    result = pk.run_model(evidence(10))
+    assert result['status'] == 'incomplete' and not result['rows']
+    assert len(result['matches']) == 36 < result['total'] == 45

@@ -22,6 +22,8 @@ MATCH_REASONS = {
 
 def _match_basis(match, industries):
     decision = match['decision']
+    if match.get('method') == 'astra':
+        return decision + '占优'
     basis = MATCH_REASONS[decision]
     if decision == 'sector_dominance':
         industry = industries.get(match['winner'], {}).get('industry')
@@ -32,7 +34,7 @@ def _match_basis(match, industries):
 
 def _rank_basis(row, opponents, standings, industries):
     # 老归档没有当前的逐场裁决字段时，沿用原排名依据。
-    if not opponents or any(match.get('decision') not in MATCH_REASONS for _, match in opponents):
+    if not opponents or any(match.get('method') != 'astra' and match.get('decision') not in MATCH_REASONS for _, match in opponents):
         return row['reason'].rstrip('。')
 
     closest = sorted(opponents, key=lambda pair: (abs(standings[pair[0]]['rank'] - row['rank']), pair[0]))
@@ -248,7 +250,7 @@ def messages(result):
         captured = datetime.fromisoformat(stamp).astimezone(TZ)
         sector_line = f'申万二级行业快照 {captured:%H:%M:%S}（北京时间）'
         if 'mapped_count' in sector:
-            decided = sum(m.get('method') == 'sector' for m in pk.get('matches', []))
+            decided = sum(m.get('method') == 'sector' or m.get('decision') == '行业' for m in pk.get('matches', []))
             sector_line += f" · 已知归属 {sector['mapped_count']}/{sector['expected']} · 行业裁决 {decided}/{pk['total']} 场"
     elif count == 1:
         sector_line = '单只候选，无需行业对比。'

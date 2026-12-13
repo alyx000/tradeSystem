@@ -1,11 +1,10 @@
-"""盘中断板候选的可复算循环赛：板块优先，再比较同窗口量价承接与走势。"""
+"""盘中断板候选的可复算循环赛：正式逐场由 Astra 裁决，旧规则供历史复算。"""
 from itertools import combinations
-import json
 from math import isfinite
 import time
 
 from services.board_break.pk import rank_matches
-from . import astra_api
+from . import astra_duels
 from .data import digest
 from .windows import WINDOWS
 
@@ -30,17 +29,6 @@ RULES = {
 RULES_FIVE_MINUTES = {
     **RULES,
     'trend': '用09:31至09:35五根闭合分钟比较开盘以来走势、距窗口高点的留存及09:33至09:35的变化。',
-}
-RANKING_SCHEMA = {
-    'type': 'object',
-    'properties': {
-        'evidence_sha256': {'type': 'string'},
-        'ranks': {'type': 'array', 'items': {
-            'type': 'object', 'properties': {'id': {'type': 'integer'}, 'rank': {'type': 'integer'}},
-            'required': ['id', 'rank'], 'additionalProperties': False,
-        }},
-    },
-    'required': ['evidence_sha256', 'ranks'], 'additionalProperties': False,
 }
 
 
@@ -238,58 +226,12 @@ def run(evidence, *, budget_seconds=180, clock=time.monotonic):
 
 
 def run_model(evidence, *, budget_seconds=60, clock=time.monotonic):
-    """把已核验的胜场交给 Astra 排名，按原赛制复算后才出榜。"""
-    deadline = clock() + budget_seconds
-    result = run(evidence, budget_seconds=budget_seconds, clock=clock)
-    if result['status'] != 'complete' or len(result['rows']) < 2:
-        return result
+    """仅无对手时沿用本地逻辑。多股不预判胜负。"""
+    if len(evidence['candidates']) < 2:
+        return run(evidence)
+    return astra_duels.judge(evidence, _rank_rows, budget_seconds, clock)
 
-    rows = sorted(result['rows'], key=lambda row: row['code'])
-    facts = [[i, row['wins'], row['direct_wins']] for i, row in enumerate(rows, 1)]
-    packet = dict(date=evidence['date'], cutoff=evidence['cutoff'], source_sha256=result['evidence_sha256'],
-                  scores=facts)
-    checksum = digest(packet)
-    expected = {i: row['rank'] for i, row in enumerate(rows, 1)}
-    audit = dict(provider=astra_api.PROVIDER, model=astra_api.MODEL, reasoning_effort=astra_api.REASONING_EFFORT,
-                 status='failed', evidence_sha256=checksum)
-    result.update(rows=[], status='incomplete', ranking_model=audit)
-    prompt = (
-        '根据已核验的断板反包 PK 胜场给全部匿名候选排名。'
-        '每行是[编号,总胜场,同总胜场组内胜场]。先按总胜场降序，再按同组胜场降序。'
-        '两项相同则并列，名次等于1加上严格领先的候选数，例如1、2、2、4。'
-        '禁止以编号打破并列。只返回 JSON 对象，字段 evidence_sha256 和 ranks，'
-        'ranks 的每项恰含整数 id（编号）和 rank（名次）。'
-        '仅回传输入中的 evidence_sha256，每个编号恰出现一次。不要输出 Markdown。\n'
-        '输入证据：' + json.dumps(dict(packet, evidence_sha256=checksum), ensure_ascii=False, separators=(',', ':'))
-    )
-    audit['prompt_sha256'] = digest(prompt)
-    try:
-        timeout = int(deadline - clock())
-        if timeout < 1:
-            raise astra_api.AstraError('timeout')
-        answer = json.loads(astra_api.generate(prompt, timeout=timeout, schema=RANKING_SCHEMA))
-        if clock() >= deadline:
-            raise astra_api.AstraError('timeout')
-        if (not isinstance(answer, dict) or set(answer) != {'evidence_sha256', 'ranks'}
-                or answer['evidence_sha256'] != checksum or not isinstance(answer['ranks'], list)
-                or len(answer['ranks']) != len(rows) or any(
-                    not isinstance(row, dict) or set(row) != {'id', 'rank'}
-                    or any(type(value) is not int for value in row.values()) for row in answer['ranks']
-                )):
-            raise ValueError('排名回包格式不符')
-        ranks = {row['id']: row['rank'] for row in answer['ranks']}
-        if ranks != expected:
-            raise ValueError('排名与已核验胜场不符')
-    except astra_api.AstraError as exc:
-        audit['error'] = exc.reason
-        result['reason'] = 'Astra 排名超时' if exc.reason == 'timeout' else 'Astra 排名请求失败'
-        return result
-    except (ValueError, TypeError, RecursionError):
-        audit['error'] = 'invalid_structured_response'
-        result['reason'] = 'Astra 名次未通过身份、胜场与并列核验'
-        return result
 
-    ranked = [dict(rows[number - 1], rank=rank) for number, rank in ranks.items()]
-    audit.update(status='complete', response_sha256=digest(answer))
-    result.update(status='complete', rows=sorted(ranked, key=lambda row: (row['rank'], row['code'])))
-    return result
+def verify_model(ranking):
+    """仅按归档的逐场原始裁决复算，不重新请求模型。"""
+    return astra_duels.verify(ranking, _rank_rows)

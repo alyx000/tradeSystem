@@ -118,7 +118,7 @@ def test_live_assessment_and_final_copy_once_with_receipt(wired,tmp_path,monkeyp
             assert facts['补充事实'] == ['09:40对照未核全，变化待核。']
             return '\n'.join(['环境谨慎，数值候选1只，正式观察 1 只。',
                                *facts['补充事实'], *facts['数据缺口'],
-                               '第1名 文投控股（600715.SH），纳入正式观察。'])
+                               '第1名 文投控股（600715.SH），纳入正式观察。' + facts['PK名次'][0]['逐股判断']])
         assert '文投控股是短剧前排' in prompt
         audit.update(requests=1,usageMetadata=dict(promptTokenCount=42))
         return json.dumps(dict(environment='谨慎',summary='缺可比同行，仍需看均价能否守住。',
@@ -242,9 +242,10 @@ def test_live_astra_high_requests_through_verified_copy(monkeypatch, stage):
         assert '私人内容' not in prompt
         if not calls:
             facts = json.loads(prompt.split('输入证据：')[1])
-            assert facts['scores'] == [[1, 1, 0], [2, 0, 0]]
+            assert 'scores' not in facts and facts['pairs'] == [[1, 1, 2]]
+            assert all({'走势', '承接', '行业', '成交额对照'} <= card.keys() for card in facts['cards'])
             text = json.dumps(dict(evidence_sha256=facts['evidence_sha256'],
-                                   ranks=[dict(id=1, rank=1), dict(id=2, rank=2)]))
+                                   matches=[dict(id=1, winner=1, basis='走势')]))
         elif len(calls) == 1:
             obj = reply(r)
             obj['candidates'][0]['reason'] = '承接较稳，仍需看均价能否守住。'
@@ -257,8 +258,8 @@ def test_live_astra_high_requests_through_verified_copy(monkeypatch, stage):
             assert [row['名次'] for row in facts['PK名次']] == [1, 2]
             text = '\n'.join(['环境谨慎，数值候选2只，正式观察0只，PK 1场。',
                               *facts['补充事实'], *facts['数据缺口'],
-                              '第1名 测试股（600100.SH）1胜0负，胜乙样本（量价承接与走势均占优），不纳入。',
-                              '第2名 乙样本（600101.SH）0胜1负，负于测试股（量价承接与走势均占优），不纳入。'])
+                              '第1名 测试股（600100.SH）不纳入。承接较稳，仍需看均价能否守住。',
+                              '第2名 乙样本（600101.SH）不纳入。走势偏弱，留意承接能否修复。'])
         calls.append('text' in body)
         message = dict(type='message', status='completed', content=[dict(type='output_text', text=text)])
         return SimpleNamespace(status_code=200, json=lambda: dict(

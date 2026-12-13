@@ -5,7 +5,7 @@ import json
 import time
 
 from .data import TZ, digest
-from . import astra_api, copy_check, push_report, status_report
+from . import astra_api, astra_duels, copy_check, push_report, status_report
 
 
 MAX_SECONDS = 120
@@ -74,6 +74,13 @@ def _facts(result, delayed):
                 排名依据=push_report._rank_basis(row, opponents[code], standings, industries),
             ))
 
+    focus = bool(ranking and response and result.get('analysis_version') == astra_duels.VERSION)
+    if focus:
+        reasons = {item['code']: item['reason'] for item in response['candidates']}
+        for item in ranking:
+            item['逐股判断'] = reasons[item['代码']]
+            del item['排名依据']
+
     first_screen = push_report.comparison_lines(result) if not delayed else []
     preview = bool(ranked and not delayed and result.get('comparison_notes'))
     if preview:
@@ -95,7 +102,7 @@ def _facts(result, delayed):
         '状态': status_report.LABELS[result['status']], '延迟': delayed, '汇总': totals, 'PK状态': pk_status,
         '环境评估': response.get('environment') if not delayed else None, '行业快照': sector_time,
         '数据缺口': list(dict.fromkeys(omissions)), 'PK名次': ranking, '补充事实': first_screen,
-        **({'榜前核验': True} if preview else {}),
+        **({'榜前核验': True} if preview and not focus else {}),
         **({'跨时点缺可比分钟的股票数': missing_compared} if missing_compared else {}),
     }
 
@@ -122,6 +129,13 @@ def generate(result, remaining_seconds, delayed=False):
 
 
 def _brief(facts):
+    if any('逐股判断' in row for row in facts['PK名次']):
+        brief = {k: v for k, v in facts.items() if k not in ('PK状态', '延迟', '阶段')}
+        if facts['状态'] == status_report.LABELS['complete']:
+            del brief['状态']
+        brief['PK名次'] = [{k: v for k, v in row.items() if k not in ('胜场', '负场')}
+                         for row in facts['PK名次']]
+        return brief
     # 只提供一场有判别力的对局。复验仍使用完整依据，不能用模型文本反推事实。
     rows = [dict(row, 排名依据=copy_check.compact_basis(row['排名依据'])) for row in facts['PK名次']]
     return dict(facts, PK名次=rows)
@@ -134,17 +148,15 @@ def _write(result, remaining_seconds, delayed):
     budget = min(MAX_SECONDS, int(remaining_seconds) - 3)
     if budget < 5:
         return None, dict(audit, reason='insufficient_time')
-    prompt = (
-        '用已核验的盘中事实自由撰写简短钉钉正文。读者在手机上看，先说结论，同一事实只说一次。'
-        '榜单前简明交代时点、环境、正式观察、汇总和行业快照时间。汇总沿用栏名和数字，空值是未核实。'
-        '补充事实和数据缺口都放在榜前，保留各条关键短语、对象、原因、日期及数字。'
-        '没有缺口就略过，不写流程、校验状态、空值解释或重复标题。'
-        '按名次逐股各用一行，名次紧邻股名，代码带市场后缀并用括号，只有并列时才标并列。'
-        '合写几胜几负、观察结论和排名依据，用标点分隔。保留对手、胜负方向和依据短称，'
-        '行业双项指同行中位涨幅和上涨占比，不必展开。单只无对手可略去胜负和依据。'
-        '不要补猜或提供交易建议。直接给正文。\n\n'
-        + json.dumps(_brief(facts), ensure_ascii=False)
+    guidance = (
+        '根据核验结果自由写一条精简的钉钉正文，手机上能快速看出结论和各股差异。'
+        '突出逐股判断，保留每股的名次、并列关系、名称、完整代码、观察结论和判断短句，省去逐场战报、流程和重复标题，能合并的共性结论只说一次。'
+        '汇总、环境、行业快照时间、补充事实和缺口只交代一次，保留关键措辞、对象、原因与数字。'
+        '空值是未核实。不推测，不给交易建议。直接输出正文。'
     )
+    if facts['PK名次'] and '逐股判断' not in facts['PK名次'][0]:
+        guidance += '旧批次保留胜负场数和一条对手依据。'
+    prompt = guidance + '\n\n' + json.dumps(_brief(facts), ensure_ascii=False)
     if len(prompt.encode()) > 48_000:
         return None, dict(audit, reason='input_too_large')
     try:

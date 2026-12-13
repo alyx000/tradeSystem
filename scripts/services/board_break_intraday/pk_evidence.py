@@ -3,7 +3,7 @@ from datetime import date, datetime
 from math import isclose, isfinite
 import re
 
-from . import data
+from . import astra_duels, brief_evidence, data
 from .windows import OPEN_STAGES, WINDOWS
 
 
@@ -185,10 +185,14 @@ def build_evidence(result):
                         or not re.fullmatch('[0-9a-f]{64}', origin.get('sha256') or '')):
                     raise data.EvidenceError('开盘 PK 前日收盘来源或日期未核验')
         expected = data.expected_minutes(day, cutoff)
+        cards = [_candidate(row, day, prior, cutoff, setup.checkpoints, expected, stage) for row in rows]
+        if len(cards) > 1 and result.get('analysis_version') == astra_duels.VERSION:
+            for card, row in zip(cards, rows):
+                card['volume_windows'] = brief_evidence._volume(row['minute']['rows'])
         return dict(
             stage=stage, mode=result['mode'], date=day, cutoff=stamp.isoformat(), previous_trade_day=prior,
             baseline_date=baseline_date, baseline_fields=['height', 'industry'],
-            candidates=[_candidate(row, day, prior, cutoff, setup.checkpoints, expected, stage) for row in rows],
+            candidates=cards,
         )
     except data.EvidenceError:
         raise
