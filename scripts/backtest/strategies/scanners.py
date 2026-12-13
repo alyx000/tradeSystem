@@ -352,10 +352,11 @@ def replay(m, *, name, stages, reader, folder):
 
 
 def entries():
-    from . import course_screens, derived, records, yin_close
+    from . import course_screens, derived, records, volume_c, yin_close
 
     yield from course_screens.entries()
     yield from derived.entries()
+    yield from volume_c.entries()
     yield from yin_close.entries()
     yield from records.entries()
     for name, title in (

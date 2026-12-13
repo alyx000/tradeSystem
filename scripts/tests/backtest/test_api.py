@@ -67,6 +67,8 @@ def test_catalog_and_loopback_boundary(app):
         "trend-leader",
         "emotion-leader",
         "volume-buildup",
+        "limit-contraction",
+        "limit-contraction-close",
         "limit-shrink",
         "tgb-wide-range",
         "ma-breakout",

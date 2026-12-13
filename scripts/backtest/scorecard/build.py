@@ -15,6 +15,7 @@ from .metrics import HORIZONS, SCOPES, aggregate, daily, feedback, slice_stats
 SCHEMA = "strategy-scorecard-v1"
 WINDOWS = (5, 10, 20)
 REBUILT = {
+    "limit-contraction-close",
     "trend-breakout",
     "weekly-dip",
     "course-amp-close",
