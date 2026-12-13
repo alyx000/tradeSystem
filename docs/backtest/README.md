@@ -26,14 +26,23 @@ scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 -
 
 ## 使用
 
-只有运行组合实验时才需要以下额外研究依赖，单独准备隔离的研究环境。日更、查看看板和摘要推送都使用主项目原有环境。系统 Python、生产 `scripts/requirements.txt` 和业务数据库均无需更改。[选型报告](selection.md)载有各引擎许可限制。以下命令限本地研究。
+正式日更、手工成绩单和钉钉使用主项目的标准解释器。单独运行信号研究、组合实验或工作台时，使用同一项目下的独立依赖。无需其他检出目录。参见[选型报告](selection.md)。
+
+先确认标准解释器通过 `make doctor` 的依赖检查。在空的 `.runtime/python/backtest` 首次安装，最后一步核对成功再启用，旧环境若已存在先核实版本，避免覆盖。不要改动 `.runtime/python/current`。
 
 ```sh
-make bootstrap-python
-uv pip install --python .runtime/python/current/bin/python -r scripts/backtest/requirements.txt
-uv pip check --python .runtime/python/current/bin/python
+set -e
+research=.runtime/python/backtest
+test ! -e "$research" && test ! -L "$research" || exit 1
+scripts/project-python -I -B -m venv "$research"
+uv pip install --python "$research/bin/python" -r scripts/requirements.txt -r scripts/backtest/requirements.txt
+uv pip check --python "$research/bin/python"
+cp .runtime/python/current/.requirements-sha256 "$research/.requirements-sha256"
+cp scripts/backtest/requirements.txt "$research/research-requirements.txt"
 scripts/project-python -B scripts/main.py backtest list --json
 ```
+
+`scripts/project-python` 仅为 `scripts/main.py backtest list|inspect|run|optimize|compare` 与已列明的独立回测工具使用这套环境。支持常规调用和 `-B` 前缀。未安装时仍使用原有依赖。启用后，若解释器缺失、基础版本指纹或研究清单不一致，研究命令会报错。移开独立环境的 `research-requirements.txt` 可停用切换。通用 API 保持标准环境，查看需 PyArrow 的组合明细或创建实验时用[独立工作台](#工作台与-http)。
 
 数据放在原有项目时，CLI 用 `--source-root` 只读指定其根目录。默认读当前项目。输出固定写在当前项目的 `data/reports/backtest`。样例区间来自实际档案，账本和真实资金不参与。人工运行用 `USER`，代理或自动化沿用真实身份。永远不接受 `--push`。
 

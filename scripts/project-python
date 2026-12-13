@@ -9,11 +9,35 @@ if [ "${1:-}" = "--require-ready" ]; then
     shift
 fi
 
+# 只对列明的研究入口选择独立依赖。函数内 shift 不改变原命令参数。
+uses_backtest_research() {
+    if [ "${1:-}" = "-B" ]; then shift; fi
+    entry=${1:-}
+    entry=${entry#"$root/"}
+    case "${entry#./}" in
+        scripts/main.py)
+            [ "${2:-}" = backtest ] || return 1
+            case "${3:-}" in list|inspect|run|optimize|compare) return 0 ;; esac ;;
+        scripts/tools/backtest_workbench.py|scripts/tools/backtest_verify.py|scripts/tools/backtest_audit.py|scripts/tools/backtest_benchmark.py|scripts/tools/backtest_cache_benchmark.py) return 0 ;;
+    esac
+    return 1
+}
+
 if [ -L "$runtime/current" ]; then
     # 固定本次进程及其子进程所用的版本，避免运行中重新安装导致混用环境。
     if env_dir=$(CDPATH= cd -P -- "$runtime/current" && pwd) &&
         [ -f "$env_dir/.requirements-sha256" ] && [ -x "$env_dir/bin/python" ]; then
         unset PYTHONHOME PYTHONPATH
+        research="$runtime/backtest"
+        if uses_backtest_research "$@" && [ -f "$research/research-requirements.txt" ]; then
+            if [ -L "$research" ] || [ -L "$research/bin" ] || [ ! -x "$research/bin/python" ] ||
+                ! cmp -s "$env_dir/.requirements-sha256" "$research/.requirements-sha256" ||
+                ! cmp -s "$root/scripts/backtest/requirements.txt" "$research/research-requirements.txt"; then
+                echo "[运行环境] 独立回测环境缺失或依赖有变化，请按 docs/backtest/README.md 重新核验。" >&2
+                exit 1
+            fi
+            env_dir="$research"
+        fi
         VIRTUAL_ENV="$env_dir"
         PATH="$env_dir/bin:$PATH"
         export VIRTUAL_ENV PATH
