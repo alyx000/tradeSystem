@@ -67,39 +67,97 @@ def _statement_match(value, text):
     parts = [re.escape(part) for part in re.split(STATEMENT_SEPARATORS, _text(value)) if part]
     if not parts:
         return None
-    return next((match for match in re.finditer((STATEMENT_SEPARATORS + '*').join(parts), text)
+    # 可替换短句间的分隔符。时间里的冒号没有参与拆分，仍须精确匹配。
+    return next((match for match in re.finditer(r'[()「」,。;|、·:]*'.join(parts), text)
                  if not re.search(r'(?:未|未能|没有|并非|并不)$', text[max(0, match.start()-4):match.start()])), None)
+
+
+# 只为逐场裁决定义短称，未识别的历史依据仍按原文校验。
+_SHORT_REASONS = {
+    '行业占优': '行业',
+    '走势占优': '走势',
+    '承接占优': '承接',
+    '量价承接与走势均占优': '承接与走势',
+    '量价承接分出高下': '量价承接',
+    '窗口走势分出高下': '窗口走势',
+    '承接与走势分歧,承接指标全项领先': '承接全项',
+    '承接与走势分歧,走势指标全项领先': '走势全项',
+    '承接与走势分歧,按截止走势判胜': '截止走势',
+}
+
+
+def _duels(basis):
+    """解析已核验的完整对局，保留每条依据对应的方向与对手。"""
+    for clause in re.split(r'(?<=\)),(?=胜|负于)', _text(basis)):
+        match = re.fullmatch(r'(胜|负于)([^(),]+)\(([^()]+)\)', clause)
+        if not match:
+            continue
+        direction, opponent, reason = match.groups()
+        label = ('行业双项' if reason.endswith('中位涨幅与上涨占比均领先')
+                 else _SHORT_REASONS.get(reason))
+        if label:
+            yield direction, opponent, reason, label
+
+
+def compact_basis(basis):
+    for direction, opponent, _, label in _duels(basis):
+        return f'{direction}{opponent}（{label}）'
+    return basis
+
+
+def _basis_matches(duels, text):
+    matches = []
+    for direction, opponent, reason, label in duels:
+        action = r'(?:战胜|击败|胜过|胜)' if direction == '胜' else r'(?:负于|输给|败给)'
+        opponent_claim = action + re.escape(opponent)
+        why = rf'(?:{re.escape(reason)}|{label}(?:领先|占优)?)'
+        # 要求两端为分隔符，避免把“未战胜”或带其他对手的陈述截成合法子串。
+        claim = rf'(?:{opponent_claim}(?:\({why}\)|[,·|:]{why})|{why}[,·|:]?{opponent_claim})'
+        matches.extend(re.finditer(rf'(?:^|(?<=[,。;:·|、\n])){claim}(?=$|[,。;·|、\n])', text))
+    return matches
 
 
 def _rank_claims(row, text, scores, count, covered, offset):
     observation = row['观察']
-    if not re.search(OBSERVATION_WORDING[observation], text) or (
-            observation != '纳入正式观察' and FORMAL_OBSERVATION.search(text)) or (
-            observation == '纳入正式观察' and re.search(r'(?:不|未)纳入', text)):
+    stated = {label for label, pattern in OBSERVATION_WORDING.items() if re.search(pattern, text)}
+    if stated != {observation}:
         raise ValueError('逐股观察结论遗漏或不符')
     if count == 1:
         return
     if not any(score['losses'] is not None for score in scores):
         raise ValueError('逐股胜负场次缺失')
     basis = re.sub(r'^共\d+胜\d+负[。.]?', '', _text(row['排名依据']))
-    clauses = re.split(r'\),|。', basis)
-    found = [_statement_match(clause, text) for clause in clauses]
+    duels = list(_duels(basis))
+    found = (_basis_matches(duels, text) if duels else
+             [_statement_match(clause, text) for clause in re.split(r'\),|。', basis)])
     if basis and not any(found):
         raise ValueError('逐股排名依据遗漏或不符')
     basis_spans = set()
     for match in filter(None, found):
         _cover(basis_spans, *match.span())
         _cover(covered, offset + match.start(), offset + match.end())
-    if DUEL_CLAIM.search(_remainder(text, basis_spans)):
+    rest = _remainder(text, basis_spans)
+    if duels:
+        # 新版依据可缩写，但不能在合法短句后夹带另一位对手、反向胜负或别的裁决。
+        rest = re.sub(SCORE, ' ', rest)
+        rest = re.sub(OBSERVATION_WORDING[observation], ' ', rest)
+        rest = re.sub(r'(?:排名|PK)?依据|战绩|观察结论|逐股判断|PK', ' ', rest)
+        if re.search(r'[^\s,。;:·|、./()\-]', rest):
+            raise ValueError('逐股排名依据遗漏或不符')
+    elif DUEL_CLAIM.search(rest):
         raise ValueError('正文附加了未经核验的逐场胜负')
 
 
 def _first_screen(text, facts, end, covered):
-    if facts['时点'] != '09:40':
+    if facts['时点'] != '09:40' and not facts.get('榜前核验'):
         return
     prefix = text[:end]
     for fact in facts['补充事实']:
-        match = _statement_match(fact, prefix)
+        # 标题可以省略，分类、数量、前日观察交集仍逐项核对。
+        match = _statement_match(fact.removeprefix('本轮逐股判断为'), prefix)
+        # 只在原句明确给出手写日期时，“当日尾盘”才可指代该日尾盘。
+        if not match and re.match(r'^\d{4}-\d{2}-\d{2} 手写复盘', fact) and '。尾盘' in fact:
+            match = _statement_match(fact.replace('。尾盘', '。当日尾盘'), prefix)
         if not match:
             raise ValueError('开盘对照或观察名单说明未在榜前保留')
         _cover(covered, *match.span())
@@ -369,7 +427,7 @@ def check(envelope, facts, max_bytes):
     all_declined = _assessment_counts(text, facts['PK名次'], covered)
     _counts(_remainder(text, covered), facts['汇总'], covered, all_declined=all_declined)
     _formal_list(text, facts, covered)
-    _gaps(text, facts['数据缺口'], covered)
+    _gaps(text[:first_rank] if facts.get('榜前核验') else text, facts['数据缺口'], covered)
     clock = facts.get('行业快照')
     if clock and not re.search(rf'行业[^\n。;]{{0,12}}{re.escape(clock)}', text):
         raise ValueError('行业快照时刻缺失或不符')

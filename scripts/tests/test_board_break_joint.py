@@ -115,8 +115,10 @@ def test_live_assessment_and_final_copy_once_with_receipt(wired,tmp_path,monkeyp
             facts = json.loads(prompt.split('\n\n', 1)[1])
             assert facts['PK名次'][0]['名称'] == '文投控股'
             assert '文投控股是短剧前排' not in prompt
-            return ('环境谨慎，数值候选1只，正式观察 1 只。\n'
-                    '第1名 文投控股（600715.SH），纳入正式观察。')
+            assert facts['补充事实'] == ['09:40对照未核全，变化待核。']
+            return '\n'.join(['环境谨慎，数值候选1只，正式观察 1 只。',
+                               *facts['补充事实'], *facts['数据缺口'],
+                               '第1名 文投控股（600715.SH），纳入正式观察。'])
         assert '文投控股是短剧前排' in prompt
         audit.update(requests=1,usageMetadata=dict(promptTokenCount=42))
         return json.dumps(dict(environment='谨慎',summary='缺可比同行，仍需看均价能否守住。',
