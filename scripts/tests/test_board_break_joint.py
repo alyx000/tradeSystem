@@ -243,7 +243,9 @@ def test_live_astra_high_requests_through_verified_copy(monkeypatch, stage):
         if not calls:
             facts = json.loads(prompt.split('输入证据：')[1])
             assert 'scores' not in facts and facts['pairs'] == [[1, 1, 2]]
-            assert all({'走势', '承接', '行业', '成交额对照'} <= card.keys() for card in facts['cards'])
+            assert all({'走势', '承接', '成交额对照'} <= card.keys() for card in facts['cards'])
+            assert all('行业' not in card for card in facts['cards'])
+            assert not {'剔己行业快照', '行业口径', '行业缺口'}.intersection(facts)
             text = json.dumps(dict(evidence_sha256=facts['evidence_sha256'],
                                    matches=[dict(id=1, winner=1, basis='走势')]))
         elif len(calls) == 1:

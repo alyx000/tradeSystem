@@ -1,4 +1,4 @@
-"""盘中断板候选的可复算循环赛：正式逐场由 Astra 裁决，旧规则供历史复算。"""
+"""盘中断板候选的可复算循环赛，先判行业、再比较个股。"""
 from itertools import combinations
 from math import isfinite
 import time
@@ -226,12 +226,12 @@ def run(evidence, *, budget_seconds=180, clock=time.monotonic):
 
 
 def run_model(evidence, *, budget_seconds=60, clock=time.monotonic):
-    """仅无对手时沿用本地逻辑。多股不预判胜负。"""
+    """行业双项未能判胜的对局才由 Astra 比较个股。"""
     if len(evidence['candidates']) < 2:
         return run(evidence)
-    return astra_duels.judge(evidence, _rank_rows, budget_seconds, clock)
+    return astra_duels.judge(evidence, _rank_rows, _compare_sector, budget_seconds, clock)
 
 
 def verify_model(ranking):
     """仅按归档的逐场原始裁决复算，不重新请求模型。"""
-    return astra_duels.verify(ranking, _rank_rows)
+    return astra_duels.verify(ranking, _rank_rows, _compare_sector)

@@ -224,7 +224,8 @@ def test_astra_rank_requires_complete_identities_and_competition_ranks(monkeypat
         facts = json.loads(prompt.split('输入证据：', 1)[1])
         assert 0 < timeout <= 60 and a not in prompt and schema['additionalProperties'] is False
         assert 'scores' not in facts and 'wins' not in prompt
-        assert facts['cards'][0]['行业']['中位涨幅'] == [3,3]
+        assert len(facts['pairs']) == 5 and [1, 1, 2] not in facts['pairs']
+        assert all('行业' not in card for card in facts['cards'])
         assert facts['cards'][0]['承接']['上涨分钟额占比'] == 65
         matches = [dict(id=i, winner=codes.index(outcomes[codes[x-1],codes[y-1]])+1, basis='走势')
                    for i,x,y in facts['pairs']]
@@ -249,17 +250,60 @@ def test_astra_rank_requires_complete_identities_and_competition_ranks(monkeypat
     if defect is None:
         assert result['status'] == result['ranking_model']['status'] == 'complete'
         assert [row['rank'] for row in result['rows']] == [1, 2, 2, 2]
+        assert [m['id'] for m in result['matches']] == list(range(1, 7))
+        assert [m['method'] for m in result['matches']] == ['sector'] + ['astra'] * 5
+        assert pk.verify_model(result)['matches'] == result['matches']
     else:
         assert result['status'] == 'incomplete' and result['rows'] == []
         assert result['ranking_model']['status'] == 'failed'
 
 
-def test_real_duel_can_overturn_industry_and_replay_without_another_call(monkeypatch):
+@pytest.mark.parametrize('stage', ['open-review-5m', 'open-review', 'tail'])
+def test_strict_sector_lead_needs_no_model_and_cannot_be_overturned(monkeypatch, stage):
+    from services.board_break_intraday import data
+    e = evidence(stage=stage)
+    sectors(e, industry('甲', 1, 35), industry('乙', 3, 80))
+    monkeypatch.setattr(astra_api, 'generate', lambda *a, **kw: pytest.fail('行业已决'))
+    result = pk.run_model(e)
+    assert result['rows'][0]['name'] == '样本1'
+    assert result['matches'][0]['decision'] == 'sector_dominance'
+    assert result['ranking_model']['batches'] == []
+    assert pk.verify_model(result)['matches'] == result['matches']
+    result['matches'][0]['winner'] = e['candidates'][0]['code']
+    with pytest.raises(data.EvidenceError):
+        pk.verify_model(result)
+
+
+@pytest.mark.parametrize('case', ['split', 'same', 'overlap', 'missing', 'tie'])
+def test_unresolved_sector_only_allows_stock_evidence(monkeypatch, case):
+    e = evidence()
+    a, b = industry('甲', 1, 35), industry('乙', 3, 80)
+    if case == 'split':
+        a = industry('甲', 4, 35)
+    elif case == 'same':
+        b['industry'] = '甲'
+    elif case == 'overlap':
+        a.update(status='bounded', median_upper=3.1)
+    elif case == 'missing':
+        a = dict(status='unavailable')
+    else:
+        b = industry('乙', 1, 80)
+    sectors(e, a, b, status='partial')
+
+    def wrong_basis(prompt, *, schema, **kwargs):
+        assert '行业' not in schema['properties']['matches']['items']['properties']['basis']['enum']
+        return json.dumps(dict(evidence_sha256=schema['properties']['evidence_sha256']['enum'][0],
+                               matches=[dict(id=1, winner=2, basis='行业')]))
+    monkeypatch.setattr(astra_api, 'generate', wrong_basis)
+    result = pk.run_model(e)
+    assert result['status'] == 'incomplete' and not result['rows']
+
+
+def test_individual_duel_after_split_sector_and_replay_without_another_call(monkeypatch):
     from services.board_break_intraday import data
     e = evidence()
-    sectors(e, industry('甲', 1, 35), industry('乙', 3, 80))
+    sectors(e, industry('甲', 1, 85), industry('乙', 3, 80))
     e['candidates'][0].update(volume_windows=[5, 100, 200, 2.0], path={'14:50': 0.1})
-    assert pk.run(e)['rows'][0]['name'] == '样本1'
 
     def choose(prompt, *, timeout, schema, audit):
         packet = json.loads(prompt.split('输入证据：')[1])
@@ -283,6 +327,28 @@ def test_real_duel_can_overturn_industry_and_replay_without_another_call(monkeyp
     saved['ranking_model']['batches'][0]['response']['matches'][0]['winner'] = 2
     with pytest.raises(data.EvidenceError):
         pk.verify_model(saved)
+
+
+def test_legacy_all_astra_receipt_keeps_original_individual_winner(monkeypatch):
+    from services.board_break_intraday import astra_duels, data
+    e = evidence()
+    sectors(e, industry('甲', 1, 35), industry('乙', 3, 80))
+    monkeypatch.setattr(astra_api, 'generate', lambda *a, **kw: pytest.fail('历史禁止重调'))
+    # 旧版样例的真实请求摘要，行业双项落后的样本0曾凭承接胜出。
+    checksum = 'efe03194df8fa440303cdd7211c5eabe74d4f74c312256c3c4e2d065ed018639'
+    answer = dict(evidence_sha256=checksum, matches=[dict(id=1, winner=1, basis='承接')])
+    batch = dict(evidence_sha256=checksum, response=answer, response_sha256=data.digest(answer),
+                 prompt_sha256='13dcfeb8874fcc9ebb58e850be9c99219b3504d04fe080078c937a5e3a1db696')
+    saved = astra_duels._initial(e, legacy=True)
+    cards = {c['code']: c for c in e['candidates']}
+    a, b = cards
+    matches = [dict(id=1, a=a, b=b, winner=a, state='valid', method='astra', decision='承接',
+                    reason='承接占优（胜方对负方）均价上方分钟额占比 95.0000% 对 94.0000%、上涨分钟额占比 65.0000% 对 64.0000%')]
+    saved.update(status='complete', ranking_model=dict(**astra_duels._identity(), status='complete',
+                                                       batches=[batch]),
+                 matches=matches, rows=pk._rank_rows(cards, matches))
+    assert pk.verify_model(saved)['rows'][0]['code'] == a
+    assert pk.run_model(e)['rows'][0]['code'] == b
 
 
 def test_failed_second_batch_has_no_partial_ranks(monkeypatch):

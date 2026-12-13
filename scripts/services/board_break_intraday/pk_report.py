@@ -117,10 +117,13 @@ def render_rows(result):
     matches = [match for match in pk.get("matches", []) if match["state"] == "valid"]
     lines = ["", f"## {stage} PK 排名 [判断]", ""]
     ranking = pk.get("ranking_model")
-    if ranking:
+    if ranking and pk.get("policy") == astra_duels.POLICY and not ranking['batches']:
+        if pk["status"] == "complete":
+            lines.append("全部对局由行业双项判胜，未调用个股 PK 模型。")
+    elif ranking:
         label = "核验通过" if ranking["status"] == "complete" else "未通过核验"
         lines.append(f'排名模型 {ranking["model"]}（{label}）。')
-    current = pk.get("policy") in {POLICY, POLICY_FIVE_MINUTES, astra_duels.POLICY}
+    current = pk.get("policy") in {POLICY, POLICY_FIVE_MINUTES, *astra_duels.POLICIES.values()}
     if current:
         lines.extend(_sector_summary(pk))
     if pk["status"] == "complete":
@@ -130,6 +133,10 @@ def render_rows(result):
         lines.extend(_standings(rows, candidates, verdicts))
         if current and len(rows) > 1:
             if pk["policy"] == astra_duels.POLICY:
+                counts = Counter(m["decision"] for m in matches)
+                lines += ["", f"行业双项判胜 {counts['sector_dominance']} 场。"
+                              f"Astra 按个股走势判胜 {counts['走势']} 场，按承接判胜 {counts['承接']} 场。"]
+            elif pk["policy"] == astra_duels.LEGACY_POLICY:
                 counts = Counter(m["decision"] for m in matches)
                 lines += ["", "Astra 逐场主要依据为" + "、".join(f"{k} {n} 场" for k, n in counts.items()) + "。"]
             else:

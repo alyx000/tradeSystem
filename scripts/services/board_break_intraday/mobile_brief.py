@@ -14,8 +14,10 @@ def verify(result):
         evidence['sector'] = ranking['evidence']['sector']
     if data.digest(evidence) != ranking['evidence_sha256'] or evidence != ranking['evidence']:
         raise data.EvidenceError('盘中证据与排名不一致')
-    if (ranking['policy'] == astra_duels.POLICY or
-            result.get('analysis_version') == joint.VERSION and len(evidence['candidates']) > 1):
+    expected = astra_duels.POLICIES.get(result.get('analysis_version'))
+    if expected and len(evidence['candidates']) > 1:
+        if ranking['policy'] != expected:
+            raise data.EvidenceError('PK 规则与分析版本不符')
         checked = pk.verify_model(ranking)
     else:
         checked = pk.run(evidence)
