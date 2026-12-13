@@ -17,8 +17,19 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+from utils.gemini_quota import (
+    DEFAULT_MODEL,
+    GeminiQuotaError,
+    backup_key,
+    generation_config,
+    generation_text,
+    model_metadata,
+    open_gemini,
+)
+
 DEFAULT_WORKERS = 4
 DEFAULT_MAX_ATTEMPTS = 3
 CACHE_QUALITY_RULES_VERSION = 1
@@ -56,19 +67,19 @@ def output_paths(source: Path, out_dir: Path) -> tuple[Path, Path]:
     return out_dir / f"{source.stem}.gemini.md", out_dir / f"{source.stem}.gemini.metadata.json"
 
 
-def expected_metadata(source: Path, model: str) -> dict:
+def expected_metadata(source: Path, model: str | None) -> dict:
     stat = source.stat()
     return {
         "source": str(source.resolve()),
         "source_size": stat.st_size,
         "source_mtime_ns": stat.st_mtime_ns,
         "source_sha256": file_sha256(source),
-        "model": model,
+        **model_metadata(model or DEFAULT_MODEL),
         "prompt_hash": prompt_hash(),
     }
 
 
-def completed_output(source: Path, out_dir: Path, model: str) -> Path | None:
+def completed_output(source: Path, out_dir: Path, model: str | None) -> Path | None:
     output, metadata = output_paths(source, out_dir)
     if not output.exists() or output.stat().st_size <= 200 or not metadata.exists():
         return None
@@ -110,7 +121,7 @@ def validate_transcript(text: str) -> None:
 
 
 def request_json(request: urllib.request.Request, timeout: int) -> dict:
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with open_gemini(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -129,7 +140,7 @@ def start_upload(api_key: str, source: Path, mime_type: str) -> str:
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with open_gemini(request, timeout=60) as response:
         upload_url = response.headers.get("X-Goog-Upload-URL")
     if not upload_url:
         raise RuntimeError("Gemini upload did not return X-Goog-Upload-URL")
@@ -183,15 +194,6 @@ def delete_file(api_key: str, name: str) -> None:
         pass
 
 
-def extract_text(response: dict) -> str:
-    return "\n".join(
-        part["text"]
-        for candidate in response.get("candidates", [])
-        for part in candidate.get("content", {}).get("parts", [])
-        if part.get("text")
-    ).strip()
-
-
 def transcribe_attempt(api_key: str, source: Path, model: str) -> str:
     mime_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
     upload_url = start_upload(api_key, source, mime_type)
@@ -201,7 +203,7 @@ def transcribe_attempt(api_key: str, source: Path, model: str) -> str:
         file_obj = wait_for_file(api_key, file_obj)
         payload = {
             "contents": [{"role": "user", "parts": [{"text": PROMPT}, {"file_data": {"mime_type": mime_type, "file_uri": file_obj["uri"]}}]}],
-            "generationConfig": {"temperature": 0, "maxOutputTokens": 65536},
+            "generationConfig": generation_config(model, 65536),
         }
         request = urllib.request.Request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -209,7 +211,7 @@ def transcribe_attempt(api_key: str, source: Path, model: str) -> str:
             headers={"Content-Type": "application/json", "X-Goog-Api-Key": api_key},
             method="POST",
         )
-        text = extract_text(request_json(request, timeout=600))
+        text = generation_text(request_json(request, timeout=600), model)
         if not text:
             raise RuntimeError("Gemini returned an empty transcript")
         return text
@@ -226,7 +228,7 @@ def atomic_write_text(path: Path, text: str) -> None:
     os.replace(temp_path, path)
 
 
-def transcribe_one(api_key: str, source: Path, out_dir: Path, model: str, max_attempts: int) -> tuple[str, str, Path]:
+def transcribe_one(api_key: str, source: Path, out_dir: Path, model: str | None, max_attempts: int) -> tuple[str, str, Path]:
     cached = completed_output(source, out_dir, model)
     if cached:
         return source.name, "SKIPPED", cached
@@ -234,15 +236,18 @@ def transcribe_one(api_key: str, source: Path, out_dir: Path, model: str, max_at
     output, metadata_path = output_paths(source, out_dir)
     initial_metadata = expected_metadata(source, model)
     errors: list[str] = []
+    backup = backup_key(api_key)
+    used_backup = False
+    selected = model or DEFAULT_MODEL
     started = time.time()
     for attempt in range(1, max_attempts + 1):
         try:
-            text = transcribe_attempt(api_key, source, model)
+            text = transcribe_attempt(api_key, source, selected)
             validate_transcript(text)
             if expected_metadata(source, model) != initial_metadata:
                 raise RuntimeError(f"source file changed during transcription: {source}")
             document = (
-                f"# {source.stem}\n\n- source: {source}\n- model: {model}\n"
+                f"# {source.stem}\n\n- source: {source}\n- model: {selected}\n"
                 f"- generated_by: Gemini API Files API\n- attempt_count: {attempt}\n\n## Transcript\n\n{text}\n"
             )
             metadata = initial_metadata | {
@@ -252,11 +257,17 @@ def transcribe_one(api_key: str, source: Path, out_dir: Path, model: str, max_at
                 "attempt_count": attempt,
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             }
+            if used_backup and not model:
+                metadata["backup_default"] = True
             atomic_write_text(output, document)
             atomic_write_text(metadata_path, json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
             return source.name, f"WROTE in {time.time() - started:.1f}s attempt={attempt}", output
         except Exception as exc:
             errors.append(f"attempt {attempt}: {type(exc).__name__}: {exc}")
+            if isinstance(exc, GeminiQuotaError) and backup and attempt < max_attempts:
+                api_key, backup = backup, None
+                used_backup = True
+                continue
             retryable = isinstance(exc, (TranscriptQualityError, TimeoutError, urllib.error.URLError))
             if isinstance(exc, urllib.error.HTTPError):
                 retryable = exc.code in RETRYABLE_HTTP_CODES
@@ -285,7 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--date", default=os.environ.get("TRADENOTE_DATE", today))
     parser.add_argument("--input-dir", type=Path)
     parser.add_argument("--out-dir", type=Path)
-    parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL))
+    parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL"), help="指定主备共用模型，主备均默认使用 Gemini 4 Neon High")
     parser.add_argument("--workers", type=int, default=int(os.environ.get("GEMINI_TRANSCRIBE_WORKERS", DEFAULT_WORKERS)))
     parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS)
     return parser

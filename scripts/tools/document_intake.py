@@ -19,6 +19,18 @@ from datetime import date
 from pathlib import Path
 from typing import Iterable
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from utils.gemini_quota import (
+    DEFAULT_MODEL,
+    GeminiQuotaError,
+    backup_key,
+    generation_config,
+    generation_text,
+    model_metadata,
+    open_gemini,
+)
 
 SUPPORTED_SUFFIXES = {
     ".pdf",
@@ -31,7 +43,6 @@ SUPPORTED_SUFFIXES = {
     ".heic",
 }
 IMAGE_SUFFIXES = SUPPORTED_SUFFIXES - {".pdf"}
-DEFAULT_MODEL = "gemini-2.5-flash"
 DEFAULT_GEMINI_TIMEOUT_SECONDS = 420
 DEFAULT_IMAGE_MAX_OUTPUT_TOKENS = 8192
 DEFAULT_PDF_MAX_OUTPUT_TOKENS = 32768
@@ -298,7 +309,7 @@ def request_json(request: urllib.request.Request, timeout: int) -> dict:
     last_error: Exception | None = None
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with open_gemini(request, timeout=timeout) as response:
                 body = response.read().decode("utf-8")
                 return json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
@@ -315,7 +326,7 @@ def request_json(request: urllib.request.Request, timeout: int) -> dict:
 
 
 def request_json_no_retry(request: urllib.request.Request, timeout: int) -> dict:
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with open_gemini(request, timeout=timeout) as response:
         body = response.read().decode("utf-8")
         return json.loads(body) if body else {}
 
@@ -358,7 +369,7 @@ def metadata_payload(
         "mode": mode,
         "raw_markdown": str(raw_path) if raw_path else None,
         "structured_markdown": str(structured_path) if structured_path else None,
-        "model": model or DEFAULT_MODEL if mode in {"gemini", "hybrid"} else None,
+        **(model_metadata(model or DEFAULT_MODEL) if mode in {"gemini", "hybrid"} else {"model": None}),
         "prompt_hash": prompt_hash(prompt) if mode in {"gemini", "hybrid"} else None,
         "quality_rules_version": CACHE_QUALITY_RULES_VERSION,
         "raw_sha256": file_sha256(raw_path) if raw_path and raw_path.is_file() else None,
@@ -374,12 +385,12 @@ def metadata_for(
     model: str | None,
     prompt: str | None,
     fingerprint: SourceFingerprint | None = None,
+    backup_default: bool = False,
 ) -> str:
-    return json.dumps(
-        metadata_payload(path, mode, raw_path, structured_path, model, prompt, fingerprint=fingerprint),
-        ensure_ascii=False,
-        indent=2,
-    ) + "\n"
+    payload = metadata_payload(path, mode, raw_path, structured_path, model, prompt, fingerprint=fingerprint)
+    if backup_default:
+        payload["backup_default"] = True
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
 def completed_result(
@@ -412,6 +423,7 @@ def completed_result(
             "source_sha256",
             "mode",
             "model",
+            "thinking_level",
             "prompt_hash",
             "quality_rules_version",
             "raw_sha256",
@@ -459,7 +471,7 @@ def request_with_retry(request: urllib.request.Request, timeout: int):
     retry_statuses = {429, 500, 502, 503, 504}
     for attempt in range(4):
         try:
-            return urllib.request.urlopen(request, timeout=timeout)
+            return open_gemini(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code not in retry_statuses or attempt == 3:
                 raise
@@ -522,17 +534,7 @@ def upload_gemini_file(api_key: str, path: Path) -> tuple[dict, str]:
     mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     upload_url = start_gemini_upload(api_key, path, mime_type)
     file_obj = finish_gemini_upload(upload_url, path)
-    return wait_for_gemini_file(api_key, file_obj), mime_type
-
-
-def extract_gemini_text(response: dict) -> str:
-    chunks = []
-    for candidate in response.get("candidates", []):
-        for part in candidate.get("content", {}).get("parts", []):
-            text = part.get("text")
-            if text:
-                chunks.append(text)
-    return "\n".join(chunks).strip()
+    return file_obj, mime_type
 
 
 def run_gemini_document_understanding(
@@ -541,12 +543,30 @@ def run_gemini_document_understanding(
     prompt: str | None = None,
     model: str | None = None,
     keep_remote_file: bool = False,
+    *,
+    audit: dict | None = None,
 ) -> str:
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY/GOOGLE_API_KEY is missing")
-    file_obj, mime_type = upload_gemini_file(api_key, path)
+    selected = model or DEFAULT_MODEL
     try:
+        return _understand_document(api_key, path, raw_text, prompt, selected, keep_remote_file)
+    except GeminiQuotaError:
+        backup = backup_key(api_key)
+        if not backup:
+            raise
+    if audit is not None and not model:
+        audit["backup_default"] = True
+    return _understand_document(backup, path, raw_text, prompt, selected, keep_remote_file)
+
+
+def _understand_document(api_key, path, raw_text, prompt, model, keep_remote_file) -> str:
+    # 文件归属随密钥变化。切换时从上传开始，等待期间的失败也走原密钥清理。
+    file_obj, mime_type = upload_gemini_file(api_key, path)
+    quota_failed = False
+    try:
+        file_obj = wait_for_gemini_file(api_key, file_obj)
         full_prompt = prompt or DEFAULT_PROMPT
         if raw_text:
             full_prompt += "\n\n下面是本地抽取到的原文，作为辅助证据；请优先以文件视觉内容为准：\n" + raw_text[:30000]
@@ -561,11 +581,11 @@ def run_gemini_document_understanding(
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0, "maxOutputTokens": max_output_tokens},
+            "generationConfig": generation_config(model, max_output_tokens),
         }
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(
-            authed_url(f"/v1beta/models/{model or DEFAULT_MODEL}:generateContent"),
+            authed_url(f"/v1beta/models/{model}:generateContent"),
             data=data,
             headers=api_key_headers(api_key, {"Content-Type": "application/json"}),
             method="POST",
@@ -574,14 +594,23 @@ def run_gemini_document_understanding(
             request,
             timeout=int(os.environ.get("DOCUMENT_INTAKE_GEMINI_TIMEOUT_SECONDS", DEFAULT_GEMINI_TIMEOUT_SECONDS)),
         )
-        text = extract_gemini_text(response)
+        text = generation_text(response, model)
         if not text:
-            raise RuntimeError(json.dumps(response, ensure_ascii=False)[:2000])
+            raise RuntimeError("Gemini 未返回文档正文")
         validate_gemini_output(path, text)
         return text
+    except GeminiQuotaError:
+        quota_failed = True
+        raise
     finally:
         if not keep_remote_file and file_obj.get("name"):
-            delete_gemini_file(api_key, file_obj["name"])
+            try:
+                delete_gemini_file(api_key, file_obj["name"])
+            except Exception as exc:
+                if not quota_failed:
+                    raise
+                # 保留额度异常供外层切换，同时单独提示未确认清理的文件。
+                print(f"Gemini 额度不足，远端文件清理失败（{type(exc).__name__}）", file=sys.stderr)
 
 
 def process_file(
@@ -605,6 +634,7 @@ def process_file(
     raw_path: Path | None = None
     structured_path: Path | None = None
     raw_text: str | None = None
+    audit = {}
 
     if mode in {"local", "hybrid"}:
         raw_text = extract_local_text(path)
@@ -624,6 +654,7 @@ def process_file(
             prompt=prompt,
             model=model,
             keep_remote_file=keep_remote_file,
+            audit=audit,
         )
         structured_path = structured_output_path
         write_markdown(
@@ -631,13 +662,14 @@ def process_file(
             f"{stem} structured understanding",
             path,
             structured_text,
-            {"mode": mode, "model": model or DEFAULT_MODEL},
+            {"mode": mode, **model_metadata(model or DEFAULT_MODEL)},
         )
 
     if source_fingerprint(path) != initial_fingerprint:
         raise RuntimeError(f"Source file changed during processing: {path}")
     metadata_path.write_text(
-        metadata_for(path, mode, raw_path, structured_path, model, prompt, fingerprint=initial_fingerprint),
+        metadata_for(path, mode, raw_path, structured_path, model, prompt, fingerprint=initial_fingerprint,
+                     backup_default=audit.get("backup_default", False)),
         encoding="utf-8",
     )
     return ProcessResult(path, mode, raw_path, structured_path, metadata_path)
@@ -760,7 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="local=OCR/text only, gemini=Gemini only, hybrid=both.",
     )
     parser.add_argument("--out-dir", type=Path, default=default_output_dir())
-    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--model", help="指定主备共用模型，主备均默认使用 Gemini 4 Neon High")
     parser.add_argument("--prompt-file", type=Path, help="Optional custom Gemini prompt.")
     parser.add_argument("--workers", type=int, default=1, help="Number of files to process in parallel.")
     parser.add_argument("--fail-fast", action="store_true", help="Stop on the first failed file.")

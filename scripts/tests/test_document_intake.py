@@ -46,7 +46,7 @@ def test_hybrid_mode_writes_raw_and_structured_outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(
         document_intake,
         "run_gemini_document_understanding",
-        lambda path, raw_text=None, prompt=None, model=None, keep_remote_file=False: "[事实] 结构化结果",
+        lambda path, **kwargs: "[事实] 结构化结果",
     )
 
     result = document_intake.process_file(
@@ -100,7 +100,7 @@ def test_process_file_skips_completed_hybrid_output(tmp_path, monkeypatch):
     raw.write_text("raw", encoding="utf-8")
     structured.write_text("[事实] 这是已通过质量闸门的结构化内容，长度足够且不存在异常重复，可以安全复用缓存结果。", encoding="utf-8")
     metadata.write_text(
-        document_intake.metadata_for(source, "hybrid", raw, structured, "gemini-2.5-flash", None),
+        document_intake.metadata_for(source, "hybrid", raw, structured, document_intake.DEFAULT_MODEL, None),
         encoding="utf-8",
     )
 
@@ -150,7 +150,7 @@ def test_completed_output_is_invalidated_when_model_changes(tmp_path, monkeypatc
     monkeypatch.setattr(
         document_intake,
         "run_gemini_document_understanding",
-        lambda path, raw_text=None, prompt=None, model=None, keep_remote_file=False: "new structured",
+        lambda path, **kwargs: "new structured",
     )
 
     result = document_intake.process_file(source, mode="hybrid", out_dir=out_dir, model="new-model")
@@ -166,7 +166,7 @@ def test_completed_output_is_invalidated_when_content_hash_changes(tmp_path, mon
     raw.parent.mkdir(parents=True)
     raw.write_text("raw", encoding="utf-8")
     structured.write_text("old structured", encoding="utf-8")
-    metadata_text = document_intake.metadata_for(source, "hybrid", raw, structured, "gemini-2.5-flash", None)
+    metadata_text = document_intake.metadata_for(source, "hybrid", raw, structured, document_intake.DEFAULT_MODEL, None)
     metadata.write_text(metadata_text, encoding="utf-8")
     original_stat = source.stat()
     source.write_bytes(b"bbbb")
@@ -176,7 +176,7 @@ def test_completed_output_is_invalidated_when_content_hash_changes(tmp_path, mon
     monkeypatch.setattr(
         document_intake,
         "run_gemini_document_understanding",
-        lambda path, raw_text=None, prompt=None, model=None, keep_remote_file=False: "new structured",
+        lambda path, **kwargs: "new structured",
     )
 
     result = document_intake.process_file(source, mode="hybrid", out_dir=out_dir)
@@ -398,3 +398,92 @@ def test_gemini_pdf_allows_longer_structured_output(monkeypatch, tmp_path):
     )
 
     assert document_intake.run_gemini_document_understanding(source) == text
+
+
+@pytest.mark.parametrize("fail_at", ["generate", "wait", "delete", "both"])
+def test_document_quota_switch_keeps_files_separate(monkeypatch, tmp_path, fail_at, capsys):
+    import io
+    from urllib.error import HTTPError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "first")
+    monkeypatch.setenv("GEMINI_API_KEY_BACK", "second")
+    source = tmp_path / "sample.pdf"
+    source.write_bytes(b"pdf")
+    uploads, deleted = [], []
+    expected = "[事实] " + "这是一段正常的结构化内容。" * 6
+
+    def start(key, path, mime):
+        uploads.append(key)
+        return key
+
+    def open_request(request, timeout):
+        key = request.get_header("X-goog-api-key")
+        stage = {"DELETE": "delete", "GET": "wait", "POST": "generate"}[request.get_method()]
+        if stage == "delete":
+            deleted.append(key)
+        if stage == "generate":
+            assert json.loads(request.data)["contents"][0]["parts"][1]["file_data"]["file_uri"] == key
+        else:
+            assert request.full_url.endswith("files/" + key)
+        if key == "first" and (stage == fail_at or fail_at == "both"):
+            raise HTTPError("url", 402, "quota", {}, io.BytesIO())
+        return io.BytesIO(json.dumps({"candidates": [{"content": {"parts": [{"text": expected}]}}]}).encode())
+
+    monkeypatch.setattr(document_intake, "start_gemini_upload", start)
+    monkeypatch.setattr(document_intake, "finish_gemini_upload", lambda key, path: {
+        "name": "files/" + key, "uri": key, "state": "PROCESSING" if fail_at == "wait" and key == "first" else "ACTIVE"})
+    monkeypatch.setattr(document_intake.time, "sleep", lambda n: None)
+    monkeypatch.setattr(document_intake.urllib.request, "urlopen", open_request)
+    if fail_at == "delete":
+        with pytest.raises(HTTPError):
+            document_intake.run_gemini_document_understanding(source)
+        assert uploads == deleted == ["first"]
+    else:
+        assert document_intake.run_gemini_document_understanding(source) == expected
+        assert uploads == deleted == ["first", "second"]
+    if fail_at == "both":
+        warning = capsys.readouterr().err
+        assert "清理失败" in warning and "first" not in warning
+
+
+@pytest.mark.parametrize("override", [None, "gemini-2.5-flash", "custom-model"])
+def test_backup_document_model_and_cache(monkeypatch, tmp_path, override):
+    source = tmp_path / "test.png"
+    source.write_bytes(b"image")
+    out = tmp_path / "out"
+    args = ["--input", str(source)] + (["--model", override] if override else [])
+    requested = document_intake.build_parser().parse_args(args).model
+    monkeypatch.setenv("GEMINI_API_KEY", "first")
+    monkeypatch.setenv("GEMINI_API_KEY_BACK", "second")
+    monkeypatch.setattr(document_intake, "upload_gemini_file", lambda key, path: ({"uri": key}, "image/png"))
+    calls = []
+
+    def generate(request, timeout):
+        config = json.loads(request.data)["generationConfig"]
+        calls.append((request.full_url.split("/")[-1], config))
+        if len(calls) == 1:
+            raise document_intake.GeminiQuotaError("quota")
+        return {"candidates": [{"content": {"parts": [{"text": "[事实] " + "这里是有效的图表内容。" * 8}]}}]}
+
+    monkeypatch.setattr(document_intake, "request_json", generate)
+    result = document_intake.process_file(source, "gemini", out, model=requested)
+    first, second = calls
+    assert first == second
+    selected = override or "gemini-4-neon"
+    assert second[0] == selected + ":generateContent"
+    meta = json.loads(result.metadata_json.read_text())
+    assert meta["model"] == selected
+    assert f"- model: {selected}" in result.structured_markdown.read_text()
+    assert document_intake.completed_result(source, "gemini", out, model=requested)
+    if override:
+        assert first[1]["temperature"] == 0 and "thinkingConfig" not in first[1]
+        assert not document_intake.completed_result(source, "gemini", out)
+    else:
+        assert meta["backup_default"] is True
+        assert second[1]["thinkingConfig"] == {"thinkingLevel": "HIGH"}
+        assert "temperature" not in second[1]
+        assert meta["thinking_level"] == "HIGH"
+        assert not document_intake.completed_result(source, "gemini", out, model="gemini-2.5-flash")
+        meta["thinking_level"] = "LOW"
+        result.metadata_json.write_text(json.dumps(meta))
+        assert not document_intake.completed_result(source, "gemini", out)
