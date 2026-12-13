@@ -8,10 +8,11 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
 
-# 在读取生产环境和运行扫描前固定上海时钟。手工补跑及未配置日更的安装沿用原入口。
+# 在读取生产环境和运行扫描前固定上海时钟。手工补跑沿用原入口。
+# macOS 会在后续 exec 时重写 XPC_SERVICE_NAME，先保存最初的服务身份。
+readonly scorecard_service="${XPC_SERVICE_NAME:-}"
 scorecard_slot=""
-if [[ "$#" == 0 && "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.no-new-low" &&
-      -f "$REPO_ROOT/.runtime/backtest-scorecard.pin" ]]; then
+if [[ "$#" == 0 && "$scorecard_service" == "com.alyx.tradesystem.no-new-low" ]]; then
     scorecard_slot=$(TZ=Asia/Shanghai /bin/date '+%Y-%m-%d %H%M') || scorecard_slot=""
 fi
 readonly scorecard_slot
@@ -39,14 +40,30 @@ fi
 scan_status=0
 (exec ./scripts/project-python scripts/main.py no-new-low daily "$@") || scan_status=$?
 if [ "$scan_status" -lt 128 ]; then
-    /usr/bin/env -i HOME="$HOME" PATH="/usr/bin:/bin" TZ="Asia/Shanghai" \
-        "$REPO_ROOT/scripts/project-python" -I -B "$REPO_ROOT/deploy/launchd/scorecard_after_close.py" "${scorecard_slot%% *}" launchd || {
-        score_status=$?
-        if [ "$score_status" -eq 3 ]; then
-            echo "[scorecard] 计分返回 3，请核对缺口与归档回执，保留原扫描状态 $scan_status" >&2
-        else
-            echo "[scorecard] 成绩单生成失败，退出码 $score_status，保留原扫描状态 $scan_status" >&2
-        fi
-    }
+    # 计分与投递分进程。前者只返回本轮 JSON，后者只消费该回执，不查找旧成绩。
+    score_status=0
+    score_json=$(/usr/bin/env -i HOME="$HOME" PATH="/usr/bin:/bin" TZ="Asia/Shanghai" \
+        "$REPO_ROOT/scripts/project-python" -I -B "$REPO_ROOT/deploy/launchd/scorecard_after_close.py" \
+        "${scorecard_slot%% *}" launchd) || score_status=$?
+    printf '%s\n' "$score_json"
+    if [ "$score_status" -eq 3 ]; then
+        echo "[scorecard] 计分返回 3，请核对缺口与归档回执，保留原扫描状态 $scan_status" >&2
+    elif [ "$score_status" -ne 0 ]; then
+        echo "[scorecard] 成绩单生成失败，退出码 $score_status，保留原扫描状态 $scan_status" >&2
+    fi
+    if [[ ( "$score_status" == 0 || "$score_status" == 3 ) && -f "$REPO_ROOT/.runtime/backtest-scorecard.dingtalk" ]]; then
+        # 只在投递子进程中取消其它导出，钉钉凭据不经过命令行或日志。
+        printf '%s\n' "$score_json" | (
+            for env_name in $(compgen -e); do
+                case "$env_name" in
+                    HOME|DINGTALK_WEBHOOK_TOKEN|DINGTALK_WEBHOOK_SECRET) continue ;;
+                esac
+                export -n "$env_name" || exit 2
+            done
+            export PATH="/usr/bin:/bin" TZ="Asia/Shanghai" TRADESYSTEM_SCORECARD_SERVICE="$scorecard_service"
+            exec "$REPO_ROOT/scripts/project-python" -I -B \
+                "$REPO_ROOT/scripts/automations/scorecard_dingtalk.py" "${scorecard_slot%% *}"
+        ) || echo "[scorecard] 钉钉日报失败或送达未确认，请查当日回执，保留原扫描状态 $scan_status" >&2
+    fi
 fi
 exit "$scan_status"

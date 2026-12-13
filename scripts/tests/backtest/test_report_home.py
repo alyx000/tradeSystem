@@ -15,50 +15,28 @@ from .test_scanners import volume
 from .test_score_archive import DAYS, D, go
 
 
-def mounted(tmp_path, monkeypatch):
-    home = tmp_path.resolve()
-    project = home / "tradeSystem"
-    tree = home / ".codex/worktrees/example/tradeSystem"
-    (project / ".git").mkdir(parents=True)
-    flag = tree / ".runtime/backtest-primary"
+def test_destination_is_project_local_even_with_old_flags(tmp_path, monkeypatch):
+    project = tmp_path.resolve() / "tradeSystem"
+    root = project / "data/reports/backtest"
+    flag = project / ".runtime/backtest-primary"
     flag.parent.mkdir(parents=True)
-    monkeypatch.setattr(archive, "_common_dir", lambda _: project / ".git")
-    return tree, project, flag
+    flag.touch()
+    monkeypatch.setattr(archive, "ROOT", project)
+    monkeypatch.setattr(archive, "OUTPUT", root)
+    assert archive.destination() == root and not root.exists()
 
 
-def test_primary_destination_is_opt_in_unrelated_to_source(tmp_path, monkeypatch):
-    tree, project, flag = mounted(tmp_path, monkeypatch)
-    assert archive.output_path(tree) == tree / "data/reports/backtest"
-    assert archive.output_path(project) == project / "data/reports/backtest"
-    flag.touch(mode=0o600)
-    assert archive.output_path(tree) == project / "data/reports/backtest"
-    assert not (project / "data").exists()
-
-
-@pytest.mark.parametrize(
-    "bad", ["text", "link", "open", "repo", "runtime", "data", "reports", "backtest"]
-)
-def test_destination_rejects_cross_repo_and_links(tmp_path, monkeypatch, bad):
-    tree, project, flag = mounted(tmp_path, monkeypatch)
-    flag.touch(mode=0o600)
-    if bad == "text":
-        flag.write_text("/other/place")
-    elif bad == "link":
-        flag.symlink_to(flag.rename(flag.with_suffix(".save")))
-    elif bad == "runtime":
-        old = flag.parent
-        old.symlink_to(old.rename(tree / "bad"), target_is_directory=True)
-    elif bad == "open":
-        flag.chmod(0o666)
-    elif bad == "repo":
-        monkeypatch.setattr(archive, "_common_dir", lambda _: project / "foreign")
-    else:
-        target = project / "data/reports/backtest"
-        part = next(p for p in (target, *target.parents) if p.name == bad)
-        part.parent.mkdir(exist_ok=True, parents=True)
-        part.symlink_to(tmp_path, target_is_directory=True)
-    with pytest.raises((ValueError, OSError)):
-        archive.output_path(tree)
+@pytest.mark.parametrize("bad", ["data", "reports", "backtest"])
+def test_destination_rejects_redirected_data(tmp_path, monkeypatch, bad):
+    project = tmp_path.resolve() / "tradeSystem"
+    target = project / "data/reports/backtest"
+    part = next(p for p in (target, *target.parents) if p.name == bad)
+    part.parent.mkdir(exist_ok=True, parents=True)
+    part.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setattr(archive, "ROOT", project)
+    monkeypatch.setattr(archive, "OUTPUT", target)
+    with pytest.raises(ValueError):
+        archive.destination()
 
 
 def _publish(source, root, day=D, time="22:30", actor="USER"):
@@ -199,13 +177,11 @@ def test_experiment_list_escapes_titles_and_excludes_damaged(tmp_path, monkeypat
 
 
 def test_location_is_resolved_on_use_not_import(tmp_path, monkeypatch):
-    tree, project, flag = mounted(tmp_path, monkeypatch)
-    monkeypatch.setattr(archive, "ROOT", tree)
-    monkeypatch.setattr(archive, "OUTPUT", tree / "data/reports/backtest")
-    assert archive.destination() == tree / "data/reports/backtest"
-    flag.touch(mode=0o600)
-    assert archive.destination() == project / "data/reports/backtest"
-    flag.write_text("not valid")
+    base = tmp_path.resolve()
+    output = base / "reports"
+    monkeypatch.setattr(archive, "OUTPUT", output)
+    assert archive.destination() == output
+    output.symlink_to(base, target_is_directory=True)
     with pytest.raises(ValueError):
         archive.destination()
 

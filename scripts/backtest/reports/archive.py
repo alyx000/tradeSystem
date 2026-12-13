@@ -7,7 +7,6 @@ import json
 import os
 import platform
 import re
-import stat
 import subprocess
 import uuid
 from dataclasses import dataclass
@@ -20,83 +19,12 @@ from ..data.calendar import TZ
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def _common_dir(root):
-    result = subprocess.run(
-        [
-            "git",
-            "--no-optional-locks",
-            "-C",
-            str(root),
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ],
-        env={"PATH": os.defpath, "GIT_CONFIG_GLOBAL": "/dev/null"},
-        capture_output=True,
-        check=True,
-        text=True,
-        timeout=10,
-    )
-    return Path(result.stdout.strip())
-
-
-def output_path(root):
-    """仅已选择共用主目录的本机工作树使用固定报告目录，绝不从行情源推导写入位置。"""
-    flag = root / ".runtime/backtest-primary"
-    try:
-        marker = flag.lstat()
-    except FileNotFoundError:
-        return root / "data/reports/backtest"
-    if (
-        not stat.S_ISREG(marker.st_mode)
-        or marker.st_size
-        or flag.resolve() != flag
-        or len(root.parents) < 4
-        or root.parents[1].name != "worktrees"
-        or root.parents[2].name != ".codex"
-        or root.name != "tradeSystem"
-    ):
-        raise ValueError("本机回测目录标记或工作树异常")
-    primary = root.parents[3] / root.name
-    if primary.resolve() != primary or _common_dir(root) != primary / ".git":
-        raise ValueError("主项目与回测工作树不属于同一仓库")
-    output = primary / "data/reports/backtest"
-    for path in (
-        flag,
-        flag.parent,
-        root,
-        primary,
-        primary / ".git",
-        output.parent.parent,
-        output.parent,
-        output,
-    ):
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            if path in (output.parent.parent, output.parent, output):
-                continue
-            raise
-        if (
-            not (stat.S_ISREG if path == flag else stat.S_ISDIR)(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or info.st_mode & 0o022
-        ):
-            raise ValueError("本机回测目录类型、属主或权限异常")
-    return output
-
-
 OUTPUT = ROOT / "data/reports/backtest"
 
 
 def destination():
-    """每次请求独立解析一次。同进程指定的隔离目录优先，行情源不决定输出位置。"""
-    if OUTPUT != ROOT / "data/reports/backtest":
-        return _root(OUTPUT)
-    try:
-        return output_path(ROOT)
-    except (subprocess.SubprocessError, RuntimeError) as exc:
-        raise ValueError("本机回测目录核验失败") from exc
+    """始终使用本项目的报告目录。行情源和历史配置均不能重定向写入。"""
+    return _root(OUTPUT)
 
 
 SCHEMA = "tradesystem-backtest-v1"
@@ -208,7 +136,7 @@ def frameworks():
 
 
 def code_identity():
-    """计算隔离工作树代码摘要，便于识别未提交或运行中改动。"""
+    """计算实际运行目录的代码摘要，便于识别未提交或运行中改动。"""
 
     def git(*args):
         return subprocess.run(

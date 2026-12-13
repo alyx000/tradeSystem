@@ -1,4 +1,4 @@
-"""只在临时目录运行包装脚本。模拟外层任务与 Git，不运行扫描、不加载用户凭据。"""
+"""只在临时目录运行包装脚本。模拟扫描、计分与钉钉出口，不运行扫描、不加载用户凭据。"""
 
 import subprocess
 import sys
@@ -11,7 +11,6 @@ DEPLOY = REPO / "deploy/launchd"
 MAIN = "no-new-low-runner.sh"
 HOOK = "scorecard_after_close.py"
 SERVICE = "com.alyx.tradesystem.no-new-low"
-SHA = "a" * 40
 
 
 def text_file(path, text):
@@ -24,12 +23,27 @@ def text_file(path, text):
 def env(tmp_path):
     home = tmp_path.resolve()
     root = home / "tradeSystem"
-    target = home / ".codex/worktrees/demo/tradeSystem"
-    pin = root / ".runtime/backtest-scorecard.pin"
     deploy = root / "deploy/launchd"
-    text_file(pin, "demo " + SHA + "\n")
-    text_file(target / "scripts/backtest/scorecard/runner.py", "# stub\n")
-    text_file(target / "scripts/main.py", "# stub\n")
+    flag = root / ".runtime/backtest-scorecard.dingtalk"
+    text_file(flag, "")
+    (root / ".git").mkdir()
+    text_file(root / "scripts/backtest/scorecard/runner.py", "# stub")
+    text_file(root / "scripts/main.py", "# stub")
+    text_file(
+        root / "scripts/automations/scorecard_dingtalk.py",
+        """import os,sys
+from pathlib import Path
+home = Path.home()
+assert os.environ['DINGTALK_WEBHOOK_TOKEN'] == 'TEST_SEND'
+assert not any(k in os.environ for k in ('PYTHONPATH','TUSHARE_TOKEN','OPENAI_API_KEY','AGY_BIN','HTTP_PROXY','PRIMARY_RC'))
+assert os.environ['DINGTALK_WEBHOOK_SECRET'] == 'TEST_SECRET'
+assert os.environ['TRADESYSTEM_SCORECARD_SERVICE'] == 'com.alyx.tradesystem.no-new-low'
+assert sys.argv[1:]==["2026-12-11"]
+assert sys.stdin.read().strip() == '{"score_id":"sample"}'
+with (home / 'calls').open('a') as f: print('notify', file=f)
+sys.exit(4 if (home/'notify-error').is_file() else 0)
+""",
+    )
     text_file(
         root / "scripts/.env",
         "TUSHARE_TOKEN=TEST_MARKET\nDINGTALK_WEBHOOK_TOKEN=TEST_SEND\nPYTHONPATH=TEST_PATH\n",
@@ -42,25 +56,6 @@ def env(tmp_path):
 cat "$HOME/stamp"
 """,
     )
-    text_file(
-        home / "git",
-        """#!/bin/bash
-set -eu
-[[ "$*" = *"$HOME/.codex/worktrees/demo/tradeSystem"* ]] && target=yes || target=no
-case "$*" in
-  *--show-toplevel*) echo "$HOME/.codex/worktrees/demo/tradeSystem";;
-  *--git-common-dir*)
-      if [ "$target" = yes ] && [ -f "$HOME/wrong-repo" ]; then echo /other; else echo "$HOME/tradeSystem/.git"; fi;;
-  *"rev-parse"*"HEAD"*) cat "$HOME/head";;
-  *"status"*"--porcelain"*)
-      [ ! -f "$HOME/status-failed" ] || exit 1
-      [[ "$*" = *"--untracked-files=all"* ]] || exit 91
-      if [ -f "$HOME/dirty" ]; then echo "?? scripts/unreviewed.py"; fi;;
-  *) exit 92;;
-esac
-""",
-    )
-    text_file(home / "head", SHA + "\n")
     text_file(
         root / "scripts/project-python",
         """#!/bin/bash
@@ -76,9 +71,10 @@ if env | grep -qE 'TEST_(SECRET|MARKET|SEND|PATH)|DINGTALK|TUSHARE_TOKEN|PYTHONP
     echo "leak" >> "$HOME/calls"
     exit 93
 fi
-[ "$PWD" = "$HOME/.codex/worktrees/demo/tradeSystem" ] && [ "$TZ" = "Asia/Shanghai" ] || exit 94
+[ "$PWD" = "$HOME/tradeSystem" ] && [ "$TZ" = "Asia/Shanghai" ] || exit 94
 echo "secondary $*" >> "$HOME/calls"
 if [ -f "$HOME/score-failed" ]; then exit 2; fi
+echo '{"score_id":"sample"}'
 if [ -f "$HOME/score-gap" ]; then exit 3; fi
 if [ -f "$HOME/score-hung" ]; then sleep 30; fi
 if [ -f "$HOME/score-cancel" ]; then
@@ -99,13 +95,13 @@ fi
     if (DEPLOY / HOOK).exists():
         text_file(
             deploy / HOOK,
-            (DEPLOY / HOOK).read_text().replace("/usr/bin/git", str(home / "git")),
+            (DEPLOY / HOOK).read_text(),
         )
-    return home, root, pin, deploy
+    return home, root, flag, deploy
 
 
 def run(env, *args, at="2026-12-11 2320", rc=0, service=SERVICE, manual=False):
-    home, _root, _pin, deploy = env
+    home, _root, _flag, deploy = env
     text_file(home / "stamp", at + "\n")
     text_file(home / "calls", "")
     result = subprocess.run(
@@ -121,6 +117,7 @@ def run(env, *args, at="2026-12-11 2320", rc=0, service=SERVICE, manual=False):
             "PRIMARY_RC": str(rc),
             "HTTP_PROXY": "TEST_PATH",
             "AGY_BIN": "TEST_PATH",
+            "OPENAI_API_KEY": "TEST_PRIVATE",
         },
         text=True,
         capture_output=True,
@@ -139,21 +136,17 @@ def run(env, *args, at="2026-12-11 2320", rc=0, service=SERVICE, manual=False):
 
 @pytest.mark.parametrize("rc", [0, 1, 3])
 def test_after_scan_preserves_exit_and_frozen_date_strips_secrets(env, rc):
-    _home, root, _pin, _deploy = env
+    _home, root, _flag, _deploy = env
     calls, result = run(env, rc=rc)
     assert calls[1:] == [
-        f"secondary -B scripts/main.py backtest scorecard --date 2026-12-11 --lookback 36 --source-root {root} --input-by launchd --no-push --json"
+        f"secondary -B scripts/main.py backtest scorecard --date 2026-12-11 --lookback 36 --source-root {root} --input-by launchd --no-push --json",
+        "notify",
     ]
-    assert "scorecard" in result.stdout
+    assert "scorecard" in result.stderr
 
 
-@pytest.mark.parametrize(
-    "bad", ["manual", "args", "early", "midnight", "no-pin", "stopped"]
-)
+@pytest.mark.parametrize("bad", ["manual", "args", "early", "midnight", "stopped"])
 def test_existing_scan_only_on_replay_or_outside_slot(env, bad):
-    _home, _root, pin, _deploy = env
-    if bad == "no-pin":
-        pin.rename(pin.with_suffix(".disabled"))
     opts = {
         "manual": {"service": ""},
         "early": {"at": "2026-12-11 2319"},
@@ -166,54 +159,43 @@ def test_existing_scan_only_on_replay_or_outside_slot(env, bad):
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [
-        "bad-name",
-        "wrong-repo",
-        "wrong-commit",
-        "dirty",
-        "status-failed",
-        "pin-link",
-        "parent-link",
-        "open-pin",
-        "open-parent",
-        "tree-link",
-        "bad-digest",
-        "extra-line",
-        "missing-code",
-        "score-failed",
-    ],
+    "failure", ["other-project", "linked", "entry", "missing-code", "score-failed"]
 )
 def test_failed_score_never_masks_or_repeats_original_call(env, failure):
-    home, _root, pin, _deploy = env
-    if failure in ("wrong-repo", "dirty", "status-failed", "score-failed"):
+    home, root, _flag, _ = env
+    if failure == "score-failed":
         (home / failure).touch()
-    elif failure == "wrong-commit":
-        (home / "head").write_text("b" * 40)
-    elif failure == "bad-name":
-        pin.write_text("../demo " + SHA)
-    elif failure == "bad-digest":
-        pin.write_text("demo aaaa")
-    elif failure == "extra-line":
-        pin.write_text("demo " + SHA + "\nunchecked\n")
-    elif failure == "pin-link":
-        pin.symlink_to(pin.rename(pin.with_suffix(".alt")))
-    elif failure == "open-pin":
-        pin.chmod(0o660)
-    elif failure == "open-parent":
-        pin.parent.chmod(0o777)
-    elif failure == "parent-link":
-        parent = pin.parent
-        parent.symlink_to(parent.rename(home / "redirected"), target_is_directory=True)
-    elif failure == "tree-link":
-        tree = home / ".codex/worktrees/demo/tradeSystem"
-        tree.symlink_to(tree.rename(home / "other"), target_is_directory=True)
-    elif failure == "missing-code":
-        code = home / ".codex/worktrees/demo/tradeSystem/scripts/main.py"
-        code.rename(code.with_suffix(".other"))
+    elif failure == "linked":
+        (root / ".git").rmdir()
+        (root / ".git").write_text("gitdir: elsewhere")
+    elif failure == "other-project":
+        (root / ".git").rename(home / "outside")
+        (root / ".git").symlink_to(home / "outside")
+    else:
+        path = root / "scripts/main.py"
+        path.rename(home / "other")
+        if failure == "entry":
+            path.symlink_to(home / "other")
     calls, result = run(env, rc=7)
     assert len(calls) == (2 if failure == "score-failed" else 1)
     assert "scorecard" in result.stderr and "失败" in result.stderr
+
+
+def test_local_daily_works_without_dingtalk_switch_or_pin(env):
+    _, root, flag, _ = env
+    flag.rename(flag.with_suffix(".off"))
+    # 旧版配置没有选择执行路径的权力。
+    text_file(root / ".runtime/backtest-scorecard.pin", "../elsewhere")
+    calls, _ = run(env)
+    assert len(calls) == 2 and "backtest scorecard" in calls[-1]
+
+
+def test_failed_notification_never_masks_or_repeats_scan(env):
+    home, *_ = env
+    (home / "notify-error").touch()
+    calls, result = run(env, rc=7)
+    assert len(calls) == 3 and calls[-1] == "notify"
+    assert "钉钉" in result.stderr and "失败" in result.stderr
 
 
 def test_direct_verification_explicit_actor_never_invokes_scan(env):
@@ -237,7 +219,8 @@ def test_gap_exit_is_a_receipt_not_a_generation_error(env):
     (home / "score-gap").touch()
     commands, result = run(env)
     assert (
-        len(commands) == 2
+        len(commands) == 3
+        and commands[-1] == "notify"
         and "核对缺口" in result.stderr
         and "生成失败" not in result.stderr
         and "已归档" not in result.stderr

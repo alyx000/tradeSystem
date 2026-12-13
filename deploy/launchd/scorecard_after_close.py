@@ -1,9 +1,8 @@
-"""既有 23:20 任务的本地收尾步骤。只启动已固定的 backtest scorecard。"""
+"""既有 23:20 任务的本地收尾步骤。只运行主项目的离线 backtest scorecard。"""
 
 from __future__ import annotations
 
 import os
-import re
 import signal
 import stat
 import subprocess
@@ -29,60 +28,23 @@ def _private(path, check_type):
         check_type(info.st_mode)
         and info.st_uid == os.geteuid()
         and not info.st_mode & 0o022,
-        "运行目录或版本文件的类型、属主或写入权限异常",
+        "主项目目录或入口的类型、属主或写入权限异常",
     )
 
 
-def _git(root, env, *args):
-    return subprocess.run(
-        [
-            "/usr/bin/git",
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "-C",
-            str(root),
-            *args,
-        ],
-        env={**env, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"},
-        capture_output=True,
-        check=True,
-        text=True,
-        timeout=15,
-    ).stdout.strip()
-
-
-def _resolve(env):
-    pin = ROOT / ".runtime/backtest-scorecard.pin"
-    _private(pin.parent, stat.S_ISDIR)
-    _private(pin, stat.S_ISREG)
-    _require(pin.stat().st_size <= 256, "运行版本过长")
-    match = re.fullmatch(
-        r"([a-zA-Z0-9][a-zA-Z0-9._-]*) ([0-9a-f]{40})\n?",
-        pin.read_text(encoding="ascii"),
-    )
-    _require(match, "运行版本格式错误")
-    name, expected = match.groups()
-    target = Path(env["HOME"]) / ".codex/worktrees" / name / "tradeSystem"
-    _require(target.resolve(strict=True) == target, "工作树路径异常")
-    _private(target, stat.S_ISDIR)
-    for file in ("scripts/main.py", "scripts/backtest/scorecard/runner.py"):
-        path = target / file
-        _require(path.is_file() and path.resolve() == path, "工作树入口不可用")
-    args = ("rev-parse", "--path-format=absolute", "--git-common-dir")
-    common = _git(ROOT, env, *args)
-    _require(
-        common
-        and common == _git(target, env, *args)
-        and str(target) == _git(target, env, "rev-parse", "--show-toplevel")
-        and expected == _git(target, env, "rev-parse", "--verify", "HEAD"),
-        "仓库或提交已变化",
-    )
-    _require(
-        not _git(target, env, "status", "--porcelain=v1", "--untracked-files=all"),
-        "独立工作树有未审查改动",
-    )
-    return target, expected
+def _project():
+    _require(ROOT == Path.home() / "tradeSystem", "仅允许从主项目运行")
+    for folder in (ROOT, ROOT / ".git", ROOT / "scripts"):
+        _private(folder, stat.S_ISDIR)
+    for filename in (
+        "scripts/project-python",
+        "scripts/main.py",
+        "scripts/backtest/scorecard/runner.py",
+    ):
+        path = ROOT / filename
+        _private(path, stat.S_ISREG)
+        _require(path.resolve(strict=True) == path, "项目入口异常")
+    return ROOT
 
 
 def run(args):
@@ -98,10 +60,12 @@ def run(args):
         "TZ": "Asia/Shanghai",
         "PYTHONNOUSERSITE": "1",
     }
-    target, head = _resolve(env)
+    target = _project()
     now = datetime.now(ZoneInfo(env["TZ"]))
     print(
-        f"===== {now:%Y-%m-%d %H:%M:%S} scorecard {day} · {head[:12]} =====", flush=True
+        f"===== {now:%Y-%m-%d %H:%M:%S} scorecard {day} · 主项目 =====",
+        file=sys.stderr,
+        flush=True,
     )
     cmd = [
         str(ROOT / "scripts/project-python"),

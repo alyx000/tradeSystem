@@ -1,4 +1,6 @@
-# 每台机器单独选择已经核对的运行工作树和提交
+# 仅本机启用日报。已停用的旧配置也不入库。
+/backtest-scorecard.dingtalk
+/backtest-scorecard.dingtalk.disabled
 /backtest-scorecard.pin
 /backtest-scorecard.pin.disabled
 /backtest-primary
