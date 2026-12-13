@@ -160,7 +160,14 @@ def build(run, days, recent, sources):
             d: pd.read_pickle(bound(folder / f"limits-{d}.pkl")) for d in window[-9:]
         }
         scans[day] = scan_day(window, daily, states, limits)
-    return summarize(days[-5:], scans)
+    # 循环末次为事实日，其缓存和九日限价均已验签。
+    if run.name not in scans:
+        raise ValueError("C 组缺少事实日扫描")
+    group = summarize(days[-5:], scans)
+    group["history"] = track_history(group, days, daily, limits)
+    if group["history"]["pending"]:
+        group["status"] = "partial"
+    return group
 
 
 def summarize(days, scans):
@@ -311,4 +318,246 @@ def report(group):
     ]:
         if group[key]:
             lines.append(label + "　" + "、".join(r["code"] for r in group[key]))
+    if "history" in group:
+        lines.extend(
+            [
+                "",
+                "### C 组近 5 日历史跟踪",
+                "",
+                (
+                    "仅统计今日已核验不满足的历史命中股，从最近命中后首个开放日跟踪到事实日。"
+                    "收盘涨停按原价核实。放量突破要求收盘超过本轮涨停日至前一日的复权最高价，"
+                    "且量达前一日 1.5 倍。明显走强指截至事实日较最近命中收盘复权上涨至少 5%。"
+                    "标签按此顺序选取，其他只列实际涨跌。"
+                ),
+                "",
+                "|股票|末次命中|后续收盘涨停|放量突破|截至事实日涨跌|状态|",
+                "|---|---|---|---|---:|---|",
+            ]
+        )
+        for row in checked_history(group)["rows"]:
+            if row["kind"] == "unknown":
+                cells = ["待核"] * 3 + [row["reason"]]
+            else:
+                cells = [
+                    "、".join(d[5:] for d in row[k]) or "无"
+                    for k in ("limit_days", "breakout_days")
+                ]
+                cells.extend([f"{row['gain']:+.2%}", HISTORY_LABELS[row["kind"]]])
+            lines.append(
+                "|"
+                + "|".join([row["name"] + " " + row["code"], row["hit"][5:], *cells])
+                + "|"
+            )
+        if not group["history"]["rows"]:
+            lines.append(history_summary(group))
     return "\n".join(lines) + "\n"
+
+
+HISTORY_LABELS = {
+    "limit": "再次涨停",
+    "breakout": "放量突破",
+    "strong": "明显走强",
+    "other": "其他",
+    "unknown": "待核",
+}
+HISTORY_VERSION = "after-last-c-2026-12-13"
+
+
+def _after_hit(event, days, quotes, ups, coverage):
+    code, hit = event["code"], event["date"]
+    row = {
+        "code": code,
+        "name": event["name"],
+        "hit": hit,
+        "volume_ratio": event["volume_ratio"],
+        "pullback_bars": event["pullback_bars"],
+    }
+
+    def gap(reason):
+        return dict(row, kind="unknown", reason=reason)
+
+    if hit not in days[-5:-1] or event["limit_date"] not in days:
+        raise ValueError("历史 C 组日期不在可核窗口")
+    begin = days.index(event["limit_date"])
+    idx = days.index(hit)
+    if begin >= idx:
+        raise ValueError("C 组涨停日与命中日顺序错误")
+    if any(
+        coverage.get(d, {}).get("status") not in ("complete", "partial")
+        or code in coverage[d]["unknown"]
+        for d in days[idx:]
+    ):
+        return gap("命中或后续日归档待核")
+    high = dec(0)
+    anchor = previous = None
+    limit_days, breakouts, checks = [], [], []
+    longest = streak = 0
+    for day in days[begin:]:
+        bar = quotes.get((code, day))
+        if (
+            not bar
+            or not all(positive(bar[k]) for k in ("close", "high", "vol", "adj_factor"))
+            or bar["high"] < bar["close"]
+        ):
+            return gap(day + " 量价或因子待核")
+        adj = dec(bar["adj_factor"])
+        close = dec(bar["close"]) * adj
+        vol = dec(bar["vol"])
+        if day == hit:
+            if dec(bar["close"]) != dec(event["close"]):
+                return gap("命中收盘价与原档不符")
+            anchor = close
+        if day > hit:
+            up = ups.get((code, day))
+            if not positive(up) or dec(bar["close"]) > dec(up):
+                return gap(day + " 涨停价待核")
+            board = dec(bar["close"]) == dec(up)
+            breakout = close > high and 2 * vol >= 3 * previous
+            if board:
+                limit_days.append(day)
+            if breakout:
+                breakouts.append(day)
+            streak = streak + 1 if board else 0
+            longest = max(longest, streak)
+            checks.append(
+                {
+                    "day": day,
+                    "close": bar["close"],
+                    "up_limit": up,
+                    "prior_high": float(high / adj),
+                    "vol_ratio": float(vol / previous),
+                    "limit_up": board,
+                    "breakout": breakout,
+                }
+            )
+        high = max(high, dec(bar["high"]) * adj)
+        previous = vol
+    kind = (
+        "limit"
+        if limit_days
+        else "breakout"
+        if breakouts
+        else "strong"
+        if close * 100 >= anchor * 105
+        else "other"
+    )
+    return dict(
+        row,
+        kind=kind,
+        limit_days=limit_days,
+        breakout_days=breakouts,
+        streak=longest,
+        gain=float(close / anchor - 1),
+        checks=checks,
+    )
+
+
+def _priority(row):
+    return (
+        list(HISTORY_LABELS).index(row["kind"]),
+        -row.get("streak", 0),
+        -row.get("gain", 0),
+        -int(row["hit"].replace("-", "")),
+        row["code"],
+    )
+
+
+def track_history(group, days, daily, limits):
+    current(group)
+    if days != sorted(set(days)) or days[-1] != group["date"]:
+        raise ValueError("C 组历史跟踪日期错位")
+    events = [r["events"][-1] for r in group["rows"] if r["state"] != "matched"]
+    codes = {e["code"] for e in events}
+    frame = daily.loc[
+        daily.ts_code.isin(codes) & daily.trade_date.isin(days[-13:]),
+        ["ts_code", "trade_date", "close", "high", "adj_factor", "vol"],
+    ]
+    quotes = frame.set_index(["ts_code", "trade_date"], verify_integrity=True).to_dict(
+        "index"
+    )
+    ups = {}
+    for d in days[-4:]:
+        for r in limits.get(d, []):
+            k = (r["ts_code"], d)
+            if k[0] not in codes:
+                continue
+            if k in ups or r["trade_date"].replace("-", "") != d.replace("-", ""):
+                raise ValueError("历史 C 组限价重复或错日")
+            ups[k] = r.get("up_limit")
+    rows = sorted(
+        [_after_hit(e, days, quotes, ups, group["coverage"]) for e in events],
+        key=_priority,
+    )
+    return {
+        "version": HISTORY_VERSION,
+        "rows": rows,
+        "pending": sum(r["kind"] == "unknown" for r in rows),
+        "samples": [r["code"] for r in rows if r["kind"] != "unknown"][:3],
+    }
+
+
+def checked_history(group):
+    h = group["history"]
+    rows = h["rows"]
+    expected = {
+        r["code"]: r["events"][-1]["date"]
+        for r in group["rows"]
+        if r["state"] != "matched"
+    }
+    if (
+        h["version"] != HISTORY_VERSION
+        or len(rows) != len(expected)
+        or {r["code"]: r["hit"] for r in rows} != expected
+        or rows != sorted(rows, key=_priority)
+        or h["pending"] != sum(r["kind"] == "unknown" for r in rows)
+        or h["samples"] != [r["code"] for r in rows if r["kind"] != "unknown"][:3]
+    ):
+        raise ValueError("C 组历史跟踪与当日资格、排序或选录不符")
+    return h
+
+
+def history_summary(group):
+    h = checked_history(group)
+    previous = [v for d, v in group["coverage"].items() if d < group["date"]]
+    known = sum(v.get("total", 0) > len(v.get("unknown", {})) for v in previous)
+    if not known or group["counts"]["total"] == group["counts"]["unknown"]:
+        return "**C组近5日历史跟踪 · 待核**"
+    partial = known < 4 or any(
+        v["status"] != "complete" for v in group["coverage"].values()
+    )
+    label = "已核" if partial else ""
+    title = f"**C组近5日历史跟踪 · {label}{len(h['rows'])}只**"
+    if h["pending"]:
+        title += f" · 后续待核{h['pending']}只"
+    return title
+
+
+def history_card(group):
+    title = history_summary(group)
+    h = group["history"]
+    lines = [title]
+    for r in h["rows"][: len(h["samples"])]:
+        if r["kind"] == "limit":
+            tag = (
+                f"连续{r['streak']}日涨停"
+                if r["streak"] >= 2
+                else f"{len(r['limit_days'])}次涨停"
+                if len(r["limit_days"]) > 1
+                else "再次涨停"
+            )
+            if r["breakout_days"]:
+                tag += "、放量突破"
+        elif r["kind"] == "breakout":
+            tag = r["breakout_days"][0][5:] + "放量突破"
+        else:
+            tag = "明显走强" if r["kind"] == "strong" else ""
+        if tag:
+            tag += " · "
+        lines.extend(
+            [
+                f"**{r['name']}** {r['code'][:6]}｜{r['hit'][5:]} 命中",
+                f"堆量{r['volume_ratio']:.2f}倍 · 缩量{r['pullback_bars']}日 · {tag}累计{r['gain']:+.2%}",
+            ]
+        )
+    return "  \n".join(lines)
