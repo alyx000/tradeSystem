@@ -109,7 +109,12 @@ def run(run_dir, input_by, finalize):
     stages = {s: {r['code'] for r in rows if s in r['current_stages']} for s in ('A','B')}
     assert set(p['code'] for p in data['persistence']['candidates']) == stages['A']
     assert len(stages['A']) == counts['current_A'] and len(stages['B']) == counts['current_B']
-    assert set(card_check['featured_codes']) <= stages['A'] | stages['B']
+    from . import stage_c
+    group = data['stage_c']
+    assert group['date'] == DAY and group['counts'] == check['stage_c'] == card_check['stage_c']
+    assert data['program_sha256']['stage_c.py'] == sha(stage_c.__file__)
+    assert stage_c.report(group) in full.read_text() and stage_c.report(group) in long_list.read_text()
+    assert set(card_check['featured_codes']) <= stages['A'] | stages['B'] | set(stage_c.current(group))
     assert len(card_check['featured_codes']) <= 3
     historical = [row for row in rows if not row['current_stages'] and row['current_status'] == '仅历史命中；今日不满足']
     assert len(historical) == counts['historical_only_observed'] - counts['current_unknown_observed']
@@ -158,7 +163,7 @@ def run(run_dir, input_by, finalize):
                    exclusions=data['market_exclusions'], sector_source_status=base['sector_source_status'],
                    verified_dates=recent['verified_dates'], archive_gaps=recent['gaps'],
                    feedback_archive_gaps=data['feedback']['archive_gaps'],
-                   counts=counts, change=data['changes'], source_calls=base['source_calls'],
+                   counts=counts, stage_c=group['counts'], change=data['changes'], source_calls=base['source_calls'],
                    reused_sources=base['reused_historical_sources'], retry_calls=base['retry_calls'],
                    source_failures=base['source_failures'], failed_attempts=base['failed_attempts'],
                    strict_v2_candidate_count=strict['counts'], validation='passed', backtest=data['backtest'],
@@ -194,7 +199,7 @@ def main():
     parser.add_argument('--finalize',action='store_true')
     args = parser.parse_args()
     payload = run(args.run_dir,args.input_by,args.finalize)
-    print(json.dumps({k:payload[k] for k in ('date','market_collection_status','verified_dates','counts','featured_codes','historical_samples',
+    print(json.dumps({k:payload[k] for k in ('date','market_collection_status','verified_dates','counts','stage_c','featured_codes','historical_samples',
                                               'full_report','delivery')},ensure_ascii=False))
 
 
