@@ -127,7 +127,7 @@ def _formal_list(text, facts, covered):
             raise ValueError('正式观察名单与逐股核验结论不符')
 
 
-def _counts(text, totals, covered):
+def _counts(text, totals, covered, *, all_declined):
     for label, alias in COUNT_LABELS.items():
         expected = totals.get(label)
         unit = '场' if label == 'PK场次' else r'(?:只|家|支|个)'
@@ -147,6 +147,8 @@ def _counts(text, totals, covered):
                 _cover(covered, *match.span('num'))
         if found or label not in totals or label == 'PK场次':
             continue
+        if label == '正式观察' and expected == 0 and all_declined:
+            continue
         if label == '正式观察' and expected == 0 and re.search(
                 r'(?:均|皆|全部)?未纳入正式观察|(?:无|暂无|没有)正式观察|正式观察(?:名单)?(?:为空|无)', text):
             continue
@@ -159,12 +161,24 @@ def _assessment_counts(text, rows, covered):
     """只核对完整榜单能逐股复算的观察分类小计。"""
     verdicts = [row.get('观察') for row in rows]
     if not verdicts or any(v not in ('纳入正式观察', '仅本轮观察', '不纳入', '证据不足') for v in verdicts):
-        return
-    pattern = rf'(?:^|[，,。;、|\n])(?P<label>不纳入|证据不足)[:为]?(?P<num>{INTEGER})只(?=$|[，,。;、|\n])'
-    for match in re.finditer(pattern, text):
-        if _number(match['num']) != verdicts.count(match['label']):
-            raise ValueError('观察分类数量与逐股结论不符')
-        _cover(covered, *match.span('num'))
+        return False
+    all_declined = False
+    period = r'(?:本轮|本期|本次)?'
+    title = rf'{period}(?:结论|判断|逐股判断)'
+    prefix = rf'(?:^|[,。;、|\n])(?:{title}:|【{title}】:?)?{period}'
+    suffix = r'(?=$|[,。;、|\n])'
+    subtotal = rf'(?P<label>不纳入|证据不足)[:为]?(?P<num>{INTEGER})只'
+    unanimous = rf'(?P<num>{INTEGER})只(?:均|全部|都)(?P<label>不纳入(?:正式观察)?|证据不足)'
+    for claim, require_all in ((subtotal, False), (unanimous, True)):
+        for match in re.finditer(prefix + claim + suffix, text):
+            count = _number(match['num'])
+            label = match['label'].removesuffix('正式观察')
+            if count != verdicts.count(label) or (require_all and count != len(rows)):
+                raise ValueError('观察分类数量与逐股结论不符')
+            if require_all and match['label'] == '不纳入正式观察':
+                all_declined = True
+            _cover(covered, *match.span('num'))
+    return all_declined
 
 
 def _ranks(text, rows, covered):
@@ -352,16 +366,17 @@ def check(envelope, facts, max_bytes):
     covered = set()
     first_rank = _ranks(text, facts['PK名次'], covered)
     _first_screen(text, facts, first_rank, covered)
-    _counts(_remainder(text, covered), facts['汇总'], covered)
+    all_declined = _assessment_counts(text, facts['PK名次'], covered)
+    _counts(_remainder(text, covered), facts['汇总'], covered, all_declined=all_declined)
     _formal_list(text, facts, covered)
-    _assessment_counts(text, facts['PK名次'], covered)
     _gaps(text, facts['数据缺口'], covered)
     clock = facts.get('行业快照')
     if clock and not re.search(rf'行业[^\n。;]{{0,12}}{re.escape(clock)}', text):
         raise ValueError('行业快照时刻缺失或不符')
     environment = facts.get('环境评估')
     if environment:
-        estimates = set(re.findall(rf'环境(?:评估|结论)?[:为是「“]*(?:判断为)?({ENVIRONMENTS})', text))
+        label = r'环境(?:评估|结论)?'
+        estimates = set(re.findall(rf'(?:【{label}】|{label})[:为是「“]*(?:判断为)?({ENVIRONMENTS})', text))
         if estimates != {environment}:
             raise ValueError('环境评估缺失或不符')
     if facts['延迟'] and not re.search(r'(?<!无)延迟|错过实时', text):

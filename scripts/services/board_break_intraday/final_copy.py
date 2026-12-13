@@ -141,6 +141,15 @@ def _write(result, remaining_seconds, delayed):
         rendered = copy_check.check(dict(status='SUCCESS', response=body), facts, push_report.MAX_BODY_BYTES)
     except astra_api.AstraError as exc:
         return None, dict(audit, reason=exc.reason)
-    except (ValueError, TypeError, RecursionError):
-        return None, dict(audit, reason='invalid_response')
+    except (ValueError, TypeError, RecursionError) as exc:
+        # 回执只保留固定分类，不记录未通过校验的正文或异常原文。
+        issue = {
+            '正文含未核验的数字或名次': 'unverified_number_or_rank',
+            '观察分类数量与逐股结论不符': 'assessment_count_mismatch',
+            '数量与扫描结果不符': 'summary_count_mismatch',
+            '环境评估缺失或不符': 'environment_mismatch',
+            'PK 名次或并列关系不符': 'rank_mismatch',
+            '缺口的对象、指标或原因缺失': 'gap_mismatch',
+        }.get(str(exc), 'other')
+        return None, dict(audit, reason='invalid_response', validation_issue=issue)
     return rendered, dict(audit, status='complete', body_sha256=digest(rendered))

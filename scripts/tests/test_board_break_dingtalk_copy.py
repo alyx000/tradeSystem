@@ -141,3 +141,63 @@ def test_generated_copy_rejects_conflicting_free_text(addition):
     assert copy_check.check(dict(status='SUCCESS', response=body), facts, 18000) == [body]
     with pytest.raises(ValueError):
         copy_check.check(dict(status='SUCCESS', response=body + '\n' + addition), facts, 18000)
+
+
+@pytest.mark.parametrize('summary', [
+    '本轮结论：不纳入 3 只。',
+    '【结论】本轮 3 只均不纳入。',
+    '结论：本轮 3 只均不纳入。',
+    '三只均不纳入正式观察。',
+    '本次判断：3 只全部不纳入。',
+])
+def test_assessment_summary_accepts_verified_totals_in_either_order(summary):
+    facts = dict(FACTS, 时点='09:35')
+    body = summary + '\n' + BODY
+    assert copy_check.check(dict(status='SUCCESS', response=body), facts, 18000) == [body]
+
+
+@pytest.mark.parametrize('summary', [
+    '本轮结论：不纳入 2 只。',
+    '结论：本轮 2 只均不纳入。',
+    '本轮 3 只均证据不足。',
+    '本轮 3 只均不纳入，另有 4 只。',
+    '本轮结论：不纳入 3 只。胜率 99%。',
+])
+def test_assessment_summary_rejects_mismatched_verdicts_and_extra_numbers(summary):
+    with pytest.raises(ValueError):
+        copy_check.check(dict(status='SUCCESS', response=summary + '\n' + BODY), FACTS, 18000)
+
+
+def test_all_requires_the_entire_field_even_when_the_subtotal_is_correct():
+    first, *others = FACTS['PK名次']
+    mixed = dict(FACTS, PK名次=[dict(first, 观察='证据不足'), *others])
+    body = BODY.replace('不纳入', '证据不足', 1)
+    summary = '本轮结论：不纳入2只，证据不足1只。\n'
+    assert copy_check.check(dict(status='SUCCESS', response=summary + body), mixed, 18000) == [summary + body]
+    with pytest.raises(ValueError):
+        copy_check.check(dict(status='SUCCESS', response='本轮2只均不纳入。\n' + body), mixed, 18000)
+
+
+
+def test_bracketed_environment_preserves_conflict_checks_and_audit(monkeypatch):
+    body = BODY.replace('环境谨慎', '【环境评估】谨慎')
+    monkeypatch.setattr(final_copy, '_facts', lambda *_: FACTS)
+    monkeypatch.setattr(final_copy.astra_api, 'generate', lambda *a, **kw: body)
+    assert final_copy.generate({}, 30)[0] == [body]
+    for extra, issue in [
+        ('【环境评估】适合', 'environment_mismatch'),
+        ('本轮结论：不纳入 2 只。', 'assessment_count_mismatch'),
+        ('未核实数字 77%', 'unverified_number_or_rank'),
+    ]:
+        body = BODY + '\n' + extra
+        pages, audit = final_copy.generate({}, 30)
+        assert pages is None and audit['validation_issue'] == issue
+        assert extra not in json.dumps(audit, ensure_ascii=False)
+
+
+def test_verified_unanimous_exclusion_can_replace_explicit_zero_observations():
+    body = BODY.replace('正式观察0只', '本轮3只均不纳入正式观察')
+    assert copy_check.check(dict(status='SUCCESS', response=body), FACTS, 18000) == [body]
+    for wrong in ('本轮2只均不纳入正式观察', '本轮3只均不纳入正式观察，正式观察1只'):
+        with pytest.raises(ValueError):
+            copy_check.check(dict(status='SUCCESS', response=BODY.replace('正式观察0只', wrong)), FACTS, 18000)
