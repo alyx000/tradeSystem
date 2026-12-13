@@ -23,6 +23,12 @@ COUNT_LABELS = {
     'PK场次': r'PK(?:场次|状态)?(?::)?(?:已完成|完成)?\(?(?:共)?',
 }
 MISSING = r'未计算|未核全|未确认|未核实|待确认|无法确认|无法计算|未定|待核|未出'
+STATEMENT_SEPARATORS = r'[()「」,。;|、·]'
+FORMAL_OBSERVATION = re.compile(r'(?<!不)(?<!未)(?:纳入正式观察|(?:已|均|都|全部)入选)')
+DUEL_CLAIM = re.compile(r'(?:战胜|击败|胜过|负于|输给|败给|胜(?!负))(?=[\u3400-\u9fff])')
+OBSERVATION_WORDING = {'不纳入': r'(?:不|未)纳入', '纳入正式观察': FORMAL_OBSERVATION.pattern,
+                       '仅本轮观察': r'仅本轮观察', '证据不足': r'证据不足',
+                       '观察判断未核验': r'观察判断未核验'}
 COMPARISON_GAP = (
     rf'(?P<num>{INTEGER})只(?:股票|个股)?(?:仍)?(?:缺(?:少|乏)?|无)可比(?:的|同源)?分钟',
     rf'(?:缺(?:少|乏)?|无)可比(?:的|同源)?分钟(?:的)?(?:股票|个股)?(?:数)?[:为共合计]*(?P<num>{INTEGER})只?',
@@ -57,6 +63,70 @@ def _remainder(text, covered):
     return ''.join(' ' if i in covered else char for i, char in enumerate(text))
 
 
+def _statement_match(value, text):
+    parts = [re.escape(part) for part in re.split(STATEMENT_SEPARATORS, _text(value)) if part]
+    if not parts:
+        return None
+    return next((match for match in re.finditer((STATEMENT_SEPARATORS + '*').join(parts), text)
+                 if not re.search(r'(?:未|未能|没有|并非|并不)$', text[max(0, match.start()-4):match.start()])), None)
+
+
+def _rank_claims(row, text, scores, count, covered, offset):
+    observation = row['观察']
+    if not re.search(OBSERVATION_WORDING[observation], text) or (
+            observation != '纳入正式观察' and FORMAL_OBSERVATION.search(text)) or (
+            observation == '纳入正式观察' and re.search(r'(?:不|未)纳入', text)):
+        raise ValueError('逐股观察结论遗漏或不符')
+    if count == 1:
+        return
+    if not any(score['losses'] is not None for score in scores):
+        raise ValueError('逐股胜负场次缺失')
+    basis = re.sub(r'^共\d+胜\d+负[。.]?', '', _text(row['排名依据']))
+    clauses = re.split(r'\),|。', basis)
+    found = [_statement_match(clause, text) for clause in clauses]
+    if basis and not any(found):
+        raise ValueError('逐股排名依据遗漏或不符')
+    basis_spans = set()
+    for match in filter(None, found):
+        _cover(basis_spans, *match.span())
+        _cover(covered, offset + match.start(), offset + match.end())
+    if DUEL_CLAIM.search(_remainder(text, basis_spans)):
+        raise ValueError('正文附加了未经核验的逐场胜负')
+
+
+def _first_screen(text, facts, end, covered):
+    if facts['时点'] != '09:40':
+        return
+    prefix = text[:end]
+    for fact in facts['补充事实']:
+        match = _statement_match(fact, prefix)
+        if not match:
+            raise ValueError('开盘对照或观察名单说明未在榜前保留')
+        _cover(covered, *match.span())
+
+
+def _formal_list(text, facts, covered):
+    total = facts['汇总'].get('正式观察')
+    selected = {_text(row['名称']): row['代码'] for row in facts['PK名次'] if row['观察'] == '纳入正式观察'}
+    names = {label: name for name, code in selected.items() for label in (name, code, f'{name}({code})')}
+    declarations = r'(?<!尾盘)正式观察(?:名单|对象)(?::|为|是|包括|仅有|如下:?|(?=\n|$))([^。;|!\n]*)'
+    for match in re.finditer(declarations, text):
+        value = match[1].strip('「」“”.')
+        count = re.fullmatch(rf'({INTEGER})(?:只|家|支|个)?', value)
+        if count and _number(count[1]) == total:
+            _cover(covered, *match.span(1))
+            continue
+        if total == 0 and value in ('空', '为空', '无', '暂无'):
+            continue
+        if total is None and re.fullmatch(MISSING, value):
+            continue
+        labels = re.split(r'[、,／/]+', value)
+        if total and len(labels) == total and {names.get(label) for label in labels} == set(selected):
+            _cover(covered, *match.span(1))
+        else:
+            raise ValueError('正式观察名单与逐股核验结论不符')
+
+
 def _counts(text, totals, covered):
     for label, alias in COUNT_LABELS.items():
         expected = totals.get(label)
@@ -85,6 +155,18 @@ def _counts(text, totals, covered):
         raise ValueError('摘要数量或未计算状态缺失')
 
 
+def _assessment_counts(text, rows, covered):
+    """只核对完整榜单能逐股复算的观察分类小计。"""
+    verdicts = [row.get('观察') for row in rows]
+    if not verdicts or any(v not in ('纳入正式观察', '仅本轮观察', '不纳入', '证据不足') for v in verdicts):
+        return
+    pattern = rf'(?:^|[，,。;、|\n])(?P<label>不纳入|证据不足)[:为]?(?P<num>{INTEGER})只(?=$|[，,。;、|\n])'
+    for match in re.finditer(pattern, text):
+        if _number(match['num']) != verdicts.count(match['label']):
+            raise ValueError('观察分类数量与逐股结论不符')
+        _cover(covered, *match.span('num'))
+
+
 def _ranks(text, rows, covered):
     if not rows:
         return
@@ -93,13 +175,15 @@ def _ranks(text, rows, covered):
         raise ValueError('同名股票需要保留原核验明细')
     names = '|'.join(re.escape(name) for name in sorted(by_name, key=len, reverse=True))
     ident = re.compile(rf'(?P<name>{names})(?:\((?P<code>{STOCK_CODE})\)|(?=$|[^\w(]|\d+胜))')
-    label_first = re.compile(rf'^{RANK}[:.·|、-]*')
-    label_last = re.compile(rf'^[:.·|、-]*{RANK}')
+    rank_label = rf'{RANK}(?P<solo>\((?:非并列|无并列)\))?'
+    label_first = re.compile(rf'^{rank_label}[:.·|、-]*')
+    label_last = re.compile(rf'^[:.·|、-]*{rank_label}')
     bare_score = re.compile(SCORE)
     report = set()
     group = None
     group_headers = set()
     used_headers = set()
+    first_rank = None
     offset = 0
     for raw in text.splitlines(keepends=True):
         line = raw.rstrip('\n')
@@ -115,6 +199,8 @@ def _ranks(text, rows, covered):
         heading = label_first.match(content)
         rank = None
         if heading:
+            if heading['tied'] and heading['solo']:
+                raise ValueError('PK 并列说明互相冲突')
             rank = _number(heading['rank'] or heading['order']), bool(heading['tied'])
             base = heading.end()
             score_in_heading = re.match(rf'^\(({SCORE})\)[:.·|、-]*', content[base:])
@@ -131,6 +217,8 @@ def _ranks(text, rows, covered):
                     raise ValueError('PK 胜负场次不符')
                 group_headers.add(rank)
                 group = rank, score_in_heading
+                if first_rank is None:
+                    first_rank = begin
                 _cover(covered, begin, begin + tail)
                 continue
             first = ident.match(content, tail)
@@ -145,6 +233,8 @@ def _ranks(text, rows, covered):
         if not heading:
             trailing = label_last.match(content[first.end():])
             if trailing:
+                if trailing['tied'] and trailing['solo']:
+                    raise ValueError('PK 并列说明互相冲突')
                 rank = _number(trailing['rank'] or trailing['order']), bool(trailing['tied'])
                 _cover(covered, begin + first.end(), begin + first.end() + trailing.end())
                 group = None
@@ -155,6 +245,8 @@ def _ranks(text, rows, covered):
                 continue
         if heading:
             _cover(covered, begin, begin + tail)
+        if first_rank is None:
+            first_rank = begin
 
         identities = [first]
         end = first.end()
@@ -167,7 +259,7 @@ def _ranks(text, rows, covered):
                 end = other.end()
         for item in identities:
             row = by_name[item['name']]
-            if (item['code'] and item['code'] != row['代码']) or row['代码'] in report:
+            if item['code'] != row['代码'] or row['代码'] in report:
                 raise ValueError('PK 股票身份重复或不符')
             if rank != (row['名次'], row['并列']):
                 raise ValueError('PK 名次或并列关系不符')
@@ -176,6 +268,13 @@ def _ranks(text, rows, covered):
             scores = list(bare_score.finditer(content, end))
             if score:
                 scores.append(score)
+            # 自由撰稿可能把依据另起一行，只认紧邻该股的说明，不能跨到下一只。
+            claim_end = begin + len(content)
+            if text.startswith(('依据:', '排名依据:', 'PK依据:'), offset):
+                claim_end = text.find('\n', offset)
+                if claim_end < 0:
+                    claim_end = len(text)
+            _rank_claims(row, text[begin + end:claim_end], scores, len(rows), covered, begin + end)
             for match in scores:
                 if _number(match['wins']) != row['胜场'] or (
                         match['losses'] and _number(match['losses']) != row['负场']):
@@ -188,6 +287,9 @@ def _ranks(text, rows, covered):
             group = None
     if len(report) != len(rows) or used_headers != group_headers:
         raise ValueError('PK 名次缺失')
+    if re.search(r'(?:非|无)并列', _remainder(text, covered)):
+        raise ValueError('PK 并列说明互相冲突或未绑定名次')
+    return first_rank
 
 
 def _gap_sections(text, gaps):
@@ -248,8 +350,11 @@ def check(envelope, facts, max_bytes):
     if CONFLICT.search(text):
         raise ValueError('正文含无法核验的否定或冲突')
     covered = set()
-    _ranks(text, facts['PK名次'], covered)
+    first_rank = _ranks(text, facts['PK名次'], covered)
+    _first_screen(text, facts, first_rank, covered)
     _counts(_remainder(text, covered), facts['汇总'], covered)
+    _formal_list(text, facts, covered)
+    _assessment_counts(text, facts['PK名次'], covered)
     _gaps(text, facts['数据缺口'], covered)
     clock = facts.get('行业快照')
     if clock and not re.search(rf'行业[^\n。;]{{0,12}}{re.escape(clock)}', text):
@@ -288,6 +393,26 @@ def check(envelope, facts, max_bytes):
         for match in re.finditer(re.escape(_text(value)), text):
             _cover(covered, *match.span())
     unknown = _remainder(text, covered)
+    rows = facts['PK名次']
+    if rows:
+        names = '|'.join(re.escape(_text(row['名称'])) for row in rows)
+        if re.search(rf'(?:战胜|击败|胜过|负于|输给|败给|胜)(?:{names})', unknown):
+            raise ValueError('正文附加了未经核验的逐场胜负')
+        leaders = {_text(row['名称']) for row in rows if row['名次'] == 1}
+        named_leaders = re.finditer(
+            rf'(?:榜首|头名)(?:[:是为由])?(?P<after>{names})|'
+            rf'(?P<before>{names})(?:位居|排名|列|居|为|是|登上|并列)?(?:榜首|头名)', unknown,
+        )
+        if any((match['after'] or match['before']) not in leaders for match in named_leaders):
+            raise ValueError('正文与已核验的榜首不符')
+    if facts['汇总'].get('正式观察') in (None, 0) and (
+            FORMAL_OBSERVATION.search(unknown)
+            or re.search(r'正式观察(?:名单|对象)(?:为|是|包括|仅有)(?!空|无|未核实|未确定)(?=[\u3400-\u9fff])', unknown)):
+        raise ValueError('正文附加了未核验的正式观察对象')
+    for metric in ('量价承接', '上涨分钟成交额占比', '窗口走势', '窗口距高点幅度'):
+        if any(metric + '未计算' in gap for gap in facts['数据缺口']) and re.search(
+                rf'{metric}(?:数据|指标)?(?:正常|有效|齐全|已核验|已计算|已恢复)', unknown):
+            raise ValueError('正文与已核验的数据缺口冲突')
     if NUMBER.search(unknown):
         raise ValueError('正文含未核验的数字或名次')
     return [response]

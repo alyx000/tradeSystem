@@ -158,16 +158,32 @@ def _empty_observation(result, response):
         reason = f"{notes['date']} 手写复盘未点名这 {len(candidates)} 只，缺前排身份依据。"
     else:
         counts = Counter(v['assessment'] for v in verdicts)
-        example = next((v for v in verdicts if v['code'] in (prior or ())), verdicts[0])
-        name = next(r['name'] for r in candidates if r['code'] == example['code'])
-        reason = '、'.join(f'{k} {v} 只' for k, v in counts.items())
-        excerpt = example['reason'].replace('handwritten.raw', '手写复盘原文').split('。')[0]
-        reason += f"。{name}：{excerpt[:100]}{'…' if len(excerpt) > 100 else ''}。"
+        reason = '本轮逐股判断为' + '、'.join(f'{k} {v} 只' for k, v in counts.items()) + '。'
     if prior is not None:
         names = {r['code']: r['name'] for key in ('candidates', 'excluded', 'unverified') for r in result.get(key, [])}
         reason += ('尾盘仅观察' + names.get(prior[0], prior[0]) + '。' if len(prior) == 1
                    else f'尾盘正式观察 {len(prior)} 只。')
     return '观察为空｜' + reason
+
+
+def public_verdicts(result, response):
+    private_notes = (result.get('context') or {}).get('handwritten') or {}
+    return {row['code']: dict(assessment=row['assessment'], reason='' if private_notes.get('raw') else row['reason'])
+            for row in response.get('candidates', [])}
+
+
+def industry_gaps(sector, rows):
+    if not sector.get('captured_at') or 'by_code' not in sector:
+        return []
+    gaps = []
+    for row in rows:
+        peer = sector['by_code'].get(row['code']) or {}
+        identity = f"{row['name']}（{row['code']}）"
+        if peer.get('status') == 'bounded':
+            gaps.append(f"{identity} 同行最多缺{peer['missing_count']}家，按区间比较")
+        elif peer.get('status') != 'complete':
+            gaps.append(f"{identity} 同行待核，{peer.get('reason') or '快照不足'}")
+    return gaps
 
 
 def data_gap_lines(pk):
@@ -222,7 +238,7 @@ def messages(result):
                             '候选覆盖已核验，本期无数值候选可供观察，无需 PK。', *comparison_lines(result)])]
 
     response = evaluation.get('response') or {}
-    verdicts = {row['code']: row for row in response.get('candidates', [])}
+    verdicts = public_verdicts(result, response)
     if (pk.get('status') != 'complete' or len(rows) != count or {r['code'] for r in rows} != codes
             or evaluation['status'] != 'complete' or verdicts.keys() != codes):
         raise EvidenceError('PK 名次或观察判断未覆盖全部数值候选')

@@ -139,7 +139,7 @@ def test_delivery_uses_final_copy_once_and_keeps_rank_and_data_gaps(tmp_path, mo
                                               support_evidence=dict(gap=gap))]
     calls = []
 
-    prose = draft(stage)
+    prose = draft(r)
 
     def run(prompt, **kwargs):
         facts = json.loads(prompt.split('\n\n', 1)[1])
@@ -149,7 +149,7 @@ def test_delivery_uses_final_copy_once_and_keeps_rank_and_data_gaps(tmp_path, mo
         return prose
 
     monkeypatch.setattr(final_copy, 'generate', generate_copy)
-    monkeypatch.setattr(final_copy.gemini_api, 'generate', run)
+    monkeypatch.setattr(final_copy.astra_api, 'generate', run)
     sent = deliver(tmp_path, r, pusher)
     assert sent['final_copy']['status'] == 'complete' and sent['final_copy']['used'] is True
     assert pusher.calls[0][1] == prose
@@ -187,26 +187,30 @@ def test_five_minute_generated_copy_is_discarded_after_rank_window(tmp_path, mon
         assert '不应发送的实时摘要' not in pusher.calls[0][1]
 
 
-def draft(stage, alternative=False):
+def draft(result, alternative=False):
+    stage = result['stage']
     stamp = {'open-review-5m': '09:32:12', 'open-review': '09:38:12', 'tail': '14:46:36'}[stage]
     gap = '候选0（600000.SH）11:30 分钟成交均价与高低价不符，量价承接未计算。'
+    supplementary = '\n'.join(final_copy._facts(result, False)['补充事实']) + '\n'
+    verdict = '对手交手中按行业与承接裁决，不纳入。'
     if alternative:
         return (
             f'环境谨慎。行业采样快照 {stamp}。\n'
             '正式观察0只，2只数值候选。\n\n'
-            '2. 候选1\n1. 候选0\n\n' + gap
+            + supplementary
+            + f'2. 候选1（600001.SH）0胜1负。{verdict}\n1. 候选0（600000.SH）1胜0负。{verdict}\n\n' + gap
         )
     return (
         f'本轮环境谨慎，数值候选 2 只，未纳入正式观察。行业快照 {stamp}。\n\n'
-        '第1名 **候选0（600000.SH）**：1胜0负。\n'
-        '第2名 **候选1（600001.SH）**：0胜1负。\n\n' + gap
+        + supplementary + f'第1名 **候选0（600000.SH）**：1胜0负。{verdict}\n'
+        + f'第2名 **候选1（600001.SH）**：0胜1负。{verdict}\n\n' + gap
     )
 
 
 @pytest.mark.parametrize('stage', ['open-review-5m', 'open-review', 'tail'])
 @pytest.mark.parametrize('defect', [
     None, 'count', 'negated_count', 'swap', 'code', 'tie', 'score', 'gap', 'minute',
-    'extra_number', 'extra_chinese_number', 'recommendation',
+    'extra_number', 'extra_chinese_number', 'recommendation', 'missing_basis', 'flipped_observation',
 ])
 def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, defect):
     r = report(stage=stage)
@@ -217,7 +221,7 @@ def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, 
     monkeypatch.setenv('TUSHARE_TOKEN', 'local-test-secret')
     monkeypatch.setenv('LLM_PROVIDER', 'openai')
     monkeypatch.setenv('ANTIGRAVITY_MODEL', 'gemini-4-neon-low')
-    text = draft(stage)
+    text = draft(r)
     revisions = {
         'count': ('数值候选 2 只', '数值候选 0 只'),
         'negated_count': ('数值候选 2 只', '并非是数值候选 2 只'),
@@ -230,6 +234,8 @@ def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, 
         'extra_number': ('本轮环境谨慎', '本轮环境谨慎，涨幅2%'),
         'extra_chinese_number': ('本轮环境谨慎', '本轮环境谨慎，胜率百分之九十'),
         'recommendation': ('本轮环境谨慎', '本轮环境谨慎，建议买入'),
+        'missing_basis': ('对手交手中按行业与承接裁决，', ''),
+        'flipped_observation': ('与承接裁决，不纳入', '与承接裁决，已纳入正式观察'),
     }
     if defect:
         text = text.replace(*revisions[defect])
@@ -244,10 +250,11 @@ def test_final_copy_uses_scan_facts_and_checks_written_body(monkeypatch, stage, 
         assert timeout <= 9
         return text
 
-    monkeypatch.setattr(final_copy.gemini_api, 'generate', run)
+    monkeypatch.setattr(final_copy.astra_api, 'generate', run)
     generated, audit = generate_copy(r, 12)
-    assert audit['provider'] == 'gemini'
-    assert (audit['model'], audit['thinking_level']) == ('gemini-4-neon', 'HIGH')
+    assert audit['provider'] == 'openai'
+    assert audit['model'] == 'gpt-6.3-astra'
+    assert audit['reasoning_effort'] == 'high'
     if defect is None:
         assert audit['status'] == 'complete'
         assert generated == [text]
@@ -260,10 +267,42 @@ def test_accepts_another_layout_with_the_same_facts(monkeypatch):
     r = report(stage='open-review')
     r['pk']['evidence']['candidates'] = [dict(**r['candidates'][0], support_evidence=dict(
         gap='11:30 分钟成交均价与高低价不符'))]
-    prose = draft('open-review', alternative=True)
-    monkeypatch.setattr(final_copy.gemini_api, 'generate',
+    prose = draft(r, alternative=True)
+    monkeypatch.setattr(final_copy.astra_api, 'generate',
                         lambda *args, **kwargs: prose)
     assert generate_copy(r, 30)[0] == [prose]
+
+
+@pytest.mark.parametrize('defect', [None, 'missing_change', 'late_change', 'missing_empty_reason'])
+def test_0940_requires_comparison_and_empty_reason_before_ranks(monkeypatch, defect):
+    r = report(stage='open-review')
+    r['opening_comparison'] = dict(status='complete', ranks=[
+        dict(name='候选0', before=2, after=1), dict(name='候选1', before=1, after=2)],
+        compared=10, changes=[], gaps=[])
+    r['pk']['evidence']['candidates'] = [dict(**r['candidates'][0], support_evidence=dict(
+        gap='11:30 分钟成交均价与高低价不符'))]
+    change, _, reason = final_copy._facts(r, False)['补充事实']
+    body = draft(r)
+    if defect in ('missing_change', 'late_change'):
+        body = body.replace(change + '\n', '')
+        if defect == 'late_change':
+            body += '\n' + change
+    elif defect == 'missing_empty_reason':
+        body = body.replace(reason + '\n', '')
+    monkeypatch.setattr(final_copy.astra_api, 'generate', lambda *a, **kw: body)
+    pages, audit = generate_copy(r, 30)
+    assert (pages == [body]) if defect is None else (pages is None and audit['reason'] == 'invalid_response')
+
+
+def test_private_observation_reason_stays_out_of_model_copy_and_fallback():
+    r = report(stage='open-review')
+    private = '只保留本机的手写复盘原句'
+    r['context'] = dict(handwritten=dict(raw=f'候选0 {private}', date='2026-11-26'))
+    r['evaluation']['response']['candidates'][0]['reason'] = private
+    assert private not in str(final_copy._facts(r, False))
+    assert all(private not in page for page in push_report.messages(r))
+    r.update(status='partial', gaps=['其他证据未核验'])
+    assert all(private not in page for page in status_report.messages(r, delayed=False))
 
 
 @pytest.mark.parametrize('defect', [None, 'orphan_score', 'swapped_gap_times'])
@@ -277,7 +316,8 @@ def test_tied_ranks_and_stock_specific_gaps(monkeypatch, defect):
     ]
     prose = (
         '环境评估谨慎；行业快照14:46:36。候选2只，正式观察0只。\n'
-        '并列第1（1胜1负）\n- 候选0（600000.SH）\n- 候选1（600001.SH）\n'
+        '并列第1（1胜1负）\n- 候选0（600000.SH） 对手交手中按行业与承接裁决，不纳入。\n'
+        '- 候选1（600001.SH） 对手交手中按行业与承接裁决，不纳入。\n'
         '候选0（600000.SH）11:30 量价承接未计算，分钟成交均价与高低价不符；'
         '候选1（600001.SH）14:05 量价承接未计算，分钟成交均价与高低价不符'
     )
@@ -286,7 +326,7 @@ def test_tied_ranks_and_stock_specific_gaps(monkeypatch, defect):
     elif defect == 'swapped_gap_times':
         prose = prose.replace('候选0（600000.SH）11:30', '候选0（600000.SH）14:05')
         prose = prose.replace('候选1（600001.SH）14:05', '候选1（600001.SH）11:30')
-    monkeypatch.setattr(final_copy.gemini_api, 'generate',
+    monkeypatch.setattr(final_copy.astra_api, 'generate',
                         lambda *args, **kwargs: prose)
     assert generate_copy(r, 30)[0] == (None if defect else [prose])
 
@@ -302,7 +342,7 @@ def test_unknown_and_delayed_batches_cannot_gain_ranks(monkeypatch):
         text = summary if facts['延迟'] else unknown + '\n第1名 候选0（600000.SH）。'
         return text
 
-    monkeypatch.setattr(final_copy.gemini_api, 'generate', run)
+    monkeypatch.setattr(final_copy.astra_api, 'generate', run)
     assert generate_copy(r, 30, delayed=True)[1]['reason'] == 'invalid_response'
     r.update(status='source_failed', candidate_coverage=False, candidate_count=None, candidates=[],
              gaps=['原尾盘批次失败或候选覆盖不完整'])
@@ -311,7 +351,7 @@ def test_unknown_and_delayed_batches_cannot_gain_ranks(monkeypatch):
 
 def test_deeply_nested_model_response_falls_back(monkeypatch):
     response = '[' * 1100 + ']' * 1100
-    monkeypatch.setattr(final_copy.gemini_api, 'generate',
+    monkeypatch.setattr(final_copy.astra_api, 'generate',
                         lambda *args, **kwargs: response)
     generated, audit = generate_copy(report(0), 30)
     assert generated is None and audit['reason'] == 'invalid_response'
@@ -652,3 +692,37 @@ def test_early_run_cannot_consume_slot_even_if_delivery_crosses_cutoff(tmp_path,
     with pytest.raises(data.EvidenceError):
         store.deliver(tmp_path, manifest, 'USER', lambda: pusher, cutoff + timedelta(seconds=1))
     assert not pusher.calls and not (tmp_path / 'delivery').exists()
+
+
+@pytest.mark.parametrize('defect', [None, 'omitted', 'swapped', 'number'])
+def test_partial_industry_coverage_must_survive_astra_copy(monkeypatch, defect):
+    from services.board_break_intraday import mobile_brief
+    r = report()
+    sector = r['pk']['evidence']['sector']
+    sector.update(basis='测试', by_code={
+        '600000.SH': dict(status='bounded', missing_count=3),
+        '600001.SH': dict(status='unavailable', reason='行业归属缺失'),
+    })
+    r['pk']['evidence']['candidates'] = [dict(**r['candidates'][0], support_evidence=dict(
+        gap='11:30 分钟成交均价与高低价不符'))]
+    gaps = [line.removeprefix('缺口｜') for line in mobile_brief._industry(sector, r['pk']['rows'])
+            if line.startswith('缺口｜')]
+    assert len(gaps) == 2 and '最多缺3家' in gaps[0] and '行业归属缺失' in gaps[1]
+    prose = draft(r) + '\n' + '\n'.join(gaps)
+    if defect == 'omitted':
+        prose = prose.replace(gaps[0], '')
+    if defect == 'swapped':
+        prose = prose.replace(gaps[1], gaps[1].replace('候选1（600001.SH）', '候选0（600000.SH）'))
+    if defect == 'number':
+        prose = prose.replace('最多缺3家', '最多缺2家')
+
+    def generate(prompt, **kwargs):
+        assert set(gaps) <= set(json.loads(prompt.split('\n\n', 1)[1])['数据缺口'])
+        return prose
+
+    monkeypatch.setattr(final_copy.astra_api, 'generate', generate)
+    pages, audit = generate_copy(r, 30)
+    if defect is None:
+        assert pages == [prose]
+    else:
+        assert pages is None and audit['reason'] == 'invalid_response'

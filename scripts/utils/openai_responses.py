@@ -21,7 +21,8 @@ def generate(prompt: str, *, model: str, timeout: int) -> str:
 
 
 def request_payload(prompt: str, *, model: str, timeout: int, output_cap: int | None = None,
-                    service_tier: str | None = None, reasoning_effort: str | None = None) -> dict:
+                    service_tier: str | None = None, reasoning_effort: str | None = None,
+                    response_schema: dict | None = None) -> dict:
     """仅在内存中返回回包，供限额任务独立核算 usage。禁止记录原文。"""
     key = (os.getenv("OPENAI_API_KEY") or "").strip()
     if not key:
@@ -43,6 +44,9 @@ def request_payload(prompt: str, *, model: str, timeout: int, output_cap: int | 
         body["service_tier"] = service_tier
     if reasoning_effort is not None:
         body["reasoning"] = {"effort": reasoning_effort}
+    if response_schema is not None:
+        body["text"] = {"format": {"type": "json_schema", "name": "structured_result",
+                                   "strict": True, "schema": response_schema}}
     try:
         # 固定官方 HTTPS；禁止重定向，避免凭据被配置或重定向送到其它主机。
         response = requests.post(

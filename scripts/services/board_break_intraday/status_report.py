@@ -5,6 +5,7 @@ import re
 
 from .data import EvidenceError, TZ
 from .push_report import MAX_BODY_BYTES, STAGES, compact_rank_lines, comparison_lines, data_gap_lines
+from .push_report import public_verdicts
 from .windows import OPEN_STAGES
 
 
@@ -15,7 +16,7 @@ MODEL_ERRORS = {'network_error':'网络异常', 'auth_failed':'鉴权失败', 'r
                 'quota_exhausted':'额度不足', 'invalid_request':'请求参数异常', 'model_unavailable':'模型不可用',
                 'content_validation_failed':'内容未通过核验', 'insufficient_time':'剩余时间不足',
                 'timeout': '超时', 'model_start_failed': '未能启动', 'model_process_failed': '进程失败',
-                'invalid_structured_response': '返回结果未通过结构校验', 'model_api_failed': 'Gemini API 调用失败',
+                'invalid_structured_response': '返回结果未通过结构校验', 'model_api_failed': '模型 API 调用失败',
                 'evidence_exceeds_model_input_limit': '证据超过反重力输入上限'}
 
 
@@ -145,7 +146,7 @@ def messages(result, *, delayed):
             reason = sector.get('reason')
             blocks.append('行业快照未取得' + ('，' + reason if reason else '。'))
         if ranked and not delayed:
-            verdicts = {row['code']: row for row in response.get('candidates', [])}
+            verdicts = public_verdicts(result, response)
             if compact:
                 quotes = {stock['code']: stock.get('pct_chg') for stock in candidates}
                 blocks.extend(compact_rank_lines(pk, verdicts, set(result['selected_codes']), environment,

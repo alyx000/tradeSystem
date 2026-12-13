@@ -58,12 +58,7 @@ def _industry(sector, rows):
             return f'{industry} {median:+.2f}%（上涨占{up:.1f}%）'
         lines.append('同行中位涨幅对比｜'+label(hi)+'、'+label(lo)
                      if hi[0] != lo[0] else '同行中位数｜'+label(hi))
-    for row in rows:
-        peer = info.get(row['code']) or {}
-        if peer.get('status')=='bounded':
-            lines.append(f"缺口｜{row['name']}同行最多缺{peer['missing_count']}家，按区间比较")
-        elif peer.get('status')!='complete':
-            lines.append(f"缺口｜{row['name']}同行待核，{peer.get('reason') or '快照不足'}")
+    lines.extend('缺口｜' + gap for gap in push_report.industry_gaps(sector, rows))
     return lines
 
 
@@ -171,5 +166,5 @@ def generate(result, remaining, delayed):
         raise data.EvidenceError('盘中文案和批次未通过复验') from exc
     return pages, dict(audit,status='complete' if response else 'facts_only',
                        provider=result['evaluation']['provider'], model=result['evaluation']['model'],
-                       thinking_level=result['evaluation']['thinking_level'], source='evaluation',
+                       reasoning_effort=result['evaluation'].get('reasoning_effort'), source='evaluation',
                        body_sha256=data.digest(pages), elapsed_ms=round((time.monotonic()-start)*1000,2))

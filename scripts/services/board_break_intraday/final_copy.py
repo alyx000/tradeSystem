@@ -2,9 +2,10 @@
 from collections import Counter
 from datetime import datetime
 import json
+import time
 
 from .data import TZ, digest
-from . import copy_check, gemini_api, push_report, status_report
+from . import astra_api, copy_check, push_report, status_report
 
 
 MAX_SECONDS = 120
@@ -50,6 +51,8 @@ def _facts(result, delayed):
         omissions.append(gap)
     if ranked and len(rows) > 1 and not stamp and not delayed:
         omissions.append(sector.get('reason') or '行业快照未取得')
+    if ranked and not delayed:
+        omissions.extend(push_report.industry_gaps(sector, rows))
     if not delayed:
         omissions.extend(line.removeprefix('缺口｜') for line in push_report.data_gap_lines(pk))
 
@@ -92,29 +95,51 @@ def _facts(result, delayed):
 
 
 def generate(result, remaining_seconds, delayed=False):
-    """将本次核验事实交给 Gemini API，合格正文直接用于发送。"""
-    if result.get('analysis_version'):
-        from . import mobile_brief
-        return mobile_brief.generate(result, remaining_seconds, delayed)
+    """将本次核验事实交给 Astra，合格正文直接用于发送。"""
+    if not result.get('analysis_version'):
+        return _write(result, remaining_seconds, delayed)
+
+    from . import joint, mobile_brief
+    start = time.monotonic()
+    # 保留正式入口的证据复验，历史批次只使用本地归档，不重新请求定稿。
+    pages, receipt = mobile_brief.generate(result, remaining_seconds, delayed)
+    if (result['analysis_version'] != joint.VERSION or result['mode'] != 'live' or delayed
+            or receipt['status'] == 'facts_only'):
+        return pages, receipt
+    written, audit = _write(result, remaining_seconds - (time.monotonic() - start), delayed)
+    if written:
+        return written, dict(audit, source='astra', version=joint.VERSION)
+    if pages:
+        return pages, dict(receipt, status='fallback', reason=audit['reason'], drafting=audit,
+                           requests=audit['requests'])
+    return None, audit
+
+
+def _write(result, remaining_seconds, delayed):
     facts = _facts(result, delayed)
-    audit = dict(provider=gemini_api.PROVIDER, status='fallback', evidence_sha256=digest(facts))
+    audit = dict(provider=astra_api.PROVIDER, model=astra_api.MODEL, reasoning_effort=astra_api.REASONING_EFFORT,
+                 status='fallback', requests=0, evidence_sha256=digest(facts))
     budget = min(MAX_SECONDS, int(remaining_seconds) - 3)
     if budget < 5:
         return None, dict(audit, reason='insufficient_time')
     prompt = (
-        '请用这些已核验的扫描结果写一条精简、适合钉钉阅读的简报。按你觉得清楚的方式组织，'
-        '交代本期汇总、每只股票的 PK 名次和并列关系、已知缺口及原因。汇总里的空值表示尚未核实。'
-        '补充事实可以省略，跨时点缺可比分钟的股票数如有则交代。正文避免重复数字和展开逐场依据。'
-        '保持原事实，不补猜，不给交易建议。直接给正文。\n\n'
+        '请根据已核验的扫描结果，自行组织一条精简的钉钉简报。'
+        '交代汇总、环境、行业快照时间和数据缺口及原因，空值表示未核实。'
+        '逐股写清 PK 名次、名称和代码、胜负场数及原观察结论，名次紧邻股名，只有并列时才标并列。'
+        '先写结论，逐股保留一条原排名依据。单只无对手时无需写胜负和排名依据。'
+        '每个缺口保留输入中的对象、指标、时刻和原因。'
+        '汇总沿用输入栏名和数字，不另算观察人数；日期沿用输入格式。'
+        '09:40 把排名变化、重叠分钟和观察为空原因放在榜单前，保留原事实的关键短语和数字。'
+        '不要补猜或提供交易建议。直接给正文。\n\n'
         + json.dumps(facts, ensure_ascii=False)
     )
     if len(prompt.encode()) > 48_000:
         return None, dict(audit, reason='input_too_large')
-    audit.update(model=gemini_api.MODEL, thinking_level=gemini_api.THINKING_LEVEL)
     try:
-        body = gemini_api.generate(prompt, timeout=budget)
+        audit['requests'] = 1
+        body = astra_api.generate(prompt, timeout=budget)
         rendered = copy_check.check(dict(status='SUCCESS', response=body), facts, push_report.MAX_BODY_BYTES)
-    except gemini_api.GeminiError as exc:
+    except astra_api.AstraError as exc:
         return None, dict(audit, reason=exc.reason)
     except (ValueError, TypeError, RecursionError):
         return None, dict(audit, reason='invalid_response')

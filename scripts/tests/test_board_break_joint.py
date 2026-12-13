@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 import pytest
 
-from services.board_break_intraday import data, final_copy, gemini_api, joint, pk, pk_evidence
+from services.board_break_intraday import data, final_copy, astra_api, joint, pk, pk_evidence
 from tests.test_board_break_intraday import wired  # noqa: F401
 from tests.test_board_break_intraday_pk_evidence import batch, CODE, PRIOR
 
@@ -36,9 +36,11 @@ def test_prompt_once_and_render_from_verified_facts(monkeypatch,stage):
         assert '私人内容' not in prompt and '测试股是前排' in prompt
         assert 'rows_sha256' not in prompt and 'trade_time' not in prompt
         return json.dumps(reply(r))
-    monkeypatch.setattr(gemini_api,'generate',generate)
+    monkeypatch.setattr(astra_api,'generate',generate)
     r['evaluation'] = joint.evaluate(r, 48)
     assert r['evaluation']['status']=='complete'
+    assert r['evaluation']['model'] == 'gpt-6.3-astra'
+    assert r['evaluation']['reasoning_effort'] == 'high'
     pages,audit = final_copy.generate(r,60)
     assert len(calls)==1 and r['model_input']==payload
     assert '测试业' in pages[0] and '独自入围' in pages[0] and '第1名' in pages[0]
@@ -52,7 +54,7 @@ def test_unsafe_narrative_cannot_reach_phone(monkeypatch,bad):
     r=source()
     obj=reply(r)
     obj['candidates'][0]['reason'] += bad
-    monkeypatch.setattr(gemini_api,'generate',lambda *a,**kw: json.dumps(obj))
+    monkeypatch.setattr(astra_api,'generate',lambda *a,**kw: json.dumps(obj))
     r['evaluation']=joint.evaluate(r,48)
     assert r['evaluation']['status']=='failed'
     r.update(status='partial', gaps=['LLM未完成有效结构化评估'])
@@ -68,14 +70,14 @@ def test_invalid_identity_and_timeout_never_retry(monkeypatch):
     def invalid(*args,**kwargs):
         calls.append(1)
         return json.dumps(obj)
-    monkeypatch.setattr(gemini_api,'generate',invalid)
+    monkeypatch.setattr(astra_api,'generate',invalid)
     assert joint.evaluate(r,3)['error']=='insufficient_time' and not calls
     assert joint.evaluate(r,40)['error']=='content_validation_failed'
     assert len(calls)==1
     def timeout(*a,**kw):
         calls.append(1)
-        raise gemini_api.GeminiError('timeout')
-    monkeypatch.setattr(gemini_api,'generate',timeout)
+        raise astra_api.AstraError('timeout')
+    monkeypatch.setattr(astra_api,'generate',timeout)
     r.update(status='partial', gaps=['LLM未完成有效结构化评估'],evaluation=joint.evaluate(r,45))
     pages,audit=final_copy.generate(r,20)
     assert len(calls)==2 and audit['requests']==0
@@ -85,7 +87,7 @@ def test_invalid_identity_and_timeout_never_retry(monkeypatch):
 @pytest.mark.parametrize('defect',['rank','name','wins','code','selected','minute','gap','summary'])
 def test_tampered_batch_not_sent(monkeypatch,defect):
     r=source()
-    monkeypatch.setattr(gemini_api,'generate',lambda *a,**kw: json.dumps(reply(r)))
+    monkeypatch.setattr(astra_api,'generate',lambda *a,**kw: json.dumps(reply(r)))
     r['evaluation']=joint.evaluate(r,45)
     if defect=='selected':
         r['selected_codes']=[CODE]
@@ -101,20 +103,26 @@ def test_tampered_batch_not_sent(monkeypatch,defect):
         final_copy.generate(r,20)
 
 
-def test_real_service_single_generation_and_receipt(wired,tmp_path,monkeypatch):
+def test_live_assessment_and_final_copy_once_with_receipt(wired,tmp_path,monkeypatch):
     from services.board_break_intraday import service, store
     from tests.test_board_break_intraday import DAY
     from tests.test_board_break_intraday_push import Pusher
     from datetime import datetime
     calls=[]
-    def respond(prompt,*,timeout,schema,audit):
+    def respond(prompt,*,timeout,schema=None,audit=None):
         calls.append(timeout)
+        if schema is None:
+            facts = json.loads(prompt.split('\n\n', 1)[1])
+            assert facts['PK名次'][0]['名称'] == '文投控股'
+            assert '文投控股是短剧前排' not in prompt
+            return ('环境谨慎，数值候选1只，正式观察 1 只。\n'
+                    '第1名 文投控股（600715.SH），纳入正式观察。')
         assert '文投控股是短剧前排' in prompt
         audit.update(requests=1,usageMetadata=dict(promptTokenCount=42))
         return json.dumps(dict(environment='谨慎',summary='缺可比同行，仍需看均价能否守住。',
                                candidates=[dict(code='600715.SH',assessment='观察',reason='前排身份明确，留意均价支撑。',front_quote='文投控股是短剧前排')],
                                evidence_sha256=schema['properties']['evidence_sha256']['enum'][0]))
-    monkeypatch.setattr(gemini_api,'generate',respond)
+    monkeypatch.setattr(astra_api,'generate',respond)
     now=datetime.fromisoformat(DAY+'T14:50:00+08:00')
     r=service.run(None,stage='tail',day=DAY,mode='live',input_by='USER',root=tmp_path,
                   handwritten_root=tmp_path,source_factory=wired[0],now=now)
@@ -124,8 +132,9 @@ def test_real_service_single_generation_and_receipt(wired,tmp_path,monkeypatch):
     pusher=Pusher()
     first=store.deliver(tmp_path,manifest,'USER',pusher_factory=lambda:pusher,now=now)
     second=store.deliver(tmp_path,manifest,'USER',pusher_factory=lambda:pusher,now=now)
-    assert first['status']=='sent' and first['final_copy']['requests']==0
-    assert second['status']=='already_attempted' and len(calls)==len(pusher.calls)==1
+    assert first['status']=='sent' and first['final_copy']['requests']==1
+    assert first['final_copy']['source']=='astra' and first['final_copy']['reasoning_effort']=='high'
+    assert second['status']=='already_attempted' and len(calls)==2 and len(pusher.calls)==1
     assert '文投控股' in pusher.calls[0][1] and '正式观察 1 只' in pusher.calls[0][1]
 
 
@@ -142,7 +151,7 @@ def test_prose_cannot_add_quantities_or_triggers(bad):
 @pytest.mark.parametrize('field', ['comparison_notes','theme_evidence','excluded','projection'])
 def test_extra_facts_bound_even_at_deadline(monkeypatch, field):
     r=source()
-    monkeypatch.setattr(gemini_api,'generate',lambda *a,**kw: json.dumps(reply(r)))
+    monkeypatch.setattr(astra_api,'generate',lambda *a,**kw: json.dumps(reply(r)))
     r['evaluation']=joint.evaluate(r,40)
     if field=='projection':
         r['evaluation']['projection'].clear()

@@ -74,8 +74,9 @@ def handle(args):
                           selected_codes=result['selected_codes'],gaps=result['gaps'],input_by=args.input_by)
             standings = result['pk']
             response['pk'] = {key: standings[key] for key in ('status', 'reason', 'rows', 'total')}
-            if 'policy' in standings:
-                response['pk']['policy'] = standings['policy']
+            for key in ('policy', 'ranking_model'):
+                if key in standings:
+                    response['pk'][key] = standings[key]
             sector = standings.get('evidence', {}).get('sector')
             if sector:
                 response['pk']['sector'] = {k: sector.get(k) for k in ('status', 'captured_at', 'basis', 'reason')}
