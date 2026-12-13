@@ -14,8 +14,10 @@ from services.emotion_leader.history import (
     _front_codes,
     normalize_code,
 )
+from utils.limit_identity import verified_streak
 
 from ..data.calendar import local, stamp
+from ..data.point_in_time import completed_source
 
 
 @dataclass(frozen=True)
@@ -95,7 +97,8 @@ def trend(m, path, day):
     )
 
 
-def _heights(m, day):
+def _limit_up_facts(m, day):
+    """保留完整收盘榜，候选筛选与次日晋级核对使用不同范围。"""
     frame = m.summary(day)
     if frame is None:
         raise ValueError("同日涨停事实可用时刻未核实")
@@ -119,8 +122,24 @@ def _heights(m, day):
         frame[0],
         len(rows),
     )
+    return frame[0], rows, body["limit_up"]
+
+
+def verified_limit_count(m, day, codes, height, asof):
+    """用原始行校验入选股的连板数，保留前排和来源的核验标记。"""
+    known, _, block = _limit_up_facts(m, day)
+    if known > asof or not completed_source(block) or type(block["count"]) is not int:
+        raise ValueError("涨停榜不完整或尚不可见")
+    matches = [r for r in block["stocks"] if r["code"] in codes]
+    if any(verified_streak(r, block["_source"])[0] != height for r in matches):
+        raise ValueError("连板高度未核实或与原名单不一致")
+    return len(matches)
+
+
+def _heights(m, day):
+    known, rows, _ = _limit_up_facts(m, day)
     top = _front_codes(rows)
-    return frame[0], {
+    return known, {
         r["code"]: r for r in rows if not r["is_st"] and r["code"] not in top
     }
 
