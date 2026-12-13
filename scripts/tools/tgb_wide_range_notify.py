@@ -25,6 +25,7 @@ if str(SCRIPTS) not in sys.path:
 
 from tools.tgb_wide_range_archive import atomic_write, audit_calendar, checked_artifact, checked_bytes, read_receipt, verify_delivery_date
 from tools.tgb_wide_range_evidence import attendance, local_report, open_dates, repair_count, repair_text, transition
+from tools import tgb_wide_range_review as review
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 SCREEN_RULES = (
@@ -262,13 +263,17 @@ def previous_appearances(baseline, added, rule):
     return seen, ""
 
 
-def membership_durations(run, receipt, current, previous, baseline, *, draft=False):
-    market = receipt["market_date"]
+def calendar_days(run, market, draft):
     try:
         raw = checked_bytes(run, "history-calendar.csv", optional=True, draft=draft)
-        days = open_dates(csv.DictReader(io.StringIO(raw.decode())), market) if raw else []
-    except (OSError, ValueError):
-        days = []
+        return open_dates(csv.DictReader(io.StringIO(raw.decode())), market) if raw else []
+    except (OSError, ValueError, csv.Error):
+        return []
+
+
+def membership_durations(run, receipt, current, previous, baseline, *, draft=False):
+    market = receipt["market_date"]
+    days = calendar_days(run, market, draft)
     seen = {market: set(current)}
     if not days:
         return attendance(current, [], seen)
@@ -307,6 +312,50 @@ def membership_durations(run, receipt, current, previous, baseline, *, draft=Fal
     return attendance(current, days, seen)
 
 
+def observation_history(run, receipt, current, draft):
+    """Walk only the sealed comparison chain. A missed date stays in the outcome calendar."""
+    days = calendar_days(run, receipt["market_date"], draft)[:20]
+    if not days or receipt.get("screen_rules") != "ma30_v1":
+        return [], {}
+    history = {days[0]: (run, current)}
+    while receipt.get("comparison_baseline_run") and receipt.get("comparison_baseline_market", "") >= days[-1]:
+        try:
+            folder, receipt = comparison_baseline(receipt)
+        except (KeyError, OSError, ValueError):
+            break
+        market = receipt["market_date"]
+        if market < days[-1] or receipt.get("screen_rules") != "ma30_v1":
+            break
+        if market not in days or receipt.get("archive_reused") == "true":
+            continue
+        try:
+            rows = read_candidates(folder, require_ma30=True)
+            if len(rows) == int(receipt["candidates"]):
+                history[market] = folder, rows
+        except (KeyError, OSError, ValueError, TypeError, csv.Error):
+            continue
+    return days[::-1], history
+
+
+def observations(run, receipt, current, removed, report, draft):
+    market = receipt["market_date"]
+    days, history = observation_history(run, receipt, current, draft) if report else ([], {})
+    codes = set(current).union(removed)
+    for _, rows in history.values():
+        codes.update(rows)
+    data = review.snapshot(run, market, codes, draft=draft)
+    views = {c: review.observe(data.get(c, {}), market, row) for c, row in current.items()}
+    if not report:
+        return views, data, ""
+    cohorts = {}
+    for day, (folder, rows) in history.items():
+        # Never reclassify past candidates using a later snapshot, even after a data revision.
+        past = data if folder == run else review.snapshot(folder, day, rows)
+        cohorts[day] = {c: (review.observe(past.get(c, {}), day, row), float(row["close_qfq"]))
+                        for c, row in rows.items()}
+    return views, data, review.details(views, current) + "\n\n" + review.tracking(days, cohorts, data)
+
+
 def stock_evidence(run, filename, codes, *, draft=False):
     if not codes:
         return {}
@@ -336,7 +385,7 @@ REASON_LABELS = {
 
 
 def change_evidence(run, codes, *, additions, ma30, legacy_filtered=(), other_run=None, draft=False, other_draft=False,
-                    legacy_measurements=None, historical_gaps=None):
+                    legacy_measurements=None, historical_gaps=None, exit_data=None, market=None):
     """Describe archived exclusions on the side of the comparison where each stock was absent."""
     def read(folder, name, selected, *, historical, draft):
         try:
@@ -355,6 +404,8 @@ def change_evidence(run, codes, *, additions, ma30, legacy_filtered=(), other_ru
     fallback = read(run, "universe-status.csv" if additions else "exits.csv", missing, historical=additions, draft=draft)
     notes = {}
     counts = Counter()
+    categories = Counter()
+    amplitude_only = 0
     for code in codes:
         row = rows.get(code, {})
         if code in legacy_filtered:
@@ -366,7 +417,9 @@ def change_evidence(run, codes, *, additions, ma30, legacy_filtered=(), other_ru
         else:
             reason = row.get("exclusion_reason") if row.get("match") == "False" else None
         reasons = (reason or "原因待核").split("；")
+        amplitude_only += set(reasons) == {"均振幅低于10%"}
         labels = []
+        kinds = set()
         descriptions = []
         before, after = (row, other.get(code, {})) if additions else (other.get(code, {}), row)
         if legacy_measurements and code in legacy_measurements:
@@ -380,21 +433,46 @@ def change_evidence(run, codes, *, additions, ma30, legacy_filtered=(), other_ru
                     drift = math.nan
                 if math.isfinite(drift) and abs(drift) > 20:
                     label = "20日涨幅超过20%" if drift > 0 else "20日跌幅超过20%"
+            if exit_data is not None:
+                if reason == "收盘处于前15根范围外":
+                    band = review.observe(exit_data.get(code, {}), market, row).band
+                    label = band if band in ("向上突破箱体", "向下跌破箱体") else "收盘处于前15根范围外，方向待核"
+                kinds.add(EXIT_KINDS.get(reason, label))
             labels.append(label)
             change = transition(reason, before, after) if other_run is not None else ""
             descriptions.append(label + change)
         notes[code] = "、".join(descriptions)
         counts.update(dict.fromkeys(labels, 1))
+        categories.update(sorted(kinds))
     if codes and ma30 and all(rows.get(code, {}).get("ma30_pass") == "True" for code in codes):
         counts.setdefault(MA30_REASON, 0)
     summary = "、".join(f"{reason} {count}只" for reason, count in counts.most_common())
+    if categories:
+        summary = "、".join(f"{kind} {n}只" + (f"（仅此项 {amplitude_only}只）" if kind == "振幅收窄" else "")
+                           for kind, n in categories.most_common())
     return notes, summary
 
 
-def candidate_list(current, labels, reasons, reentries, market, durations):
+EXIT_KINDS = {
+    "均振幅低于10%": "振幅收窄",
+    "均量比低于1.5": "成交量衰减",
+    "持续放量天数不足": "成交量衰减",
+    "修复不足2次": "修复次数不足",
+    "收盘低于30日均线": "跌破MA30",
+}
+
+
+def candidate_list(current, labels, reasons, reentries, market, durations, views):
     lines = []
     counts = Counter()
-    for code, row in current.items():
+    last_added = None
+    for code in sorted(current, key=lambda c: (c not in reasons, views[c].group)):
+        row = current[code]
+        if (code in reasons) != last_added:
+            if lines:
+                lines.append("")
+            lines.append("**新增候选**\n" if code in reasons else "**保留候选**\n")
+        last_added = code in reasons
         repairs = repair_count(row, market)
         if isinstance(repairs, int):
             counts["修复至少2次" if repairs >= 2 else f"修复{repairs}次"] += 1
@@ -405,7 +483,7 @@ def candidate_list(current, labels, reasons, reentries, market, durations):
             stock += " **新增**"
         if code in reentries:
             stock += f" · 重新入选（上次 {reentries[code]}）"
-        stock += f" · {repair_text(row, market)} · {durations[code]}"
+        stock += f" · {views[code].brief()} · {repair_text(row, market)} · {durations[code]}"
         if code in reasons:
             stock += f" · 上期未入选，{reasons[code]}"
         lines.append(stock)
@@ -478,7 +556,8 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
         if not report:
             raise
         ages = membership_durations(run, receipt, current, current, receipt, draft=draft)
-        return local_report(original, current, market_date, ages, {}, {}, {}, comparison_missing=True)
+        _, _, extra = observations(run, receipt, current, [], report, draft)
+        return local_report(original, current, market_date, ages, {}, {}, {}, comparison_missing=True, review=extra)
     if not (added or removed) and not report:
         return None
     if require_ma30 and not ma30_applied:
@@ -486,16 +565,19 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
     if delivery_calendar is not None:
         verify_delivery_date(delivery_calendar, run_date, market_date)
     historical_gaps = set() if report else None
+    views, data, extra = observations(run, receipt, current, removed, report, draft)
     prior_reasons, entry_summary = change_evidence(base_run, added, additions=True, ma30=ma30_applied,
                                                    legacy_filtered=legacy_filtered, other_run=run, other_draft=draft,
                                                    legacy_measurements=legacy_measurements, historical_gaps=historical_gaps)
     exit_reasons, exit_summary = change_evidence(run, removed, additions=False, ma30=ma30_applied,
                                                 other_run=base_run, draft=draft, legacy_measurements=legacy_measurements,
-                                                historical_gaps=historical_gaps)
+                                                historical_gaps=historical_gaps, exit_data=data, market=market_date)
     durations = membership_durations(run, receipt, current, previous, baseline, draft=draft)
     if report:
+        if exit_summary:
+            extra = f"[事实] 退出原因（同一只可有多项） · {exit_summary}。\n\n" + extra
         return local_report(original, current, market_date, durations, prior_reasons, exit_reasons, previous,
-                            historical_gaps=historical_gaps)
+                            historical_gaps=historical_gaps, review=extra)
     reentries, history_note = previous_appearances(baseline, added, rule) if rule == base_rule else ({}, "")
     mapping, *provenance = (industry_reader or read_industries)(market_date, allow_live=archive_industry_by is not None)
     labels = {code: (mapping.get(code) or mapping.get(code.split(".")[0]) or {}).get("sw_l2")
@@ -508,7 +590,7 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
                 labels[code], sources[code] = saved[code]
     if archive_industry_by is not None:
         archive_industries(run_date, market_date, current, previous, labels, sources, archive_industry_by)
-    stocks, repairs = candidate_list(current, labels, prior_reasons, reentries, market_date, durations)
+    stocks, repairs = candidate_list(current, labels, prior_reasons, reentries, market_date, durations, views)
     exits = "\n".join(
         f"- {previous[code]['name']}（{code}｜{labels.get(code) or '板块待核验'}） · {exit_reasons[code]}"
         for code in removed
@@ -525,12 +607,13 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
         f"与 {base_market} 按同一套筛选条件比较，上次 {len(previous)} 只，本次 {len(current)} 只，"
         f"新增 {len(added)} 只，退出 {len(removed)} 只，保留 {retained} 只。",
     ]
+    if repairs:
+        sections.append(f"近20根日线内，按堆量起点后的修复记录统计，{repairs}。")
+        sections.append(review.summary(views))
     if entry_summary:
         sections.append(f"新增股上期未入选的原因包括{entry_summary}（同一只可有多项）。")
     if exit_summary:
         sections.append(f"本期退出原因包括{exit_summary}（同一只可有多项）。")
-    if repairs:
-        sections.append(f"近20根日线内，按堆量起点后的修复记录统计，{repairs}。")
     if history_note:
         sections.append(history_note)
     sections.extend([f"**{total_label} · 申万二级行业**", stocks, f"**退出 {len(removed)} 只**", exits,
