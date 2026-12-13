@@ -186,6 +186,8 @@ def render(recent, data, *, select_wording=None, history=None, tracking=None):
         final_comparison.stage_c.highlight(data['stage_c'], featured)
     paragraphs.extend('  \n'.join(block) for block in featured.values())
     paragraphs.extend(ties)
+    if 'history' in data.get('stage_c', {}):
+        paragraphs.append(final_comparison.stage_c.history_card(data['stage_c']))
     history_total = counts['historical_only_observed'] - counts['current_unknown_observed']
     if tracking is not None:
         sections = phone_tracking.sections(tracking)
@@ -329,6 +331,9 @@ def prepare(run, full_report, input_by, *, preview=False):
         record.update(metadata)
     if 'stage_c' in data:
         record['stage_c'] = data['stage_c']['counts']
+        record['stage_c_history'] = final_comparison.stage_c.checked_history(group)
+        if body.count(final_comparison.stage_c.history_card(group)) != 1:
+            raise ValueError('C 组历史跟踪短卡与核验记录不符')
     proof = encode(record).encode()
     edition = hashlib.sha256(proof).hexdigest()
     card, receipt = folder / (edition + '.md'), folder / (edition + '.validation.json')

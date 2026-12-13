@@ -110,9 +110,13 @@ def run(run_dir, input_by, finalize):
     assert set(p['code'] for p in data['persistence']['candidates']) == stages['A']
     assert len(stages['A']) == counts['current_A'] and len(stages['B']) == counts['current_B']
     from . import stage_c
+    from .final_comparison import calendar
     group = data['stage_c']
     assert group['date'] == DAY and group['counts'] == check['stage_c'] == card_check['stage_c']
     assert data['program_sha256']['stage_c.py'] == sha(stage_c.__file__)
+    assert stage_c.build(RUN, calendar(RUN, data['market_coverage']), recent, {}) == group
+    c_history = stage_c.checked_history(group)
+    assert c_history == card_check['stage_c_history'] and rebuilt.count(stage_c.history_card(group)) == 1
     assert stage_c.report(group) in full.read_text() and stage_c.report(group) in long_list.read_text()
     assert set(card_check['featured_codes']) <= stages['A'] | stages['B'] | set(stage_c.current(group))
     assert len(card_check['featured_codes']) <= 3
@@ -163,7 +167,7 @@ def run(run_dir, input_by, finalize):
                    exclusions=data['market_exclusions'], sector_source_status=base['sector_source_status'],
                    verified_dates=recent['verified_dates'], archive_gaps=recent['gaps'],
                    feedback_archive_gaps=data['feedback']['archive_gaps'],
-                   counts=counts, stage_c=group['counts'], change=data['changes'], source_calls=base['source_calls'],
+                   counts=counts, stage_c=group['counts'], stage_c_history=c_history, change=data['changes'], source_calls=base['source_calls'],
                    reused_sources=base['reused_historical_sources'], retry_calls=base['retry_calls'],
                    source_failures=base['source_failures'], failed_attempts=base['failed_attempts'],
                    strict_v2_candidate_count=strict['counts'], validation='passed', backtest=data['backtest'],

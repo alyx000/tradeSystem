@@ -413,8 +413,17 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     event = dict(code=Y, name='当日丙', date=day, limit_date=days[-6],
                  volume_ratio=2.6, pullback_bars=2, today_ratio=.58)
     scans = {d: ({Y: 'no_limit'}, {}) for d in days[-5:-1]}
-    scans[day] = ({Y: 'matched'}, {Y: event})
+    historical = dict(event, code=Z, name='历史丙', date=days[-3], limit_date=days[-8], close=10)
+    scans[days[-3]] = ({Y: 'no_limit', Z: 'matched'}, {Z: historical})
+    scans[day] = ({Y: 'matched', Z: 'latest_limit_too_recent'}, {Y: event})
     group = stage_c.summarize(days[-5:], scans)
+    closes = [10] * 6 + [11, 12.1]
+    bars = pd.DataFrame([dict(ts_code=Z, trade_date=d, close=v, high=v, vol=100, adj_factor=1)
+                         for d, v in zip(days[-8:], closes)])
+    limits = {d: [dict(ts_code=Z, trade_date=d, up_limit=v)] for d, v in zip(days[-2:], closes[-2:])}
+    group['history'] = stage_c.track_history(group, days, bars, limits)
+    replay = Mock(return_value=group)
+    monkeypatch.setattr(stage_c, 'build', replay)
     data.update(stage_c=group, program_sha256={'stage_c.py': enrich.sha(stage_c.__file__)})
     evidence, full, check = seal(out/'final-comparison', data)
     mobile = evidence.with_suffix('.mobile.md')
@@ -444,6 +453,13 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     prepared = json.loads(capsys.readouterr().out)
     assert prepared['wording']['provider']=='verified_template'
     assert '2.50倍↑' in Path(prepared['phone_card']).read_text()
+    assert '连续2日涨停' in Path(prepared['phone_card']).read_text()
+    replay.return_value = dict(group, history={})
+    with pytest.raises(AssertionError):
+        audit_tracking.run(run, 'codex_automation', False)
+    sender.send_markdown.assert_not_called()
+    replay.return_value = group
+    assert audit_tracking.run(run, 'codex_automation', False)['stage_c_history']['samples'] == [Z]
     sender.initialize.return_value = False
     with pytest.raises(SystemExit):
         delivery.main(run,'codex_automation',True)
@@ -460,6 +476,7 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     assert receipt['delivery']['status']=='sent'
     assert receipt['tracking']['active']==1 and receipt['featured_codes']==[X,Y]
     assert receipt['stage_c'] == group['counts']
+    assert receipt['stage_c_history'] == group['history']
     assert '连续缩量2日' in Path(prepared['phone_card']).read_text()
     delivery.main(run,'codex_automation',True)
     sender.send_markdown.assert_called_once()
