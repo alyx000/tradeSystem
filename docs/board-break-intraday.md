@@ -6,9 +6,11 @@
 
 ## 北京时间定时复核
 
-- 工作日 09:28 唤醒时运行 `python3 scripts/automations/board_break_tail_wait.py --stage open-review-5m --push`，到 09:35 交给 `board-break open-review-5m --input-by USER --push --json`。
-- 工作日 09:33 唤醒时运行 `python3 scripts/automations/board_break_tail_wait.py --stage open-review --push`，到 09:40 交给十分钟复核。
-- 工作日 14:43 唤醒时运行 `python3 scripts/automations/board_break_tail_wait.py --push`，到 14:50 交给尾盘扫描。三个阶段均由 CLI 核验交易日及截止后三分钟的正式采集窗口。
+计时器会用同一 Python 解释器执行正式 CLI。三个时点均从仓库根目录使用 `scripts/project-python` 启动，避免系统 Python 3.9 在推送前复验对局时因不支持 `zip(strict=True)` 而中断。
+
+- 工作日 09:28 唤醒时运行 `scripts/project-python scripts/automations/board_break_tail_wait.py --stage open-review-5m --push`，到 09:35 交给 `board-break open-review-5m --input-by USER --push --json`。
+- 工作日 09:33 唤醒时运行 `scripts/project-python scripts/automations/board_break_tail_wait.py --stage open-review --push`，到 09:40 交给十分钟复核。
+- 工作日 14:43 唤醒时运行 `scripts/project-python scripts/automations/board_break_tail_wait.py --push`，到 14:50 交给尾盘扫描。三个阶段均由 CLI 核验交易日及截止后三分钟的正式采集窗口。
 
 两次开盘复核独立归档和去重，使用严格上一 SSE 开放日最新可交接的正式尾盘清单，核对身份、规则与 SHA256。上午排除全天停牌、上一日收盘回封及本期截止涨跌停。尾盘筛选的 6% 涨幅上限仅用于尾盘。09:40 报告可对照同日同父批次的 09:35 排名和可比同源分钟。
 
