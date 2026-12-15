@@ -395,6 +395,7 @@
 | `market-tasks` | [market-tasks/references/research-and-digests.md](market-tasks/references/research-and-digests.md) | 研报、业绩与认知摘要契约 |
 | `review-and-plan` | [review-and-plan/references/review-template-rules.md](review-and-plan/references/review-template-rules.md) | 盘后短线复盘 15 条永久规则（含防拥挤高结构化排版、大白话术语、双线异动与核验口径）；配套只读采集 `collect_review_plan.py` 与静态校验 `lint_review_doc.py` |
 | `review-and-plan` | [review-and-plan/references/premarket-plan-rules.md](review-and-plan/references/premarket-plan-rules.md) | 盘前完整预案 6 大板块模板、盯盘作战手册排版与持仓对齐规范 |
+| `review-and-plan` | [review-and-plan/references/html-dashboard-rules.md](review-and-plan/references/html-dashboard-rules.md) | 交互式 HTML 作战看板必填清单（首页置顶节点/当日最票/跨日情绪核心 + 5–8 大核心主线近 7 日方向追踪）与浏览器预览规范 |
 
 `repo-maintenance-workflows` 不绑定固定业务 API；入口保留授权边界、执行与验证要求，诊断/Review/对齐/巡检细节按需读取维护检查清单，并按 `.agents/rules/skills-sync.md` 核对索引与受影响文档。
 

@@ -733,6 +733,129 @@ def run_post(args: argparse.Namespace) -> None:
         for tr in trevs:
             print(f"  thesis#{tr['thesis_id']} ({tr['exit_trigger']}): {tr['lessons']}")
 
+    print(f"\n=== 12. 已录入交易认知只读对照 (截至 {td_iso} · 防未来数据截断) ===")
+    ctx_parts = [str(r["title"] or "") + " " + str(r["core_view"] or "") for r in tnotes]
+    ctx_parts += [str(th["entry_reason"] or "") + " " + str(th["failure_condition"] or "") for th in theses]
+    extra_kws = [x.strip() for x in getattr(args, "cog_keywords", "").split(",") if x.strip()]
+    _print_recorded_cognitions(conn, td_iso, context_text=" ".join(ctx_parts), extra_keywords=extra_kws)
+
+
+def _print_recorded_cognitions(
+    conn: sqlite3.Connection,
+    cutoff_iso: str,
+    context_text: str = "",
+    extra_keywords: list[str] | None = None,
+) -> None:
+    """只读检索截至 cutoff_iso 的已录入交易认知（严守防未来数据截断，不写库）。"""
+    tbl_check = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='trading_cognitions'"
+    ).fetchone()
+    if not tbl_check:
+        print("  (trading_cognitions 表不存在，跳过)")
+        return
+
+    dt_cutoff = datetime.strptime(cutoff_iso, "%Y-%m-%d")
+    recent_14d = (dt_cutoff - timedelta(days=14)).strftime("%Y-%m-%d")
+
+    rows = conn.execute(
+        """
+        SELECT
+            c.cognition_id,
+            c.status,
+            c.category,
+            c.sub_category,
+            c.title,
+            c.pattern,
+            c.action_template,
+            c.invalidation_conditions_json,
+            c.tags,
+            COALESCE(NULLIF(c.first_observed_date, ''), substr(c.created_at, 1, 10)) AS first_dt,
+            COUNT(CASE WHEN i.observed_date <= ? THEN 1 END) AS inst_cnt,
+            COUNT(CASE WHEN i.observed_date <= ? AND i.outcome = 'validated' THEN 1 END) AS val_cnt,
+            COUNT(CASE WHEN i.observed_date <= ? AND i.outcome = 'invalidated' THEN 1 END) AS inv_cnt,
+            MAX(CASE WHEN i.observed_date <= ? THEN i.observed_date END) AS last_obs
+        FROM trading_cognitions c
+        LEFT JOIN cognition_instances i ON c.cognition_id = i.cognition_id
+        WHERE c.status != 'deprecated'
+          AND COALESCE(NULLIF(c.first_observed_date, ''), substr(c.created_at, 1, 10)) <= ?
+        GROUP BY c.cognition_id
+        """,
+        (cutoff_iso, cutoff_iso, cutoff_iso, cutoff_iso, cutoff_iso),
+    ).fetchall()
+
+    act_cnt = sum(1 for r in rows if r["status"] == "active")
+    cand_cnt = sum(1 for r in rows if r["status"] == "candidate")
+    pend_inst = conn.execute(
+        "SELECT COUNT(*) FROM cognition_instances WHERE observed_date <= ? AND outcome = 'pending'",
+        (cutoff_iso,),
+    ).fetchone()[0]
+    print(f"  截至 {cutoff_iso} 有效认知: {len(rows)} 条 (active={act_cnt}, candidate={cand_cnt}) | 待验证实例={pend_inst}")
+
+    def _fmt_row(r: sqlite3.Row, tag: str = "") -> str:
+        prefix = f"[{tag}] " if tag else ""
+        pat = str(r["pattern"] or "").replace("\n", " ")[:140]
+        inv = str(r["invalidation_conditions_json"] or "").replace("\n", " ")[:120]
+        return (
+            f"  {prefix}{r['cognition_id']} ({r['status']} | inst={r['inst_cnt']} val={r['val_cnt']}/{r['inv_cnt']} | "
+            f"last={r['last_obs'] or r['first_dt']} | {r['category']}/{r['sub_category']})\n"
+            f"    标题: {r['title']}\n"
+            f"    模式: {pat}\n"
+            f"    失效: {inv}"
+        )
+
+    shown: set[str] = set()
+
+    # 1) 全部 active + 高频候选（按 active 优先、实例数降序，最多 12 条）
+    top_core = sorted(
+        rows,
+        key=lambda r: (0 if r["status"] == "active" else 1, -int(r["inst_cnt"]), -(1 if r["last_obs"] else 0), r["last_obs"] or ""),
+    )[:12]
+    print("  [核心高频 / Active 认知 Top12]:")
+    for r in top_core:
+        shown.add(r["cognition_id"])
+        print(_fmt_row(r))
+
+    # 2) 近 14 日新增观察或沉淀认知（去重，最多 8 条）
+    recent_rows = [
+        r for r in rows
+        if r["cognition_id"] not in shown and (r["last_obs"] or r["first_dt"] or "") >= recent_14d
+    ]
+    recent_rows.sort(key=lambda r: (r["last_obs"] or r["first_dt"] or "", int(r["inst_cnt"])), reverse=True)
+    if recent_rows:
+        print(f"  [近 14 日新沉淀/新实例认知 ({recent_14d}..{cutoff_iso})]:")
+        for r in recent_rows[:8]:
+            shown.add(r["cognition_id"])
+            print(_fmt_row(r, "近期"))
+
+    # 3) 语境关键词自动匹配（结合当日盘面关键词 + 外部指定关键词，去重最多 10 条）
+    base_kws = [
+        "高开", "缺口", "回流", "轮动", "拥挤", "退潮", "利好钝化",
+        "机构", "跨资产", "外盘", "防守", "红利", "跷跷板",
+        "龙头", "反包", "断板", "追高", "止损", "剧本", "异动", "监管",
+    ]
+    active_kws = list(extra_keywords or [])
+    if context_text:
+        for kw in base_kws:
+            if kw in context_text and kw not in active_kws:
+                active_kws.append(kw)
+    if not active_kws:
+        active_kws = ["高开", "回流", "轮动", "退潮", "利好钝化", "跨资产", "防守", "止损", "剧本"]
+
+    kw_scored = []
+    for r in rows:
+        if r["cognition_id"] in shown:
+            continue
+        blob = f"{r['title']} {r['pattern']} {r['tags']}"
+        hits = [kw for kw in active_kws if kw in blob]
+        if hits:
+            kw_scored.append((len(hits), int(r["inst_cnt"]), hits, r))
+    kw_scored.sort(key=lambda x: (-x[0], -x[1]))
+    if kw_scored:
+        print(f"  [场景关键词匹配认知 (关键词={','.join(active_kws[:12])})]:")
+        for _, _, hits, r in kw_scored[:10]:
+            shown.add(r["cognition_id"])
+            print(_fmt_row(r, f"命中:{'/'.join(hits[:3])}"))
+
 
 def run_pre(args: argparse.Namespace) -> None:
     td_iso = _ymd_to_iso(args.date)
@@ -822,6 +945,12 @@ def run_pre(args: argparse.Namespace) -> None:
     for i, (c, nm, desc) in enumerate(_parse_pk_codes(prev_iso), 1):
         print(f"  #{i} {c} {nm} | {desc}")
 
+    print(f"\n=== 7. 已录入交易认知纪律锚 (截至 {prev_iso} 盘后 · 防未来数据截断) ===")
+    ctx_parts = [str(th["entry_reason"] or "") + " " + str(th["failure_condition"] or "") for th in theses]
+    ctx_parts += [str(e["event"] or "") for e in evs]
+    extra_kws = [x.strip() for x in getattr(args, "cog_keywords", "").split(",") if x.strip()]
+    _print_recorded_cognitions(conn, prev_iso, context_text=" ".join(ctx_parts), extra_keywords=extra_kws)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="短线复盘与盘前预案只读采集助手（支持指定任意交易日）")
@@ -833,11 +962,13 @@ def main() -> int:
     p_post.add_argument("--l1", default="", help="可选：覆盖昨日 L1 代码，逗号分隔如 002086.SZ,688820.SH")
     p_post.add_argument("--l2", default="", help="可选：覆盖昨日 L2 代码，逗号分隔")
     p_post.add_argument("--extra", default="", help="可选：额外加入双线异动速查的代码，逗号分隔")
+    p_post.add_argument("--cog-keywords", default="", help="可选：额外指定交易认知检索关键词，逗号分隔")
     p_post.add_argument("--out", default="", help="可选：将完整输出写入指定文本文件")
 
     p_pre = sub.add_parser("pre", help="采集指定交易日盘前预案隔夜外盘、两融与持仓思路（只读，防未来数据截断）")
     p_pre.add_argument("--date", required=True, help="目标观察交易日 YYYY-MM-DD（或 YYYYMMDD）")
     p_pre.add_argument("--prev-date", default="", help="可选：显式指定严格上一开放日 YYYY-MM-DD")
+    p_pre.add_argument("--cog-keywords", default="", help="可选：额外指定交易认知检索关键词，逗号分隔")
     p_pre.add_argument("--out", default="", help="可选：将完整输出写入指定文本文件")
 
     args = parser.parse_args()

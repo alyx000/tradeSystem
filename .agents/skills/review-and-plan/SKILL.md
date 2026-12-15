@@ -9,8 +9,9 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 
 1. **盘后短线复盘**（触发词：「生成今日复盘」「生成 `12-11` 复盘」「补做 `YYYY-MM-DD` 复盘」「生成今日手动复盘」「重新给我完整的一版」）
 2. **盘前完整预案**（触发词：「给我完整的预案」「生成今日盘前预案」「生成 `12-14` 预案」「今日交易预案」）
+3. **交互式 HTML 作战看板**（触发词：「画个 html」「做成交互看板」「在浏览器打开」，按 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 强制置顶节点、当日最票、跨日情绪核心与精简 5–8 大核心主线近 7 日每日方向追踪）
 
-> 与 `daily-review` 的边界：`daily-review` 负责 9 路多 Agent 正式 HTML（`data/reports/复盘_*.html`）及数据库八步表单；本 Skill 负责**人机协作的精炼短线复盘（落盘 `data/handwritten-review/`）**与**盘前实盘执行预案**，默认**不写** `daily_reviews`、`teacher_notes`、`trade_plans`、`watchlist` 或 `leader_tracking`，**不触发任何钉钉推送**。
+> 与 `daily-review` 的边界：`daily-review` 负责 9 路多 Agent 正式 HTML（`data/reports/复盘_*.html`）及数据库八步表单；本 Skill 负责**人机协作的精炼短线复盘（落盘 `data/handwritten-review/`）**与**盘前实盘执行预案**，默认**不写** `daily_reviews`、`teacher_notes`、`trade_plans`、`watchlist`、`leader_tracking`、`trading_cognitions` 或 `cognition_instances`，**不触发任何钉钉推送**。
 
 ---
 
@@ -18,9 +19,9 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 
 - **任意交易日指定**：用户说「生成 `12-11` 复盘」「补做 `2026-12-05` 复盘」「生成 `12-14` 预案」时，将日期规范化为 `YYYY-MM-DD` 传入 `--date`；未指定日期时，盘后默认取当前最近 SSE 开放日，盘前默认取当日（若为休市日则取下一开放日并显式说明）。
 - **防未来数据原则**：
-  - 盘后 `post --date YYYY-MM-DD`：严格按 SSE 开放日历定位上一开放日 `P`，所有行情、连板、两融、开盘啦 ETF、双线异动、2y/10y 新高、龙虎榜、老师观点与 `trade_thesis` 均严格截至目标事实日 `T`；
+  - 盘后 `post --date YYYY-MM-DD`：严格按 SSE 开放日历定位上一开放日 `P`，所有行情、连板、两融、开盘啦 ETF、双线异动、2y/10y 新高、龙虎榜、老师观点、`trade_thesis` 与**已录入交易认知（`trading_cognitions` / `cognition_instances`）**均严格截至目标事实日 `T`；
   - 同花顺 TZZB 历史日期查询：`queryMoneyHistory`、`queryDayProfitSummary`、`queryPnlSummary` 均传目标历史 `YYYYMMDD`；**注意 `queryStockPosition` 仅返回当前实时持仓，补做历史日期时不得把今日持仓冒充该日收盘持仓**，须明确标注口径或仅展示当日流水与盈亏；
-  - 盘前 `pre --date YYYY-MM-DD`：脚本对 `yfinance` 欧美隔夜资产严格截断 `< 目标日`、亚太早盘严格截断 `<= 目标日`，对 `trade_thesis` 仅取截至目标日盘前仍未关闭的持仓思路，确保历史回溯零未来数据泄露。
+  - 盘前 `pre --date YYYY-MM-DD`：脚本对 `yfinance` 欧美隔夜资产严格截断 `< 目标日`、亚太早盘严格截断 `<= 目标日`，对 `trade_thesis` 仅取截至目标日盘前仍未关闭的持仓思路，对已录入交易认知严格截至上一开放日盘后，确保历史回溯零未来数据泄露。
 
 ---
 
@@ -31,7 +32,8 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 3. **同花顺 TZZB 隐私红线**：实盘交易与持仓数据仅作本地复盘与盘前预案使用，**严禁在任何输出、归档文本或外部渠道暴露原始账户 ID（如 `fundKey`）**。
 4. **全文时间与表述红线**：全文所有事件一律写 **「具体日期＋北京时间」**（如 `12-10（周四）21:30 北京时间`），彻底禁用 `明晚 / 明晨 / 今夜 / 今早 / 明早 / 明日 / 明后天 / 本周五 / 下周一 / 下周 / 昨晚` 等相对时间词；异动空间一律写 **具体百分比与约束线**，禁用 `彻底松绑 / 涨停安全 / 彻底绕完 / 全面解绑` 等过度表述。
 5. **主营与概念标签严区分**：连板股与热门高标必须通过 Tushare `stock_company` 核对主营业务，明确区分主业与未核概念标签（如白色家电股挂「量子科技」标签），未核依据单列进「原文待核事项」；写任何「新高」必须经 2 年／10 年前复权历史高点核验。
-6. **大白话与高结构化防拥挤交付**：面向人阅读的正文、标题与表格一律使用「跨日情绪核心」「当日最票」「申万二级行业」「通达信直连」「交易所披露」「个人交易思路」等自然中文金融表达，**严禁暴露晦涩缩写（`L1 / L2 / SW L2`）及底层程序类名、数据表/字段名、接口或文件名（如 `TdxProvider`、`limit_list_d`、`trade_thesis`、`thesis_review`、`feeTotal`、`executed_as_planned`、`stop_hit`、`source_failed`、`market-alerts.csv`、`TZZB MCP` 等）**；同时生成盘后复盘与盘前预案（或单份篇幅较长）时，**拆成独立 Markdown 文档（Artifact）输出**，不在聊天气泡堆砌长文与窄宽表；严格执行两份附录中的防拥挤分表与卡片化排版规范。
+6. **大白话与高结构化防拥挤交付**：面向人阅读的正文、标题与表格一律使用「跨日情绪核心」「当日最票」「申万二级行业」「通达信直连」「交易所披露」「个人交易思路」「已录入交易认知」等自然中文金融表达，**严禁暴露晦涩缩写（`L1 / L2 / SW L2`）及底层程序类名、数据表/字段名、内部认知编号、接口或文件名（如 `TdxProvider`、`limit_list_d`、`trade_thesis`、`thesis_review`、`trading_cognitions`、`cog_xxx`、`feeTotal`、`executed_as_planned`、`stop_hit`、`source_failed`、`market-alerts.csv`、`TZZB MCP` 等）**；同时生成盘后复盘与盘前预案（或单份篇幅较长）时，**拆成独立 Markdown 文档（Artifact）输出**，不在聊天气泡堆砌长文与窄宽表；严格执行两份附录中的防拥挤分表与卡片化排版规范。
+7. **强制对照已录入交易认知（只读）**：无论是盘后复盘还是盘前预案，**必须检索截至目标日的已录入交易认知库**（由 `collect_review_plan.py` 自动拉取，也可按当日主题加 `--cog-keywords` 补充检索），从中筛选 **3–5 条最贴合当日盘面或次日情景的已有认知**做显式验证与盘前纪律锚挂载，避免“录了不用”；本流程只读对照，如需新增认知或写验证实例仍交由 `cognition-evolution` 经用户确认后执行。
 
 ---
 
@@ -62,6 +64,7 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 - 用户附送的复盘长图（如湖南人、看懂龙头股）**仅作题材归类与热点交叉参考，绝不直接抄表**；所有涨跌停计数、成交额、连板数、龙虎榜、新高均以 Tushare / `daily_market` / `TdxProvider` 实测为准，有口径差异必须并列披露。
 - 若脚本提示 `kaipanla-daily/YYYY-MM-DD/market-alerts.csv` 存在，逐项比对 Day 1 异动空间与 **出监管正反馈**（近 3 个开放日刚出监标的当日表现＋即将出监标的抢跑情况）。
 - 风格化章节严禁机械复读 `trend-leader` 池进出人数，必须综合脚本输出的市值分层、低价股效应、10cm/20cm 首板及连板溢价、断板次日反馈、炸板率与资金流向给出真实判断。
+- 必须对照脚本拉出的**已录入交易认知**，精选 3–5 条与当日行情（如高开抛压、主线拥挤、机构回踩、跨资产共振、轮动切换）最相关的认知，在复盘中给出「当日盘面验证 / 次日触发边界」简明对照（正文用自然中文标题，不暴露内部 `cog_xxx` 编号）。
 
 ### Step 3：输出草稿并等待用户修订确认
 
@@ -121,7 +124,17 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 3. **现有持仓分优先级执行预案**（按处理紧迫度 P1→Pn 排序，退出锚严格对齐用户 `trade_thesis` 失效条件，标注减负后仓位推演）
 4. **四大核心观察方向与标的强弱锚**（结合上一开放日跨日情绪核心、当日最票、出监管正反馈、断板反包 PK 前排与隔夜外盘映射）
 5. **当日高标双线异动红线警戒速查表**（10 日 100% 与 30 日 200% 双线取小）
-6. **09:15–15:00 分时段执行清单与新开仓硬门槛**（高仓位或周五临近周末时优先做减法，严禁盘中情绪高潮追高）
+6. **09:15–15:00 分时段执行清单、新开仓硬门槛与已录入交易认知纪律锚**（结合上一开放日复盘与已录入认知库精选 3–5 条贴合当日盘面的核心认知，写明对应场景与失效边界；高仓位或周五临近周末时优先做减法，严禁盘中情绪高潮追高）
+
+---
+
+## 场景三：交互式 HTML 复盘 × 盘前作战看板（按需触发）
+
+当用户要求把短线复盘与盘前预案绘制成交互式 HTML 或在浏览器打开时，**必须同时读取并严格遵守 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 与 `generative_ui` 规范**：
+
+- **首页（Tab 1）强制置顶四大灵魂模块（绝不可在压缩排版时删减）**：① **节点（本轮新周期时间轴＋前日最票反馈）**、② **当日最票（拟定 5 只＋备选＋完美交易）**、③ **跨日情绪核心（人工维护全名单＋增删筛选）**、④ **5–8 个互不重叠核心主线近 7 个开放日每日向上/向下追踪矩阵**（严格取 Tushare 申万二级/同花顺概念实测，严禁堆叠 15+ 重叠板块）。
+- **交付与浏览器预览双轨**：Artifact 原件遵循 `generative_ui` 语义变量（不写 `:root` 颜色 fallback）；需浏览器打开时，另行在 `scratch/preview/` 派生带浅/深色主题变量的预览版并起本地 `127.0.0.1` 静态服务，委托内置 `browser` subagent 打开核验零报错。
+- **零写入与全红线复检**：HTML 看板仅作本地盯盘与可视化展示，不写任何业务库、不替代 `handwritten_review.py` 正式归档，生成与每次编辑后须核查 0 相对时间词、0 异动夸大词、0 原始账户 ID 与代码黑话。
 
 ---
 
@@ -131,5 +144,6 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 | --- | --- |
 | [references/review-template-rules.md](references/review-template-rules.md) | 盘后短线复盘 15 条永久规则（含防拥挤高结构化排版规范）、标准章节与核验口径 |
 | [references/premarket-plan-rules.md](references/premarket-plan-rules.md) | 盘前完整预案 6 大板块模板、盯盘作战手册排版与持仓对齐规范 |
+| [references/html-dashboard-rules.md](references/html-dashboard-rules.md) | 交互式 HTML 作战看板必填清单（首页置顶节点/最票/情绪核心 + 5–8 大主线近 7 日方向追踪）与预览规范 |
 | [scripts/collect_review_plan.py](scripts/collect_review_plan.py) | 只读数据采集器（`post` / `pre` 双模式，支持任意 `--date` 与防未来数据截断） |
 | [scripts/lint_review_doc.py](scripts/lint_review_doc.py) | 归档前静态校验脚本（标题、相对时间词、异动夸大词、敏感字段、箭头上限） |
