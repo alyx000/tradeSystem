@@ -31,7 +31,8 @@ def market(tmp_path):
     reg, pusher = Registry(), _Pusher()
     reg.pre_close = 10
 
-    def tick(day, price):
+    def tick(day, price, *, quote_time=None):
+        reg.quote_overrides = {rules[0].code: {'quote_time': quote_time}} if quote_time else {}
         reg.price = price
         reg.now = datetime(2026, 12, day, 10, reg.call_count * 3, tzinfo=TZ)
         return run_check(reg, rules=rules, now=reg.now, db_path=db, state_path=tmp_path / "state.json",
@@ -62,3 +63,15 @@ def test_five_sessions_and_expiry(market):
         event, = tick(day, 10)["events"]
         assert event["rule_id"] == rule.rule_id
     assert tick(24, 9)["status"] == "no_active_rules"
+
+
+def test_out_of_order_quote_cannot_rearm_moving_averages(market):
+    rules, tick = market
+    expected = {r.rule_id for r in rules}
+    assert {e["rule_id"] for e in tick(17, 8)["events"]} == expected
+    # 10:03 收到 09:59 的旧报价，仍在新鲜度窗口内，但不能解除 10:00 的触发状态。
+    old = tick(17, 11, quote_time="09:59:00")
+    assert old["status"] == "source_failed" and not old["pushed"]
+    assert not tick(17, 8)["events"]
+    assert not tick(17, 11)["events"]
+    assert {e["rule_id"] for e in tick(17, 8)["events"]} == expected
