@@ -109,7 +109,9 @@
     const matches=b=>(!key||key===b[2])&&(!source||(source==="original"?original(b):source===b[4]));
     const textOk=r=>!q||[r[1],r[2],r[5]].some(x=>x&&x.toLowerCase().includes(q));
     const raw=batches.filter(b=>dateOk(b)&&original(b));
-    const total=raw.some(b=>b[7]!=null)?raw.reduce((n,b)=>n+(b[7]||0),0):null;
+    // 选股统计跟随完整性筛选，批次覆盖仍展示所选日期的全部原档。
+    const counted=raw.filter(b=>include(b)&&b[7]!=null);
+    const total=counted.length?counted.reduce((n,b)=>n+b[7],0):null;
     const groups=new Map(),picked=[];
     for(const r of rows){
       const b=batch.get(r[0]);
@@ -126,7 +128,7 @@
     const completeN=raw.filter(b=>b[6]==="complete").length;
     const partialN=raw.filter(b=>b[6]==="partial").length;
     const gap=raw.filter(b=>!["complete","partial","skipped"].includes(b[6])).length;
-    card("原始选股 · 人次",total,day||"全部日期 · 含部分覆盖");
+    card("原始选股 · 人次",total,(day||"全部日期")+(strict?" · 仅完整批次":" · 含部分覆盖"));
     card("同股多模型 · 股日",total===null?null:multi.length,strict?"仅完整批次":"按信号日和股票去重");
     card("可读批次",completeN+partialN,"完整 "+completeN+" · 部分 "+partialN);
     card("缺口批次",gap,"未归档、来源失败或待核");
