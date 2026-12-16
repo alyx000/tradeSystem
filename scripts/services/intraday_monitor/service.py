@@ -598,11 +598,15 @@ def _run_locked(
             continue
         previous = rule_states.get(rule.rule_id) or {}
         same_trade_date = previous.get("trade_date") == now.date().isoformat()
+        # 仍在新鲜度窗口内的旧报价也不能回退触发状态，否则可能造成重复提醒。
+        prior = _parse_iso_datetime(previous.get("last_quote_at")) if same_trade_date else None
+        if prior is not None and prior.tzinfo is not None and quoted_at < prior:
+            gap(rule, "行情时间早于已处理快照", observed_at=observed_at)
+            continue
         if strict_session or rule.rule_id in (GRINM_MATERIALS_BELOW_MA5.rule_id, BANK_BELOW_DAILY_MA20_20261130_1202.rule_id,
                                               NANJIGUANG_BELOW_MA5_20261130_1204.rule_id):
-            prior = _parse_iso_datetime(previous.get("last_quote_at")) if same_trade_date else None
             if (quote.get("_ambiguous") or isinstance(quote.get("price"), bool)
-                    or (prior and (prior.tzinfo is None or quoted_at < prior or
+                    or (prior and (prior.tzinfo is None or
                                    (quoted_at == prior and price != previous.get("last_price"))))):
                 gap(rule, f"{rule.threshold_label}行情重复冲突或早于已处理快照")
                 continue
@@ -644,12 +648,8 @@ def _run_locked(
             if not math.isfinite(session_high) or not price <= session_high <= threshold:
                 gap(rule, "日内最高价缺失或与现价、涨停价不一致")
                 continue
-            last_quote_at = _parse_iso_datetime(previous.get("last_quote_at")) if same_trade_date else None
-            if last_quote_at is not None and last_quote_at.tzinfo is not None:
+            if prior is not None and prior.tzinfo is not None:
                 previous_high = previous.get("last_session_high")
-                if quoted_at < last_quote_at:
-                    gap(rule, "行情时间早于已处理快照")
-                    continue
                 # 同一交易日涨停价固定、累计日高不能降低；冲突不能清除炸板状态。
                 if threshold != previous.get("last_threshold"):
                     gap(rule, "同日涨停价与已处理快照不一致")
@@ -657,7 +657,7 @@ def _run_locked(
                 if previous_high is not None and session_high < previous_high:
                     gap(rule, "日内最高价低于已处理快照")
                     continue
-                if quoted_at == last_quote_at and (
+                if quoted_at == prior and (
                     price != previous.get("last_price")
                     or (previous_high is not None and session_high != previous_high)
                 ):

@@ -762,6 +762,32 @@ def test_failed_push_stays_pending_and_retries(tmp_path):
     assert len(pusher.messages) == 2
 
 
+def test_out_of_order_quote_keeps_pending_retry_and_last_decision(tmp_path):
+    db = _calendar(tmp_path)
+    path = tmp_path / "state.json"
+    reg, pusher = _Registry(price=1571), _Pusher(succeed=False)
+    now = datetime(2026, 8, 3, 10, 0, tzinfo=TZ)
+    first = _run(reg, pusher, path, db, now)
+    assert first["status"] == "push_failed"
+    before = json.loads(path.read_text())
+
+    reg.price = 1575
+    reg.quote_overrides = {BREACH_RULE.code: {"quote_time": "09:59:00"}}
+    pusher.succeed = True
+    retry = _run(reg, pusher, path, db, now + timedelta(minutes=3))
+    assert retry["status"] == "source_failed" and retry["events"] == []
+    assert retry["pushed"] and retry["pending_count"] == 0
+    after = json.loads(path.read_text())
+    assert after["rules"] == before["rules"]
+    assert after["sent_event_ids"] == [first["events"][0]["event_id"]]
+    assert after["rule_health"][BREACH_RULE.rule_id]["last_result"] == "quote_gap"
+
+    reg.quote_overrides = {}
+    reg.price = 1571
+    assert not _run(reg, pusher, path, db, now + timedelta(minutes=6))["events"]
+    assert len(pusher.messages) == 2
+
+
 def test_pending_delivery_retries_even_when_next_quote_fetch_fails(tmp_path):
     db_path = _calendar(tmp_path)
     state_path = tmp_path / "state.json"
