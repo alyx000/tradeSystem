@@ -11,6 +11,7 @@ from ..data.calendar import TZ, local, sql_stamp, stamp
 from ..data.sources import INVALID
 from ..reports import archive
 from ..strategies.scanners import require
+from ..strategies.selection import RULE, gate_at
 from . import store
 
 
@@ -98,14 +99,23 @@ def highs(m, day, path, at):
                 price=bar.close,
             )
         )
-    return (
-        "partial",
-        hits,
-        {
-            "reason": "核对当日命中及复权数据，未重建上市以来完整历史",
-            "source_sha256": archive.sha(raw),
-        },
-    )
+    details = {
+        "reason": "核对当日命中及复权数据，未重建上市以来完整历史",
+        "source_sha256": archive.sha(raw),
+    }
+    if (day, "new-high", "close") not in m.legacy_selection:
+        gate, info = gate_at(m, day, sql_stamp(doc["updated_at"]))
+        excluded = {}
+        selected = []
+        for row in hits:
+            code = row["code"]
+            if gate.excludes(code, row["name"]):
+                excluded[code] = gate.audit["excluded"][code[:6]]
+            else:
+                selected.append(row)
+        details.update(rule=f"adjusted-high-v1/{RULE}", selection_risk={**info, "excluded": excluded})
+        hits = selected
+    return "partial", hits, details
 
 
 def read(m, asof):

@@ -73,6 +73,7 @@ def _collect(source, db, days, names, asof):
     for span, (models, extra) in _spans(needed):
         with Market(source, span[0], span[-1]) as m:
             playback.require(m.days == span, "开放日历发生变化")
+            m.legacy_selection = frozenset(previous)
             for name in models:
                 model = strategy(name)
                 book = model.replay(m)

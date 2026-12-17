@@ -16,6 +16,10 @@ scripts/project-python -B scripts/main.py backtest inspect --strategy board-brea
 scripts/project-python -B scripts/main.py backtest run --strategy new-high --start 2026-12-01 --end 2026-12-11 --engine vectorbt --include-partial --input-by USER --no-push --json
 ```
 
+## 选股风险
+
+[八项策略的过滤时点与证据](../selection-risk.md#新入库的八项策略)适用于六项收盘复算、宽幅震荡和前复权历史新高。查批次规则的 `selection-risk-v1` 标记。已封存的旧版信号和相应原件不变。风险来源缺口与技术数据缺口分开核对。
+
 ## 每日更新
 
 沿用主项目工作日 23:20 七天横盘任务。原扫描收尾调用 `scorecard_after_close.py`，在成绩单锁下用 `--sync-signals` 导入新时槽，再从同一研究库事务读回计分。每次核对最近 36 个 SSE 开放日，刷新已到期反馈，**窗口外历史一直保留**。已封存时槽不重跑原适配器。同日 23:20 前手工同步留下的无可核名单时槽，在正式收尾时再核对。休眠、原进程被信号中止、错过时窗或计分失败都可能无更新，不补发消息。没有新增调度、业务库迁移、外网请求或 AI 调用。

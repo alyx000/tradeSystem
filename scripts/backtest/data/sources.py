@@ -54,6 +54,8 @@ class Sources:
         self.gaps = {}
         self._cache = {}
         self._minutes = {}
+        # 旧库升级须按原规则核验已经登记的名单。
+        self.legacy_selection = frozenset()
         self.db = None
 
     def __enter__(self):

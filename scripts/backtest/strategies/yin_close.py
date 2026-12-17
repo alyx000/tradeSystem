@@ -28,6 +28,7 @@ from ..data.point_in_time import completed_source
 from ..data.sources import cached
 from .post_sources import Archive, Item
 from .scanners import require
+from .selection import gate_at
 
 PULLBACK = 5
 CLOSE = ("yin-first", "yin-variant", "yin-doji")
@@ -450,6 +451,7 @@ def _track(m, day, stage):
     watch = {}
     broken = {}
     lost = 0
+    prior_risk = {}
     for idx, frame in enumerate([*reversed(history), None]):
         hits = {s: [] for s in CLOSE}
         current = frame.prices if frame else prices
@@ -463,12 +465,20 @@ def _track(m, day, stage):
                 broken.pop(code, None)
             lost += len(frame.uncertain)
             watch.update({k: (idx, v) for k, v in frame.seeds.items()})
+            # 不能在风险解除后用曾经被剔除的阴线或突破作锚。新出现的合格阴线仍可独立建池。
+            if (watch or broken) and (day, "course-yin-close", stage) not in m.legacy_selection:
+                gate, _ = gate_at(m, current.day, current.at)
+                for code in watch.keys() | broken.keys():
+                    if gate.excludes(code):
+                        watch.pop(code, None)
+                        broken.pop(code, None)
+                        prior_risk.setdefault(current.day, {})[code] = gate.audit["excluded"][code[:6]]
     gaps = []
     if len(history) < needed:
         gaps.append(f"仅复原连续 {len(history)} / {needed} 个前置观察日，断点前不计")
     if lost:
         gaps.append(f"{lost} 处个股证据不全")
-    return _archive(stage, prices, hits[stage], history[-1].prices.day, gaps)
+    return _archive(stage, prices, hits[stage], history[-1].prices.day, gaps, prior_risk=prior_risk)
 
 
 def replay(m, day, stage):

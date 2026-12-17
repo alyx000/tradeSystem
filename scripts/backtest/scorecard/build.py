@@ -269,6 +269,7 @@ def series(m, name, stage, book, asof, samples):
             if len(variants) > 1:
                 rule = (version or "").split("/")[-1]
                 title += " · " + {
+                    "selection-risk-v1": "已接入风险过滤",
                     "legacy-open": "旧版开盘",
                     "exclude_cutoff_limit_up_or_down": "剔除涨跌停",
                 }.get(rule, version[:6])

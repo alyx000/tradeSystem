@@ -18,6 +18,7 @@ from ..data.sources import INVALID
 from ..registry import Playback, Strategy
 from .post import _apply
 from .post_sources import Archive, Item
+from .selection import SCREENS, filter_archive
 
 BAD = (*INVALID, csv.Error, StopIteration)
 
@@ -333,6 +334,8 @@ def replay(m, *, name, stages, reader, folder):
                     book.batches.append(meta)
                     continue
                 require(archive.status in ("partial", "complete"))
+                if name in SCREENS and (day, name, stage) not in m.legacy_selection:
+                    archive = filter_archive(m, day, archive)
                 batch = Playback()
                 _apply(m, batch, meta, archive)
                 book.extend(batch)

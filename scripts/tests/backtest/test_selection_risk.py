@@ -1,0 +1,258 @@
+"""八项策略同一时点的风险证据、名单隔离和封存重放。"""
+
+import json
+
+import pytest
+from backtest.data.calendar import local
+from backtest.data.point_in_time import Market
+from backtest.registry import strategy
+from backtest.signals import playback, supplements
+from backtest.strategies.post_sources import Archive, Item
+from backtest.strategies.selection import RULE, SCREENS
+from services import selection_risk
+from services.new_high import renderer, service
+from services.selection_disclosures import HISTORY, RECENT
+
+from .conftest import DAYS, A, B
+from .test_scanners import D, save, wide
+from .test_signal_reader import sync, target  # noqa: F401 - 复用隔离信号库 fixture
+from .test_yin_close import T1, T2, T3, example, matches
+
+
+def notices(root, *events):
+    path = root / "data/reports/selection-risk/disclosures.json"
+    save(
+        path,
+        {
+            "checked_at": local(D, "23:20").isoformat(),
+            "errors": {},
+            "through": dict.fromkeys(HISTORY + RECENT, D),
+            "events": [
+                {
+                    "id": str(i),
+                    "code": code[:6],
+                    "title": title,
+                    "time": local(day, clock).isoformat(),
+                }
+                for i, (code, day, clock, title) in enumerate(events)
+            ],
+        },
+    )
+    return path
+
+
+CASE = "关于公司收到中国证监会立案告知书"
+WARNING = "关于公司股票可能被终止上市的公告"
+CLEAR = "关于撤销退市风险警示的公告"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "trend-breakout",
+        "weekly-dip",
+        "course-amp-close",
+        "limit-contraction-close",
+        "course-yin-pool",
+        "course-yin-close",
+        "tgb-wide-range",
+    ],
+)
+def test_registry_filters_before_signal_projection(source, name):
+    assert name in SCREENS
+    notices(source, (A, D, "20:00", CASE), (B, D, "20:00:01", CASE))
+    original = Archive(
+        "recomputed",
+        "v1",
+        "complete",
+        local(D, "20:00"),
+        [Item(A, "甲", "命中", "0"), Item(B, "乙", "命中", "1")],
+    )
+    model = strategy(name)
+    with Market(source, D, D) as market:
+        book = model.replay(market, reader=lambda *_: ("test", original))
+    assert {s.stage for s in book.signals} == set(model.stages)
+    assert {s.code for s in book.signals} == {B}
+    assert all(s.version.endswith(RULE) for s in book.signals)
+    assert all(r.selected for r in original.items)
+    assert all((r["code"] == A) == (r["role"] == "excluded") for r in book.population)
+    for batch in book.batches:
+        assert batch["candidates"] == batch["excluded"] == 1
+        assert set(batch["selection_risk"]["excluded"]) == {A}
+
+
+def test_wide_uses_verification_time_not_file_repair(source):
+    folder = wide(source)
+    raw = (folder / "candidates.csv").read_bytes()
+    notices(source, (A, D, "20:40", CASE))
+    with Market(source, D, D) as m:
+        assert [x.code for x in strategy("tgb-wide-range").replay(m).signals] == [A]
+    notices(source, (A, D, "20:38", CASE))
+    with Market(source, D, D) as m:
+        book = strategy("tgb-wide-range").replay(m)
+        assert not book.signals and book.batches[0]["verified"]
+        assert book.batches[0]["excluded"] == 1
+    assert (folder / "candidates.csv").read_bytes() == raw
+
+
+def test_yin_removed_seed_cannot_reenter_on_clear(source):
+    notices(source, (A, T1, "15:00", WARNING), (A, T2, "15:00", CLEAR))
+    with example(source) as m:
+        assert not matches(m, "course-yin-pool")
+        assert not matches(m)
+        assert any(
+            T1 in b.get("prior_risk", {})
+            for b in strategy("course-yin-close").replay(m).batches
+        )
+
+
+def test_doji_cannot_reuse_excluded_break(source):
+    notices(source, (A, T2, "15:00", WARNING), (A, T3, "15:00", CLEAR))
+    with example(source) as m:
+        assert matches(m, "course-yin-pool") == [(T1, "yin-pool", A)]
+        assert not matches(m)
+
+
+def high_file(source):
+    with Market(source, D, D) as m:
+        bar = m.daily(D, A)
+    row = {
+        "code": A,
+        "name": "甲",
+        "prev_high_date": DAYS[-2],
+        "adj_high": bar.high * bar.factor,
+        "prev_adj_high": 1,
+    }
+    report = {
+        "date": D,
+        "market_count": 2,
+        "new_high_count": 1,
+        "updated_at": D + " 12:30:00",
+        "source": {
+            "quote_source": "tushare:daily",
+            "adj_factor_source": "tushare:adj_factor",
+        },
+        "stocks": [row],
+        "sector_summary": [{"industry": "行业", "count": 1, "stocks": [row]}],
+    }
+    save(source / "data/reports/new-high" / (D + ".json"), report)
+    return report
+
+
+@pytest.mark.parametrize("observed,expected", [("20:30:00", 0), ("20:30:01", 1)])
+def test_all_eight_follow_sealed_kaipanla_without_cninfo(source, observed, expected):
+    from scripts.tests.test_kaipanla_risk import book, risk
+
+    prior = DAYS[-2]
+    stamp = f"{D}T{observed}+08:00"
+    risk.record(
+        source / "data/reports/kaipanla-daily/risk",
+        D,
+        stamp,
+        prior,
+        f"{D}|新加入预警|甲|{A[:6]}|ST\n{prior}|新移除预警|乙||ST",
+        "test",
+        book(source, prior),
+        counts=f"{D}:1/0,{prior}:0/1",
+    )
+    high_file(source)
+    original = Archive(
+        "recomputed", "v1", "complete", local(D, "20:30"), [Item(A, "甲", "命中", "0")]
+    )
+    with Market(source, D, D) as market:
+        for name in sorted(SCREENS):
+            result = strategy(name).replay(market, reader=lambda *_: ("test", original))
+            assert len(result.signals) == expected * len(strategy(name).stages)
+            for batch in result.batches:
+                info = batch["selection_risk"]
+                assert info["kaipanla_observed_at"] == (None if expected else stamp)
+                assert info["cninfo_status"] == "missing_data"
+                assert set(info["excluded"]) == (set() if expected else {A})
+        high = next(
+            b
+            for b in supplements.read(market, local(D, "23:20"))
+            if b["strategy"] == "new-high"
+        )
+        assert high["n"] == expected
+        assert high["selection_risk"]["kaipanla_observed_at"] == (
+            None if expected else stamp
+        )
+
+
+@pytest.mark.parametrize("clock,expected", [("20:30", 0), ("20:31", 1)])
+def test_high_uses_original_sqlite_time_and_preserves_raw_count(
+    source, monkeypatch, clock, expected
+):
+    doc = high_file(source)
+    path = notices(source, (A, D, clock, CASE))
+    monkeypatch.setattr(selection_risk, "PATH", path)
+    view = service.with_candidates(doc)
+    assert len(view["candidates"]) == view["candidate_count"] == expected
+    assert view["new_high_count"] == len(doc["stocks"]) == 1
+    assert (A in renderer.render_daily(view)) == bool(expected)
+    with Market(source, D, D) as m:
+        batch = next(
+            b
+            for b in supplements.read(m, local(D, "23:20"))
+            if b["strategy"] == "new-high"
+        )
+        assert batch["n"] == expected and batch["state"] == "partial"
+        assert batch["rule"].endswith(RULE)
+        assert len(batch["selection_risk"]["excluded"]) == 1 - expected
+
+
+def test_sync_seals_empty_risk_selection_and_preserves_original(request):
+    source, root = request.getfixturevalue("target")
+    wide(source)
+    high_file(source)
+    path = notices(source, (A, D, "19:00", CASE))
+    sync(source, root)
+    path.unlink()
+    with Market(source, D, D) as m:
+        before = playback.load(
+            m, ["tgb-wide-range", "new-high"], asof=local(D, "18:00")
+        )
+        for book in before.values():
+            assert not book.population and not book.signals
+            assert "selection_risk" not in book.batches[-1]
+            assert book.batches[-1].get("candidates") is None
+    assert sync(source, root)["signal_history"]["new_batches"] == 0
+    with Market(source, D, D) as m:
+        books = playback.load(m, ["tgb-wide-range", "new-high"], asof=local(D, "23:20"))
+        for book in books.values():
+            assert not book.signals
+            assert book.batches[-1]["verified"] and book.batches[-1]["candidates"] == 0
+            assert A in book.batches[-1]["selection_risk"]["excluded"]
+    assert (
+        len(
+            json.loads((root.parent / "new-high" / (D + ".json")).read_text())["stocks"]
+        )
+        == 1
+    )
+
+
+def test_subsecond_alert_cutoff_and_source_isolation(source, tmp_path, monkeypatch):
+    from backtest.strategies.selection import gate_at
+
+    other = tmp_path / "external"
+    path = notices(other, (B, D, "08:00", CASE))
+    monkeypatch.setattr(selection_risk, "PATH", path)
+    notices(source, (A, D, "20:30:00.250", CASE))
+    with Market(source, D, D) as m:
+        early, _ = gate_at(m, D, local(D, "20:30:00.249"))
+        release, _ = gate_at(m, D, local(D, "20:30:00.250"))
+        assert not early.excludes(A)
+        assert release.excludes(A) and not release.excludes(B)
+        with pytest.raises(ValueError, match="跨日"):
+            gate_at(m, D, local(T1, "20:30"))
+
+
+def test_legacy_replay_hides_reasons_before_publication(source):
+    wide(source)
+    notices(source, (A, D, "19:00", CASE))
+    with Market(source, D, D) as m:
+        early = playback.load(m, ["tgb-wide-range"], asof=local(D, "18:00"))
+        book = early["tgb-wide-range"]
+        assert book.batches[0]["status"] == "unverified"
+        assert "selection_risk" not in book.batches[0]
+        assert not book.population and not book.signals

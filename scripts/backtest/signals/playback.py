@@ -121,6 +121,12 @@ def _signal(b, r):
     return signal
 
 
+def _not_yet_available(batch):
+    # 未到发布时点，候选数和排除原因也可能透露未来信息。
+    identity = {k: batch.get(k) for k in ("strategy", "stage", "day", "batch")}
+    return {**identity, "status": "unverified", "verified": False, "reason": "晚于回测截止时点"}
+
+
 def _restore(m, b, book, asof):
     proof = b["playback"]
     day = b["day"]
@@ -152,9 +158,7 @@ def _restore(m, b, book, asof):
             and stamp(x["available_at"]).date().isoformat() == day
         )
         if stamp(x["available_at"]) > asof:
-            book.batches.append(
-                dict(x, status="unverified", verified=False, reason="晚于回测截止时点")
-            )
+            book.batches.append(_not_yet_available(x))
             return
         picks = [_signal(b, r) for r in b["rows"]]
         require(all(s.available_at == stamp(x["available_at"]) for s in picks))
@@ -164,6 +168,9 @@ def _restore(m, b, book, asof):
         book.signals.extend(picks)
     else:
         require(not any(v.get("verified") for v in entries))
+        if any(v.get("available_at") and stamp(v["available_at"]) > asof for v in entries):
+            book.batches.extend(_not_yet_available(v) for v in entries)
+            return
     book.batches.extend(v for v in entries if m.start <= v["day"] <= m.end)
     book.matches.extend(proof["matches"])
     book.population.extend(proof["population"])
@@ -228,7 +235,15 @@ def load(m, names, *, asof=None, db=None):
             "不存在，请先执行标准 --sync-signals",
         )
         m.signal_source = "legacy_archives"
-        return {name: strategy(name).replay(m) for name in names}
+        books = {name: strategy(name).replay(m) for name in names}
+        for book in books.values():
+            late = {b["batch"] for b in book.batches
+                    if b.get("selection_risk") and stamp(b["available_at"]) > cutoff}
+            if late:
+                book.batches = [_not_yet_available(b) if b["batch"] in late else b for b in book.batches]
+                book.population = [r for r in book.population if r["batch"] not in late]
+                book.signals = [s for s in book.signals if s.batch not in late]
+        return books
     try:
         if db is not None:
             return read(db, m, names, cutoff)
@@ -262,8 +277,11 @@ def supplemental(m, b, book, asof):
         + [bar.available for bar in bars.values()]
     )
     if made > asof or made.date().isoformat() != day:
-        meta.update(status="unverified", reason="晚于回测截止时点")
+        book.batches[-1] = _not_yet_available(b)
         return
+    if "selection_risk" in b:
+        meta["selection_risk"] = b["selection_risk"]
+        meta["excluded"] = len(b["selection_risk"]["excluded"])
     view = m.asof(made)
     for r in b["rows"]:
         code = r["code"]
