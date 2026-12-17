@@ -159,12 +159,13 @@ export default function IngestWorkbench() {
   })
 
   const rerunInterfaceMutation = useMutation({
-    mutationFn: (name: string) => api.runIngestInterface({ name, date, input_by: 'web' }),
-    onSuccess: (result: IngestRunInterfaceResult) => {
+    mutationFn: ({ name, date }: { name: string; date: string }) =>
+      api.runIngestInterface({ name, date, input_by: 'web' }),
+    onSuccess: (result: IngestRunInterfaceResult, request) => {
       setError(null)
       const meta = interfaceMap.get(result.name)
       setFeedback(
-        `已重跑接口：${result.run.interface_label || shortInterfaceMeaning(result.name, meta?.notes)}（${result.name}），状态 ${result.run.status_label || statusLabel(result.run.status)}`
+        `已重跑接口（${request.date}）${result.run.interface_label || shortInterfaceMeaning(result.name, meta?.notes)}（${result.name}），状态 ${result.run.status_label || statusLabel(result.run.status)}`
       )
       queryClient.invalidateQueries({ queryKey: ['ingest-operations'] })
       queryClient.invalidateQueries({ queryKey: ['ingest-inspect'] })
@@ -637,13 +638,14 @@ export default function IngestWorkbench() {
                       {item.interface_label || shortInterfaceMeaning(item.interface_name, interfaceMap.get(item.interface_name || '')?.notes)}
                     </div>
                     <div className="text-xs text-gray-500 mt-0.5">{item.interface_name}</div>
-                    <span className="text-gray-500">{item.biz_date}</span>
+                    <span className="text-gray-500">{item.biz_date || '业务日期缺失'}</span>
                     <span className="text-orange-600 ml-2">× {item.error_count}</span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => item.interface_name && rerunInterfaceMutation.mutate(item.interface_name)}
-                    disabled={!item.interface_name || rerunInterfaceMutation.isPending}
+                    onClick={() => item.interface_name && item.biz_date &&
+                      rerunInterfaceMutation.mutate({ name: item.interface_name, date: item.biz_date })}
+                    disabled={!item.interface_name || !item.biz_date || rerunInterfaceMutation.isPending}
                     className="shrink-0 text-xs rounded border border-orange-300 px-2.5 py-1 text-orange-700 hover:bg-orange-50 disabled:opacity-50"
                   >
                     {rerunInterfaceMutation.isPending ? '重跑中...' : '重跑接口'}
@@ -795,7 +797,7 @@ export default function IngestWorkbench() {
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => item.interface_name && rerunInterfaceMutation.mutate(item.interface_name)}
+                          onClick={() => item.interface_name && rerunInterfaceMutation.mutate({ name: item.interface_name, date })}
                           disabled={!item.interface_name || rerunInterfaceMutation.isPending}
                           className="text-xs rounded border border-red-300 px-2.5 py-1 text-red-700 hover:bg-red-50 disabled:opacity-50"
                         >

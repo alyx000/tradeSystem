@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { api } from '../lib/api'
 import IngestWorkbench from '../pages/IngestWorkbench'
 
 function LocationProbe() {
@@ -285,6 +286,35 @@ describe('IngestWorkbench', () => {
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }))
     expect(screen.queryByText(/当前仅查看接口/)).not.toBeInTheDocument()
     expect(screen.getByTestId('location-probe')).not.toHaveTextContent('interface=anns_d')
+  })
+
+  it('按重试行的业务日期发送请求，不使用页面查询日期', async () => {
+    renderPage('/ingest?date=2026-04-08')
+    const row = (await screen.findByText('daily_basic')).parentElement!.parentElement!
+    fireEvent.click(within(row).getByRole('button', { name: '重跑接口' }))
+    const feedback = await screen.findByText(/已重跑接口/)
+    const requests = vi.mocked(fetch).mock.calls.filter(([url]) =>
+      String(url).endsWith('/api/ingest/run-interface')
+    )
+    expect(requests).toHaveLength(1)
+    expect(JSON.parse(String(requests[0][1]?.body))).toEqual({
+      name: 'daily_basic', date: '2026-04-05', input_by: 'web',
+    })
+    expect(feedback).toHaveTextContent('2026-04-05')
+    expect(screen.getByLabelText('日期')).toHaveValue('2026-04-08')
+  })
+
+  it('重试行缺少业务日期时禁用重跑', async () => {
+    const summary = vi.spyOn(api, 'getIngestRetrySummary').mockResolvedValue({
+      retryable_count: 1, groups: [{ interface_name: 'daily_basic', biz_date: null, error_count: 1 }],
+    })
+    try {
+      renderPage('/ingest?date=2026-04-08')
+      const row = (await screen.findByText('daily_basic')).parentElement!.parentElement!
+      expect(within(row).getByRole('button', { name: '重跑接口' })).toBeDisabled()
+    } finally {
+      summary.mockRestore()
+    }
   })
 
   it('runs stage and single interface', async () => {
