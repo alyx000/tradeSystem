@@ -388,7 +388,7 @@ class IngestService:
     ) -> dict[str, Any]:
         retryables = self._list_retryable_groups(interface_name=interface_name, stage=stage)
         retryable_count = sum(item["error_count"] for item in retryables)
-        failed_interface_count = len(retryables)
+        failed_interface_count = len({item["interface_name"] for item in retryables})
         return {
             "interface_name": interface_name,
             "stage": stage,

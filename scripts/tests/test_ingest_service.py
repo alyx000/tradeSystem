@@ -301,6 +301,30 @@ def test_retry_summary_only_counts_unresolved_retryable_errors(tmp_path):
     assert summary["groups"][0]["stage_label"] == "盘后扩展"
 
 
+def test_retry_summary_counts_distinct_interfaces_across_dates(tmp_path):
+    results = {
+        method: DataResult(data=None, source="fake", error="network timeout")
+        for method in ("get_margin_data", "get_block_trade")
+    }
+    registry = _FakeRegistry(_FakeProvider(set(results), results))
+    service = IngestService(str(tmp_path / "test.db"), registry=registry)
+    for day in ("2026-04-02", "2026-04-03", "2026-04-03"):
+        service.execute_interface("margin", day, input_by="test")
+    service.execute_interface("block_trade", "2026-04-03", input_by="test")
+
+    summary = service.retry_summary()
+    assert summary["failed_interface_count"] == 2
+    assert summary["retryable_count"] == 4
+    assert len(summary["groups"]) == 3
+
+    filtered = service.retry_summary(interface_name="margin", stage="post_extended")
+    assert filtered["failed_interface_count"] == 1
+    assert filtered["retryable_count"] == 3
+    assert [(g["biz_date"], g["error_count"]) for g in filtered["groups"]] == [
+        ("2026-04-03", 2), ("2026-04-02", 1)
+    ]
+
+
 def test_retry_unresolved_groups_reruns_and_resolves_errors(tmp_path):
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
