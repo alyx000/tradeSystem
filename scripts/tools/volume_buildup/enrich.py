@@ -214,7 +214,14 @@ def build(run,input_by):
     u=u[~u.ts_code.str.startswith(('200','201','900'))&~u.name.str.contains('ST|退',case=False)&~u.ts_code.isin({x['ts_code'] for x in st})]
     identities=u.set_index('ts_code').to_dict('index'); inds=pkl(run/'industries.pkl')
     from .screen_v2 import scan
+    from tools.volume_buildup_recent import observation_risk
+    risk = observation_risk(r["date"])
     strict, v2states=scan(run,r)
+    strict = risk.keep(strict)
+    for state in v2states:
+        for stage in ("A", "B"):
+            if state[stage] == "matched" and risk.excludes(state["code"], state.get("name")):
+                state[stage] = "选股风险过滤"
     dump(out/'v2-screen.json',v2states)
     strict_keys={(x['code'],x['stage']) for x in strict}
     state_map={x['code']:x for x in v2states}
@@ -280,7 +287,7 @@ def build(run,input_by):
     introduced=[x for x in strict if (x['code'],x['stage']) not in oldkeys]
     result=dict(date=T,input_by=input_by,rule_version=VERSION,status='partial',parameters=dict(buildup_min_ratio=2.0,close_above_ma20=False,ma20_rising=False,base_rule='v1',macd_filter=False),
         definition='v1的A/B全部原条件上，仅增加堆量段均量≥2倍；MA20位置与方向仅展示，不筛除。不限制候选数，不以MACD或排名筛除。',
-        counts={s:sum(x['stage']==s for x in strict) for s in ('A','B')},base_counts=r['counts'],candidates=strict,threshold_excluded=removed,threshold_introduced=introduced,
+        counts={s:sum(x['stage']==s for x in strict) for s in ('A','B')},base_counts=r['counts'],selection_risk=risk.audit,candidates=strict,threshold_excluded=removed,threshold_introduced=introduced,
         sectors=sectors,peers=rows,changes=changes,base_comparison=read(run/'comparison.json'),base_coverage=r['coverage'],base_exclusions=r['exclusions'],
         source_sha256=sources,script_sha256=sha(__file__),peer_scope='当日申万二级成分∩沪深北非ST A股；当前快照回看，非历史指数回放。排行同分同名次，分母为该指标可核验样本；同时列同板型20日排名。',
         gap_notes=['申万三级接口未提供，不根据公司名称猜细分业务','官方sector_increment为'+block.get('status','missing-data')+'，未用于判定板块量能支持；成交额比较为本报告明确口径的成分重算','前排/龙头身份及题材催化未核验','筛选与新增阈值均未回测，不作买卖建议'],

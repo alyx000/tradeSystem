@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 
 import pandas as pd
-from tools.volume_buildup_recent import read, sha
+from tools.volume_buildup_recent import observation_risk, read, sha
 
 VERSION = "post-limit-contraction-2026-12-13"
 UNKNOWN = {"missing_data", "missing_limit"}
@@ -120,6 +120,7 @@ def scan_day(days, daily, states, limits):
             ups[code][d] = r.get("up_limit")
             if d == day:
                 floors[code] = r.get("down_limit")
+    risk = observation_risk(day)
     results, hits = {}, {}
     for stock in states:
         code = stock["code"]
@@ -128,6 +129,8 @@ def scan_day(days, daily, states, limits):
         if code in results:
             raise ValueError("C 组身份重复")
         state, event = classify(days, quotes[code], ups[code], floors.get(code))
+        if state not in UNKNOWN and state != "limit_down" and risk.excludes(code, stock.get("name")):
+            state, event = "selection_risk", None
         results[code] = state
         if event:
             hits[code] = dict(event, code=code, name=stock["name"])
@@ -197,7 +200,7 @@ def summarize(days, scans):
         row = {"code": code, "events": history, "state": state}
         if state in UNKNOWN or code not in states:
             pending.append(row)
-        elif state == "limit_down":
+        elif state in ("limit_down", "selection_risk"):
             excluded.append(row)
         else:
             rows.append(row)
@@ -314,10 +317,13 @@ def report(group):
             lines.append(f"{day[5:]}　{total - len(block['unknown'])}/{total} 只。  ")
     for key, label in [
         ("pending", "历史出现，今日待核"),
-        ("excluded", "历史出现，今日收盘跌停排除"),
     ]:
         if group[key]:
             lines.append(label + "　" + "、".join(r["code"] for r in group[key]))
+    for state, label in [("limit_down", "今日收盘跌停排除"), ("selection_risk", "选股风险排除")]:
+        codes = [r["code"] for r in group["excluded"] if r["state"] == state]
+        if codes:
+            lines.append("历史出现，" + label + "　" + "、".join(codes))
     if "history" in group:
         lines.extend(
             [

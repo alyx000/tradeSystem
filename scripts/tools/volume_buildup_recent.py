@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import sqlite3
+import sys
 from decimal import Decimal
 from pathlib import Path
 
@@ -21,6 +22,8 @@ import re
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT / "scripts"))
 BASE_VERSION = 'v2-volume-2026-11-02'
 
 
@@ -301,11 +304,33 @@ def combine(days, scans, gaps, daily, opened):
                 rows=rows, daily_coverage={d:dict(status=s['status'], coverage=s['base_coverage'], exclusions=s['base_exclusions'], uncomputed_A=s.get('uncomputed_A',[]), uncomputed_B=s.get('uncomputed_B',[])) for d,s in scans.items()})
 
 
+def observation_risk(day):
+    """Bind each session to the scheduled Shanghai cutoff, including on send.
+
+    Read the sources again so changes to the underlying evidence still block
+    delivery. SelectionRisk also caps the cutoff at now for early previews.
+    """
+    from services.selection_risk import SelectionRisk
+    return SelectionRisk(day, cutoff="21:35:00")
+
+
+def filter_prior_hits(day, scan):
+    """先核对原技术命中，再按发生日判断历史资格。观察日仍对全部候选复核。"""
+    gate = observation_risk(day)
+    return dict(scan, candidates=gate.keep(scan["candidates"]), prior_risk={
+        "cutoff": gate.audit.get("selection_cutoff"),
+        "status": gate.audit["status"],
+        "excluded": gate.audit["excluded"],
+    })
+
+
 def final_universe(result, daily, down_limits):
     """Apply the user's final filters to current AND historical observations."""
     target=result['date']
     today=daily[daily.trade_date==target]
     quotes={code:group.to_dict('records') for code,group in today.groupby('ts_code')}
+    risk = observation_risk(target)
+    risk_excluded = []
     kept,beijing,down,pending=[],[],[],[]
     for row in result['rows']:
         code=row['code'];number=code.split('.')[0]
@@ -326,14 +351,18 @@ def final_universe(result, daily, down_limits):
             down.append(row)
         else:
             row['limit_down_check']=dict(evidence,status='clear')
-            kept.append(row)
+            if risk.excludes(code, row.get("name")):
+                risk_excluded.append(row)
+            else:
+                kept.append(row)
+    result.update(selection_risk=risk.audit, excluded_risk=risk_excluded)
     result.update(rows=kept,excluded_beijing=beijing,excluded_limit_down=down,pending_limit_down=pending)
     counts=result['counts'];counts['before_final_filter_observed']=counts['union_observed']
     counts.update(union_observed=len(kept),current_A=sum('A' in x['current_stages'] for x in kept),
                   current_B=sum('B' in x['current_stages'] for x in kept),
                   historical_only_observed=sum(not x['current_stages'] for x in kept),
                   current_unknown_observed=sum(x['current_status']=='当前待核验' for x in kept),
-                  excluded_beijing=len(beijing),excluded_limit_down=len(down),pending_limit_down=len(pending))
+                  excluded_risk=len(risk_excluded),excluded_beijing=len(beijing),excluded_limit_down=len(down),pending_limit_down=len(pending))
     if pending:result['status']='partial'
     return result
 
@@ -419,6 +448,8 @@ def prepare(run, r, input_by, base_report=None, db_path=None):
         try:
             archive = load_archive(run.parent/day)
             local_scan = replay(archive)
+            if day != run.name:
+                local_scan = filter_prior_hits(day, local_scan)
             local_sources = {}
             # A changed shared source is rejected by load_archive rather than silently rebound.
             for path, digest in archive['sources'].items():
@@ -438,6 +469,9 @@ def prepare(run, r, input_by, base_report=None, db_path=None):
             gaps.append(dict(date=day, reason='source_failed', detail=str(exc)))
     assert latest is not None and latest['report'] == r, 'current_report_binding_mismatch'
     result = combine(days, scans, gaps, latest['daily'], opened)
+    result["prior_selection_risk"] = {
+        day: scan["prior_risk"] for day, scan in scans.items() if day != run.name
+    }
     result.update(input_by=input_by, sources=sources,
                   program_sha256=sha(__file__), calendar_open_days=opened,
                   current_rule_exclusions=scans[run.name]['states'])

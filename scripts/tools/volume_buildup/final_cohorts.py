@@ -90,7 +90,7 @@ def snapshot(result):
     return dict(date=day, signals=signals,
                 states={r['code']: r for r in result['current_rule_exclusions']},
                 pending={r['code'] for r in result['pending_limit_down']},
-                excluded={r['code'] for k in ('excluded_beijing', 'excluded_limit_down') for r in result[k]})
+                excluded={r['code'] for k in ('excluded_beijing', 'excluded_limit_down', 'excluded_risk') for r in result.get(k, [])})
 
 
 def membership(sample, stage, code):

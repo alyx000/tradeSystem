@@ -34,6 +34,8 @@ def main(run,input_by):
         day=path.stem[len('limits-'):]
         for x in pickle.loads(path.read_bytes()):limitmap[(day,x['ts_code'])]=x.get('up_limit')
     expected=set()
+    from tools.volume_buildup_recent import observation_risk
+    risk = observation_risk(r['date'])
     for row in fs[~fs.A.isin(invalid)].itertuples():
         g=gs[row.code];px=g[['open','close','low']].mul(g.adj_factor/g.adj_factor.iloc[-1],axis=0);vol=g.vol.tolist();n=len(g)
         def segment(end,length):
@@ -48,7 +50,8 @@ def main(run,input_by):
             if up is None or not math.isfinite(up) or up<=0 or close>up+.005:return None
             return bool(abs(close-up)<1e-8)
         flags=[flag(i) for i in range(n-10,n)]
-        if segment(n,3) and all(x is False for x in flags):expected.add((row.code,'A'))
+        if segment(n,3) and all(x is False for x in flags) and not risk.excludes(row.code, row.name):
+            expected.add((row.code,'A'))
         bf=[flag(i) for i in range(n-6,n)]
         if any(x is None for x in bf) or not any(bf) or bf[-1]:continue
         L=n-6+max(i for i,v in enumerate(bf) if v)
@@ -56,8 +59,11 @@ def main(run,input_by):
         if pre:
             ln,(start,ratio)=pre;event=statistics.mean(vol[start:L+1]);post=vol[L+1:]
             if statistics.mean(post)<=.7*event and vol[-1]<=.7*event and px.close.iloc[-1]<px.close.iloc[L] and not (px.low.iloc[L+1:]<px.low.iloc[start]-1e-10).any():
+                if risk.excludes(row.code, row.name):
+                    continue
                 expected.add((row.code,'B'))
                 candidate=next(x for x in r['candidates'] if x['code']==row.code and x['stage']=='B');assert candidate['length']==ln;near(candidate['volume_ratio'],ratio)
+    assert risk.audit["excluded"] == r["selection_risk"]["excluded"], "选股风险剔除依据已变化"
     assert actual==expected,(actual-expected,expected-actual)
     peers={x['code']:x for x in r['peers']};assert len(peers)==len(r['peers'])
     for x in r['peers']:
