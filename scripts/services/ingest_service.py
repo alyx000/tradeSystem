@@ -404,7 +404,10 @@ class IngestService:
                 failed_interface_count=failed_interface_count,
                 total_failures=retryable_count,
             ),
-            "groups": retryables,
+            "groups": [
+                {key: value for key, value in group.items() if key != "max_error_id"}
+                for group in retryables
+            ],
         }
 
     def _list_retryable_groups(
@@ -424,7 +427,7 @@ class IngestService:
                 params.append(stage)
             rows = conn.execute(
                 f"""
-                SELECT interface_name, biz_date, stage, COUNT(*) AS error_count
+                SELECT interface_name, biz_date, stage, COUNT(*) AS error_count, MAX(id) AS max_error_id
                 FROM ingest_errors
                 WHERE {where}
                 GROUP BY interface_name, biz_date, stage
@@ -434,7 +437,10 @@ class IngestService:
             ).fetchall()
         return [self._enrich_retry_group(dict(row)) for row in rows if get_interface(row["interface_name"])]
 
-    def _resolve_retryable_errors(self, *, interface_name: str, target_date: str, stage: str | None) -> int:
+    def _resolve_retryable_errors(
+        self, *, interface_name: str, target_date: str, stage: str, max_error_id: int
+    ) -> int:
+        # 只关闭选组时已存在的错误，避免把重试期间同组新增的失败也标成已恢复。
         with get_db(self.db_path) as conn:
             migrate(conn)
             cursor = conn.execute(
@@ -445,9 +451,10 @@ class IngestService:
                   AND biz_date = ?
                   AND retryable = 1
                   AND resolved_at IS NULL
-                  AND (? IS NULL OR stage = ?)
+                  AND stage = ?
+                  AND id <= ?
                 """,
-                (interface_name, target_date, stage, stage),
+                (interface_name, target_date, stage, max_error_id),
             )
         return int(cursor.rowcount or 0)
 
@@ -480,7 +487,8 @@ class IngestService:
                     resolved_errors += self._resolve_retryable_errors(
                         interface_name=interface_name,
                         target_date=target_date,
-                        stage=group.get("stage"),
+                        stage=group["stage"],
+                        max_error_id=group["max_error_id"],
                     )
         return {
             "requested_groups": len(selected),
