@@ -74,7 +74,7 @@ MODELS = (
     ),
     (
         "course-yin-break",
-        "课程三 · 大阴线首次收盘突破",
+        "涨停次日放量大阴线突破 · 收盘首次突破最高价",
         "yin-break",
         "breakouts",
         "breakout_count",
@@ -82,7 +82,7 @@ MODELS = (
     ),
     (
         "course-yin-live",
-        "课程三 · 盘中突破待确认",
+        "涨停次日放量大阴线突破 · 盘中突破最高价（待收盘确认）",
         "yin-break",
         "breakouts",
         "breakout_count",
@@ -90,7 +90,7 @@ MODELS = (
     ),
     (
         "course-yin-variant",
-        "课程三 · 次日反包变体",
+        "涨停次日放量大阴线突破 · 次日反包",
         "yin-break",
         "variants",
         "variant_hit_count",
@@ -98,7 +98,7 @@ MODELS = (
     ),
     (
         "course-yin-doji",
-        "课程三 · 突破后缩量十字星",
+        "涨停次日放量大阴线突破 · 突破后缩量十字星",
         "yin-break",
         "pullback_dojis",
         "pullback_doji_count",

@@ -46,6 +46,7 @@ docs/*
 !docs/intraday-price-rules.md
 !docs/intraday-events.md
 !docs/shape-pilot.md
+!docs/shape-review.md
 !docs/selection-risk.md
 !docs/opening-environment.md
 !docs/strong-stock-feedback.md

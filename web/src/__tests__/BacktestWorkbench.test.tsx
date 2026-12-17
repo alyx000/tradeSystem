@@ -339,7 +339,7 @@ describe('本地回测工作台', () => {
       ...strategies,
       {
         name: 'course-yin-close',
-        title: '课程三 · 首次突破及变体收盘复算',
+        title: '涨停次日放量大阴线突破 · 突破、反包与回踩复算',
         version: '1',
         stages: ['yin-first', 'yin-doji'],
       },
@@ -366,18 +366,18 @@ describe('本地回测工作台', () => {
     }
     fireEvent.change(search, { target: { value: 'yin-first' } })
     expect(f.queryByLabelText('每日最票候选稿')).toBeNull()
-    fireEvent.click(f.getByLabelText('课程三 · 首次突破及变体收盘复算'))
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 突破、反包与回踩复算'))
     fireEvent.change(search, { target: { value: '' } })
     expect(f.getByLabelText('断板反包')).toBeChecked()
-    const first = f.getByLabelText('课程三 · 首次收盘突破复算')
+    const first = f.getByLabelText('涨停次日放量大阴线突破 · 收盘首次突破最高价复算')
     fireEvent.click(first)
     expect(f.getByText(/时段不匹配，未纳入.*断板反包/)).toBeInTheDocument()
-    expect(f.getByText(/生效时段.*首次收盘突破复算/)).toBeInTheDocument()
-    fireEvent.click(f.getByLabelText('课程三 · 首次突破及变体收盘复算'))
+    expect(f.getByText(/生效时段.*收盘首次突破最高价复算/)).toBeInTheDocument()
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 突破、反包与回踩复算'))
     expect(f.queryByText(/时段不匹配/)).toBeNull()
-    fireEvent.click(f.getByLabelText('课程三 · 首次突破及变体收盘复算'))
-    expect(f.getByLabelText('课程三 · 首次收盘突破复算')).not.toBeChecked()
-    fireEvent.click(f.getByLabelText('课程三 · 首次收盘突破复算'))
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 突破、反包与回踩复算'))
+    expect(f.getByLabelText('涨停次日放量大阴线突破 · 收盘首次突破最高价复算')).not.toBeChecked()
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 收盘首次突破最高价复算'))
     fireEvent.click(f.getByLabelText(/纳入部分批次/))
     fireEvent.click(f.getByRole('button', { name: '运行并归档' }))
     await waitFor(() =>

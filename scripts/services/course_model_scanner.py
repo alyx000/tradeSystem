@@ -63,7 +63,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARCHIVE_ROOT = REPO_ROOT / "data" / "reports" / "course-models"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-VALID_MODELS = ("macd-cyq", "amp-20cm", "macd-cyq-intraday")
+VALID_MODELS = ("macd-cyq", "amp-20cm", "macd-cyq-intraday", "yin-break")
 
 
 def _fmt_iso_date(raw: Any) -> str:
@@ -213,10 +213,18 @@ def _quotes_by_code(records, day, *, kind="daily"):
         if not isinstance(row, dict):
             continue
         code = _norm_ts_code(row.get("ts_code") or row.get("code"))
-        conflict = code in seen or _norm_ts_code(row.get("code", code)) != code
-        seen.add(code)
+        alt = _norm_ts_code(row.get("code", code))
+        conflict = code in seen or (alt and alt != code) or (alt and alt in seen)
+        if code:
+            seen.add(code)
+        if alt:
+            seen.add(alt)
         if conflict:
-            out.pop(code, None)
+            # 交叉代码冲突时同时隔离双方身份，防止坏行污染已有正常记录
+            if code:
+                out.pop(code, None)
+            if alt:
+                out.pop(alt, None)
             continue
         if not code or (kind != "live" and _fmt_iso_date(row.get("trade_date")) != day):
             continue
@@ -248,7 +256,10 @@ def _valid_list(result, day):
 
 
 def _streak(item):
-    n = _safe_float(item.get("limit_times"))
+    raw = item.get("limit_times")
+    if isinstance(raw, bool):
+        return None
+    n = _safe_float(raw)
     return int(n) if item.get("limit_times_verified", True) and n and n > 0 and n.is_integer() else None
 
 

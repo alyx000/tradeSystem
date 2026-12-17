@@ -13,6 +13,9 @@
   scripts/project-python scripts/tools/course_models.py macd-cyq-intraday --slot 0935 --mode live
   scripts/project-python scripts/tools/course_models.py macd-cyq-intraday --slot 1400 --date 2026-12-11 --mode post
 
+  # 涨停次日放量大阴线突破
+  scripts/project-python scripts/tools/course_models.py yin-break --date 2026-12-16
+
   # 只读查看本地归档
   scripts/project-python scripts/tools/course_models.py show macd-cyq --date 2026-12-11
   scripts/project-python scripts/tools/course_models.py show macd-cyq-intraday --date 2026-12-11 --slot 1400
@@ -58,6 +61,13 @@ from services.course_model_scanner import (
     scan_macd_cyq_intraday,
     scan_macd_cyq_limit_up,
 )
+from services.course_model_yin_break import (
+    backtest_yin_break,
+    render_yin_break_backtest_markdown,
+    render_yin_break_markdown,
+    scan_yin_break,
+    validate_yin_params,
+)
 from utils.course_models import (
     DEFAULT_DIF_LOOKBACK,
     DEFAULT_INTRADAY_STOP_DROP_PCT,
@@ -65,6 +75,12 @@ from utils.course_models import (
     DEFAULT_MAX_DROP_20CM,
     DEFAULT_MIN_AMPLITUDE_20CM,
     DEFAULT_MIN_PROFIT_RATIO,
+    DEFAULT_YIN_MAX_LIMIT_TIMES,
+    DEFAULT_YIN_MAX_MV_BILLION,
+    DEFAULT_YIN_MIN_BODY_PCT,
+    DEFAULT_YIN_MIN_BREAK_PCT,
+    DEFAULT_YIN_MIN_VOL_RATIO,
+    DEFAULT_YIN_WATCH_DAYS,
     VALID_INTRADAY_SLOTS,
 )
 from utils.network_env import without_standard_http_proxy
@@ -110,7 +126,7 @@ def _init_sina_provider() -> SinaProvider:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="鞠磊 20250506 线下课第一期只读扫描工具（模式一 MACD+CYQ 涨停 / 模式二 20cm 高振幅）"
+        description="鞠磊涨停形态扫描（MACD＋筹码涨停 / 20cm 高振幅 / 涨停次日放量大阴线突破）"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -158,9 +174,25 @@ def build_parser() -> argparse.ArgumentParser:
     p1i.add_argument("--archive-root", default=str(DEFAULT_ARCHIVE_ROOT), help="归档根目录")
     p1i.add_argument("--json", action="store_true", help="以 JSON 格式输出")
 
+    # 涨停次日放量大阴线突破 + 次日反包变体
+    p3 = sub.add_parser("yin-break", help="涨停次日放量大阴线突破，跟踪首次收盘突破及次日反包")
+    p3.add_argument("--date", default=None, help="目标交易日 YYYY-MM-DD（默认今日）")
+    p3.add_argument("--mode", choices=("post", "live"), default="post", help="post=盘后日线(默认)，live=盘中新浪实时快照")
+    p3.add_argument("--watch-days", type=int, default=DEFAULT_YIN_WATCH_DAYS, help="等待首次收盘突破阴线最高价的交易日数（默认 40）")
+    p3.add_argument("--min-limit-times", type=int, default=1, help="前置连板下限（默认 1，设为 2 可只看 2~3 板）")
+    p3.add_argument("--max-limit-times", type=int, default=DEFAULT_YIN_MAX_LIMIT_TIMES, help="前置连板上限（默认 3）")
+    p3.add_argument("--max-mv", type=float, default=DEFAULT_YIN_MAX_MV_BILLION, help="总市值上限亿元（默认 200，传 0 不限）")
+    p3.add_argument("--min-body", type=float, default=DEFAULT_YIN_MIN_BODY_PCT, help="阴线实体最小跌幅%%（默认 3.0）")
+    p3.add_argument("--min-vol-ratio", type=float, default=DEFAULT_YIN_MIN_VOL_RATIO, help="大阴线放量最小倍数（默认 2.0）")
+    p3.add_argument("--min-break-pct", type=float, default=DEFAULT_YIN_MIN_BREAK_PCT, help="首次收盘站上大阴线高点当日须收阳且涨幅严格超过此值（默认 5%%），后续不补选")
+    p3.add_argument("--save", action="store_true", help="原子归档 JSON+MD 到 data/reports/course-models/yin-break/")
+    p3.add_argument("--input-by", default="", help="归档审计请求者（使用 --save 时必填）")
+    p3.add_argument("--archive-root", default=str(DEFAULT_ARCHIVE_ROOT), help="归档根目录")
+    p3.add_argument("--json", action="store_true", help="以 JSON 格式输出")
+
     # 查看本地归档
     p_show = sub.add_parser("show", help="只读查看本地已归档的模型报告")
-    p_show.add_argument("model", choices=VALID_MODELS, help="模型名称：macd-cyq / amp-20cm / macd-cyq-intraday")
+    p_show.add_argument("model", choices=VALID_MODELS, help="模型名称：macd-cyq / amp-20cm / macd-cyq-intraday / yin-break")
     p_show.add_argument("--date", required=True, help="归档交易日 YYYY-MM-DD")
     p_show.add_argument("--slot", choices=VALID_INTRADAY_SLOTS, default=None, help="仅 macd-cyq-intraday 必填：0935 或 1400")
     p_show.add_argument("--archive-root", default=str(DEFAULT_ARCHIVE_ROOT), help="归档根目录")
@@ -168,14 +200,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     # 历史回看
     p_bt = sub.add_parser("backtest", help="只读历史区间事实回看（统计命中数与次日/隔日 OHLC 表现）")
-    p_bt.add_argument("model", choices=("macd-cyq", "amp-20cm"), help="模型名称：macd-cyq 或 amp-20cm")
-    p_bt.add_argument("--end-date", default=None, help="截止日期 YYYY-MM-DD（默认今日，含 T+2 结算日）")
-    p_bt.add_argument("--days", type=int, default=10, help="统计信号交易日数（amp-20cm 默认 10；macd-cyq 建议 5~10）")
+    p_bt.add_argument("model", choices=("macd-cyq", "amp-20cm", "yin-break"), help="模型名称：macd-cyq / amp-20cm / yin-break")
+    p_bt.add_argument("--end-date", default=None, help="截止日期 YYYY-MM-DD（默认今日，含结算日）")
+    p_bt.add_argument("--days", type=int, default=10, help="统计信号交易日数（yin-break 支持 1..260）")
     p_bt.add_argument("--dif-lookback", type=int, default=DEFAULT_DIF_LOOKBACK, help="仅 macd-cyq：DIF 新高回看日数")
     p_bt.add_argument("--min-profit", type=float, default=DEFAULT_MIN_PROFIT_RATIO, help="仅 macd-cyq：最低获利比例%%")
     p_bt.add_argument("--min-amp", type=float, default=DEFAULT_MIN_AMPLITUDE_20CM, help="仅 amp-20cm：最小振幅%%")
     p_bt.add_argument("--max-drop", type=float, default=DEFAULT_MAX_DROP_20CM, help="仅 amp-20cm：最大跌幅%%")
     p_bt.add_argument("--max-gain", type=float, default=None, help="仅 amp-20cm：可选涨幅上限%%（如 3.0）")
+    p_bt.add_argument("--watch-days", type=int, default=DEFAULT_YIN_WATCH_DAYS, help="仅 yin-break：观察池开放日数")
+    p_bt.add_argument("--min-limit-times", type=int, default=1, help="仅 yin-break：前置连板下限（默认 1）")
+    p_bt.add_argument("--max-mv", type=float, default=DEFAULT_YIN_MAX_MV_BILLION, help="仅 yin-break：总市值上限亿元（0不限）")
+    p_bt.add_argument("--min-vol-ratio", type=float, default=DEFAULT_YIN_MIN_VOL_RATIO, help="仅 yin-break：最小放量倍数")
     p_bt.add_argument("--json", action="store_true", help="以 JSON 格式输出")
 
     return parser
@@ -381,6 +417,71 @@ def run_macd_cyq_intraday(
     return _exit_code(report)
 
 
+def run_yin_break(
+    args: argparse.Namespace,
+    *,
+    tushare_provider: Any | None = None,
+    sina_provider: Any | None = None,
+) -> int:
+    if args.save and not str(args.input_by or "").strip():
+        return _emit_error("使用 --save 写入本地归档时必须提供非空 --input-by", as_json=args.json)
+    try:
+        max_mv = None if args.max_mv == 0 else args.max_mv
+        validate_yin_params(args.watch_days, max_mv, args.min_vol_ratio, args.max_limit_times,
+                            args.min_body, args.min_break_pct, args.min_limit_times)
+        day_iso = (
+            normalize_trade_date(args.date)
+            if args.date
+            else datetime.now(_SHANGHAI).date().isoformat()
+        )
+        assert day_iso is not None
+    except ValueError as exc:
+        return _emit_error(str(exc), as_json=args.json)
+
+    try:
+        tp = tushare_provider if tushare_provider is not None else _init_tushare_provider()
+        sp = sina_provider if sina_provider is not None else (_init_sina_provider() if args.mode == "live" else None)
+    except Exception as exc:
+        return _emit_error(str(exc), as_json=args.json)
+
+    with without_standard_http_proxy():
+        report = scan_yin_break(
+            tp,
+            day_iso,
+            mode=args.mode,
+            sina_provider=sp,
+            watch_days=args.watch_days,
+            min_limit_times=args.min_limit_times,
+            max_limit_times=args.max_limit_times,
+            max_mv_billion=max_mv,
+            min_body_pct=args.min_body,
+            min_vol_ratio=args.min_vol_ratio,
+            min_break_pct=args.min_break_pct,
+        )
+
+    md = render_yin_break_markdown(report)
+    receipt = None
+    if args.save:
+        receipt = archive_course_model_report(
+            report,
+            md,
+            input_by=args.input_by,
+            archive_root=Path(args.archive_root),
+        )
+
+    if args.json:
+        payload: dict[str, Any] = {"report": report}
+        if receipt is not None:
+            payload["archive"] = receipt
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(md)
+        if receipt is not None:
+            print(f"\n[已原子归档] {receipt['json_path']} | {receipt['md_path']}")
+
+    return _exit_code(report)
+
+
 def run_show(args: argparse.Namespace) -> int:
     try:
         envelope = load_archived_course_model_report(
@@ -400,6 +501,8 @@ def run_show(args: argparse.Namespace) -> int:
             print(render_macd_cyq_markdown(rep))
         elif args.model == "macd-cyq-intraday":
             print(render_macd_cyq_intraday_markdown(rep))
+        elif args.model == "yin-break":
+            print(render_yin_break_markdown(rep))
         else:
             print(render_20cm_amplitude_markdown(rep))
         print(
@@ -415,6 +518,11 @@ def run_backtest(args: argparse.Namespace, *, tushare_provider: Any | None = Non
             or (args.max_gain is not None and not math.isfinite(args.max_gain))):
         return _emit_error("回测参数超出范围或非有限数", as_json=args.json)
     try:
+        if args.model == "yin-break":
+            max_mv = None if args.max_mv == 0 else args.max_mv
+            validate_yin_params(args.watch_days, max_mv, args.min_vol_ratio)
+            if not 1 <= args.days <= 260:
+                raise ValueError("days 必须在 1..260 之间")
         end_iso = (
             normalize_trade_date(args.end_date)
             if args.end_date
@@ -440,6 +548,16 @@ def run_backtest(args: argparse.Namespace, *, tushare_provider: Any | None = Non
                     max_drop=args.max_drop,
                     max_gain=args.max_gain,
                 )
+            elif args.model == "yin-break":
+                result = backtest_yin_break(
+                    tp,
+                    end_date=end_iso,
+                    days=args.days,
+                    watch_days=args.watch_days,
+                    min_limit_times=args.min_limit_times,
+                    max_mv_billion=max_mv,
+                    min_vol_ratio=args.min_vol_ratio,
+                )
             else:
                 result = backtest_macd_cyq_limit_up(
                     tp,
@@ -454,7 +572,10 @@ def run_backtest(args: argparse.Namespace, *, tushare_provider: Any | None = Non
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(render_backtest_markdown(result))
+        if args.model == "yin-break":
+            print(render_yin_break_backtest_markdown(result))
+        else:
+            print(render_backtest_markdown(result))
     return _exit_code(result)
 
 
@@ -472,6 +593,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_amp_20cm(args)
         if args.command == "macd-cyq-intraday":
             return run_macd_cyq_intraday(args)
+        if args.command == "yin-break":
+            return run_yin_break(args)
         if args.command == "show":
             return run_show(args)
         if args.command == "backtest":

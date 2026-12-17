@@ -1,4 +1,4 @@
-"""课程三收盘复算。只复原证据连续的观察段，不能替代正式盘中或盘后名单。"""
+"""涨停后大阴线收盘复算。只复原证据连续的观察段，不能替代正式盘中或盘后名单。"""
 
 from __future__ import annotations
 
@@ -403,12 +403,12 @@ def _new_pool(m, day):
     frame = _yin_frame(m, day)
     require(frame, "缺相邻日行情、涨停榜、复权或换手率")
     missing = len(frame.uncertain)
-    require(not missing or frame.count > missing, "观察池全部候选未核实")
+    require(not missing or frame.count > missing, "待突破名单中的股票均未核实")
     rows = [
         _entry(
             s,
             "yin-pool",
-            f"观察池，阴线实体 {s.values['body_pct']:.2f}%，量比 {s.values['vol_ratio']:.2f} 倍",
+            f"涨停次日出现放量大阴线，待突破，实体跌幅 {s.values['body_pct']:.2f}%，量比 {s.values['vol_ratio']:.2f} 倍",
         )
         for s in frame.seeds.values()
     ]
@@ -442,11 +442,11 @@ def _track(m, day, stage):
         history.append(frame)
     require(
         len(history) >= (2 if stage == "yin-doji" else 1),
-        "连续证据不足，无法校验观察池前序",
+        "连续证据不足，无法核对之前的待突破名单",
     )
     require(
         any(f.count == 0 or f.count > len(f.uncertain) for f in history),
-        "前序观察池全部候选未核实",
+        "此前待突破名单中的股票均未核实",
     )
     watch = {}
     broken = {}
@@ -489,9 +489,9 @@ def replay(m, day, stage):
 def entries():
     yield (
         "course-yin-pool",
-        "课程三 · 放量大阴线观察池复算",
+        "涨停次日放量大阴线突破 · 当日新增待突破名单复算",
         ROOT,
         ("yin-pool",),
         replay,
     )
-    yield "course-yin-close", "课程三 · 首次突破及变体收盘复算", ROOT, CLOSE, replay
+    yield "course-yin-close", "涨停次日放量大阴线突破 · 突破、反包与回踩复算", ROOT, CLOSE, replay
