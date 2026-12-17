@@ -25,6 +25,11 @@ def test_today_runner_runs_requested_collectors(tmp_path, mode, statuses, expect
     tools.mkdir(parents=True)
     install_project_python(tools.parent)
     trace = tmp_path / "calls"
+    (tools / "selection_risk.py").write_text(
+        "import json, os, sys\n"
+        "with open(os.environ['TEST_INVOCATIONS'], 'a') as f: f.write(json.dumps(sys.argv) + '\\n')\n"
+        "raise SystemExit(2)\n"
+    )
     paths = [tools.parent / "main.py", tools / "course_core_minutes.py",
              tools / "course_opening_auction.py", tools / "course_board_events.py", tools / "theme_intraday_breadth.py",
              tools / "course_cross_market.py", tools / "broad_etf_minutes.py",
@@ -43,6 +48,9 @@ def test_today_runner_runs_requested_collectors(tmp_path, mode, statuses, expect
     )
     assert result.returncode == expected, result.stderr
     calls = [json.loads(line) for line in trace.read_text().splitlines()]
+    refresh = ["scripts/tools/selection_risk.py", "--save", "--input-by", "launchd"]
+    assert calls.count(refresh) == 1
+    calls.remove(refresh)
     main_call = calls[0] if mode == "post" else calls[1]
     assert main_call[0:3] == ["scripts/main.py", mode, "--date"]
     assert len(calls) == (len(paths)+1 if mode == "post" else 2)

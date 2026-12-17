@@ -49,3 +49,10 @@ def api_client(tmp_path, monkeypatch):
 
     from api.main import app
     return TestClient(app), str(db_path)
+
+
+@pytest.fixture(autouse=True)
+def isolate_selection_disclosures(monkeypatch):
+    """真实风险公告每天更新，不得污染其他扫描模型的固定样本。"""
+    from services import selection_risk
+    monkeypatch.setattr(selection_risk, "PATH", _SCRIPTS_DIR / "tests" / "no-local-disclosures.json")

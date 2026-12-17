@@ -30,9 +30,18 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') today $MODE start ====="
 # 只判存在不打值（规避凭据 echo 泄漏），用于排查 source/launchd env 注入失败
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 trade_date="$(TZ=Asia/Shanghai date +%F)"
+# 独立、仅按风险标题关键词查增量。与原采集并行，失败不影响主任务退出码。
+./scripts/project-python -B scripts/tools/selection_risk.py --save --input-by launchd &
+risk_pid=$!
+wait_risk() {
+    wait "$risk_pid" || echo "[selection-risk] 风险公告未核全，核对本地回执"
+}
 if [ "$MODE" = pre ]; then
     ./scripts/project-python scripts/tools/theme_intraday_breadth.py --date "$trade_date" --freeze --save --input-by launchd || echo "[pre] 题材名单暂缺"
-    exec ./scripts/project-python scripts/main.py pre --date "$trade_date"
+    pre_status=0
+    ./scripts/project-python scripts/main.py pre --date "$trade_date" || pre_status=$?
+    wait_risk
+    exit "$pre_status"
 fi
 
 # 常规盘后先落成分与行情。后续各项独立保存证据，返回首个非零退出码。
@@ -58,4 +67,5 @@ run_post_step broad_etf scripts/tools/broad_etf_minutes.py --replay-day --date "
 run_post_step domestic_futures scripts/tools/domestic_index_futures.py --date "$trade_date" --input-by launchd
 run_post_step bank_broker scripts/tools/bank_broker_intraday.py --date "$trade_date" --input-by launchd --save
 run_post_step chinext_weights scripts/tools/chinext_weights.py daily --date "$trade_date" --input-by launchd
+wait_risk
 exit "$post_status"
