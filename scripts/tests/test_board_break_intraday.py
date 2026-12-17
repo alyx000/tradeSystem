@@ -1088,3 +1088,17 @@ def test_operator_and_model_get_same_breadth_evidence(wired, tmp_path):
     batch = run(wired,tmp_path)
     assert batch['model_input']['context']['market']['breadth'] == facts
     assert facts['summary'] in service.render(batch)
+
+
+def test_overnight_risk_keeps_parent_without_copying_yesterday_minutes(wired, tmp_path, monkeypatch):
+    from services.selection_risk import SelectionRisk
+
+    tail = run(wired, tmp_path)
+    manifest = store.save(tmp_path, tail, service.render(tail))
+    monkeypatch.setattr(SelectionRisk, "excludes", lambda self, code, name: code == CODE)
+    morning = run(wired, tmp_path, "open-review", NEXT, batch=manifest)
+    assert morning["parent"]["candidate_codes"] == [CODE]
+    assert morning["candidate_count"] == 0 and not morning["candidates"]
+    assert morning["excluded"][0]["code"] == CODE
+    assert not {"minute", "limits", "price"}.intersection(morning["excluded"][0])
+    assert store.load(manifest)[0] == tail

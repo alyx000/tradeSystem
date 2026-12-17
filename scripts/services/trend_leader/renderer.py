@@ -170,6 +170,8 @@ def render_daily(conn: sqlite3.Connection, summary: dict) -> str:
     active = {r["code"]: r for r in pool.list_pool(conn, status="active")}
     exited = {r["code"]: r for r in pool.list_pool(conn, status="exited")}
     date = summary.get("date", "")
+    for code in summary.get("selection_risk", {}).get("excluded", {}):
+        active.pop(code, None)
 
     lines: list[str] = [f"# 趋势主升观察清单 · {date}  [判断／事实分区]", "", _REDLINE, ""]
 

@@ -381,6 +381,12 @@ def collect(root, dates, conn=None):
             ArithmeticError,
         ):
             results[key] = {"status": "source_failed", "reason": "候选或基线校验失败"}
+    from services.selection_risk import SelectionRisk
+    for meta in groups.values():
+        risk = SelectionRisk(day)
+        meta["rows"] = risk.keep(meta["rows"])
+        meta["selected"] = len(meta["rows"])
+        meta["selection_risk"] = risk.audit
     providers = {k: groups[k] for k in ("range", "volume") if k in groups}
     extra_codes = {r["code"] for k in ADDITIONAL for r in groups.get(k, {}).get("rows", [])}
     if extra_codes and "range" not in providers:

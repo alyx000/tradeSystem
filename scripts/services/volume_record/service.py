@@ -324,6 +324,10 @@ def run(target, input_by, *, registry, root=ROOT, db_path=None, dry_run=False, c
                     report["failed_codes"].append(stock)
                 if index % 100 == 0:
                     LOG.info("历史天量进度 %s/%s，已核验 %s，缺口 %s", index, len(identities), evaluated, len(report["gaps"]))
+            from services.selection_risk import SelectionRisk
+            risk = SelectionRisk(target)
+            report["stocks"] = [r for r in report["stocks"] if not risk.excludes(r["code"])]
+            report["selection_risk"] = risk.audit
             if report["stocks"]:
                 try:
                     result = registry.call("get_stock_sw_industry_map")

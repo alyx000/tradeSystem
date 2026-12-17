@@ -21,6 +21,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
+from services.selection_risk import SelectionRisk
 from services.pattern_scan import constants as C
 from services.pattern_scan import detectors
 from services.concept_tags import build_stock_concept_map
@@ -256,6 +257,8 @@ def run_daily(
                 if broken:
                     alignment_breaks[broken] = alignment_breaks.get(broken, 0) + 1
 
+    risk = SelectionRisk(date)
+    candidates = risk.keep(candidates)
     candidates.sort(key=_sort_key, reverse=True)
 
     # 全宇宙取数失败 → 是链路问题而非「今日无候选」，必须区分（否则空清单会被当成
@@ -268,7 +271,7 @@ def run_daily(
     if invalid == total:
         status = "source_failed"
         source_errors.append("stock_daily_range_or_adj_factor_or_stale")
-    return {**base, "status": status, "candidates": candidates, "rejects": rejects,
+    return {**base, "status": status, "candidates": candidates, "selection_risk": risk.audit, "rejects": rejects,
             "data_errors": data_errors, "universe_count": total,
             "evaluated_count": total - unevaluated, "unevaluated_count": unevaluated,
             "missing_concepts": missing_concepts,

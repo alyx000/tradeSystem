@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import time
 
+from services.selection_risk import SelectionRisk
 from . import brief_evidence, data, joint, opening_comparison, pk, pk_evidence, pk_report, pk_sector, push_report, store
 from .windows import OPEN_STAGES, WINDOWS
 
@@ -193,10 +194,20 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
                 result['parent']['gaps'] = parent.get('gaps', [])
                 result['gaps'].append('原尾盘批次未通过完整评估，今早不升级为正式符合')
         result['universe_codes']=[r['code'] for r in universe]
+        risk = SelectionRisk(day, cutoff_time)
+        result['selection_risk'] = risk.audit
+        eligible = []
+        for r in universe:
+            if risk.excludes(r['code'], r.get('name')):
+                identity = {k: r[k] for k in ('code', 'name', 'height', 'industry') if k in r}
+                result['excluded'].append(dict(identity, status='excluded', reason='选股风险过滤'))
+            else:
+                eligible.append(r)
+        universe = eligible
         source = source_factory() if universe else None
         suspensions = source.suspensions(day) if universe else dict(full_day={})
         result['suspensions'] = suspensions
-        trading_codes = [code for code in result['universe_codes'] if code not in suspensions['full_day']]
+        trading_codes = [row['code'] for row in universe if row['code'] not in suspensions['full_day']]
         limits = source.limits(day,trading_codes) if trading_codes else {}
         tail_price_gate = stage == 'tail' and 'tail_cutoff_price_exclusion' in result['rules']
         reference_options = {'cutoff': cutoff_time} if tail_price_gate else {}

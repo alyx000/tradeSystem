@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from services.selection_risk import SelectionRisk
 from services.emotion_leader import constants as C
 from services.emotion_leader.tracking import annotate, load_tracking_calendar, open_dates, rank_key, tracking_view, should_archive
 from services.emotion_leader.history import discover_lifecycles, load_history
@@ -139,7 +140,9 @@ def run_daily(
     base["tracking_calendar"] = calendar
     if not dates:
         base["source_errors"].append("核心分区:交易日历不完整，人工时效待核验")
-    promoted = [annotate(item, target_date, dates) for item in discovered["promoted"]]
+    risk = SelectionRisk(target_date)
+    promoted = [annotate(item, target_date, dates) for item in discovered["promoted"]
+                if item.get("manual_confirmed") or not risk.excludes(item["code"], item.get("name"))]
     refresh_items, cached_archived, refresh = plan_incremental_refresh(
         promoted,
         previous_report,
@@ -215,6 +218,7 @@ def run_daily(
         item for item in discovered["candidates"]
         if item.get("candidate_date") == target_date
     ]
+    candidates_today = risk.keep(candidates_today)
     promoted_today = [row for row in active if row.get("promoted_date") == target_date]
     status = "partial" if base["source_errors"] or history["missing_dates"] else "ok"
     result = {
@@ -222,7 +226,7 @@ def run_daily(
         "status": status,
         "active": active,
         "archived": archived,
-        "new_candidates": candidates_today,
+        "new_candidates": candidates_today, "selection_risk": risk.audit,
         "promoted_today": promoted_today,
         "height_breakthrough": height_breakthrough,
         "all_candidate_count": len(discovered["candidates"]),

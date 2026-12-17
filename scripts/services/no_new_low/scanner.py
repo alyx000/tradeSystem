@@ -18,6 +18,7 @@ import re
 import sqlite3
 from collections import Counter
 
+from services.selection_risk import SelectionRisk
 from services.monthly_pattern.market import is_b_share_code
 from services.no_new_low import constants as C
 from utils import is_st_stock
@@ -423,6 +424,8 @@ def run_daily(
         candidates.append(candidate)
 
     # 代码只保证序列化稳定；业务 rank 由不含代码的事实 key 计算，完全同值为并列。
+    risk = SelectionRisk(date)
+    candidates = risk.keep(candidates)
     candidates.sort(key=lambda item: (_pool_business_key(item), item["code"]), reverse=True)
     horizontal_ranks = _competition_ranks(candidates, _pool_business_key)
     for item in candidates:
@@ -446,7 +449,7 @@ def run_daily(
         "snapshot_dates": dates,
         "universe_count": len(universe),
         "candidate_count": len(candidates),
-        "candidates": candidates,
+        "candidates": candidates, "selection_risk": risk.audit,
         "pk_pool": pk_pool,
         "pk_pool_count": len(pk_pool),
         "pk_excluded_count": max(len(candidates) - len(pk_pool), 0),

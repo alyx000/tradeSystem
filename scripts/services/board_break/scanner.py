@@ -9,6 +9,7 @@ import math
 import sqlite3
 from datetime import datetime, timedelta
 
+from services.selection_risk import SelectionRisk
 from services.board_break import constants as C
 from services.volume_concentration import repo as vc_repo
 from services.volume_concentration.aggregator import UNCLASSIFIED
@@ -231,6 +232,8 @@ def run_daily(conn: sqlite3.Connection, registry, date: str) -> dict:
     for cand in enriched:
         cand["branch"] = "consecutive_break"
     enriched.extend(repeated.pop("candidates"))  # lt>=2 与 lt=1 两入口互斥
+    risk = SelectionRisk(date)
+    enriched = risk.keep(enriched)
     empty_kind = _classify_empty_kind(bool(enriched), entrance_count)
     if repeated["status"] != "complete" and not enriched:
         empty_kind = None  # 新分支缺源时不能把全局空集宣称为真实无候选
@@ -241,7 +244,7 @@ def run_daily(conn: sqlite3.Connection, registry, date: str) -> dict:
         "status": "ok" if repeated["status"] == "complete" else "partial",
         "date": date,
         "prev_trade_date": prev_date,
-        "candidates": enriched,
+        "candidates": enriched, "selection_risk": risk.audit,
         "rejects": rejects,
         "sources": sources,
         "empty_kind": empty_kind,

@@ -2,14 +2,33 @@ from __future__ import annotations
 
 import datetime
 
-from . import aggregator, collector, constants as C, detector, repo
+from services.selection_disclosures import TZ
+from services.selection_risk import SelectionRisk
 
+from . import aggregator, collector, detector, repo
+from . import constants as C
 
 _EXPECTED_TAIL_UNSET = object()
 
 
+def with_candidates(record: dict) -> dict:
+    """统计与水位保留全市场原值，选股取当时可见的独立名单。"""
+    day = record["date"]
+    cutoff = None
+    if record.get("updated_at"):
+        # daily_new_high_stats 的 SQLite 时间为 UTC，不能取后来修复报告的时间。
+        at = datetime.datetime.fromisoformat(record["updated_at"])
+        at = at.replace(tzinfo=at.tzinfo or datetime.timezone.utc).astimezone(TZ)  # noqa: UP017 - 兼容 3.9
+        if at.date().isoformat() == day:
+            cutoff = at
+    gate = SelectionRisk(day, cutoff)
+    candidates = gate.keep(record["stocks"])
+    return {**record, "candidates": candidates, "candidate_count": len(candidates),
+            "selection_risk": gate.audit}
+
+
 def _completed_record(record: dict) -> dict:
-    return {**record, "status": "already_complete"}
+    return {**with_candidates(record), "status": "already_complete"}
 
 
 def _failed_record(
@@ -226,12 +245,14 @@ def run_daily(
         }
 
         if not persist:
-            return record
+            return with_candidates(record)
 
         repo.upsert_watermarks(conn, detected["watermark_updates"])
         repo.save_daily_stats(conn, record)
         conn.commit()
         transaction_started = False
+        if expected_tail_date is _EXPECTED_TAIL_UNSET:
+            return with_candidates(record)
         return record
     except Exception:
         if transaction_started:
@@ -322,7 +343,7 @@ def run_due_dates(conn, registry, target_date: str, *, top_n: int = 10) -> dict:
             return _due_summary(
                 "ok" if processed_dates else "already_complete",
                 processed_dates=processed_dates,
-                target_record=target_record,
+                target_record=with_candidates(target_record),
             )
 
         expected_dates, calendar_by_date, missing_date = _calendar_span(

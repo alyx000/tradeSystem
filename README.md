@@ -648,3 +648,7 @@ scripts/project-python scripts/tools/ths_watchlist.py list
 已提供来源明细自动归档入口，保存新成立基金列表、原始响应和每日变化，失败保留上次有效数据。当前不提供未经 A/C 核实的市场认购总额。使用方法和覆盖边界见 [公募募集自动采集](docs/fund-subscription-collection.md)。
 
 - `python3 scripts/main.py volume-record daily --date YYYY-MM-DD --input-by USER [--dry-run] [--json]`：上市以来原始成交量（手）严格创新高；沪深北剔ST/退市/B股及上市首日，历史日线分段并按完成月对账，缺口保持partial/source_failed。随既有20:00盘后任务末尾执行，本地保存 `data/reports/volume-record/` 完整名单、原纪录及倍数和基线，不推送、不写业务库/池/计划；抽样 `--codes` 仅dry-run。先用最近最多60个开放日的已核验较高或持平成交量排除非候选，逐票保留反例；剩余个股仍核验上市以来全部历史，首次认证后按需增量。
+
+### 选股风险过滤
+
+[本机过滤依据](data/reports/selection-risk/index.html)可按代码、事件和标题检索。上市公司、控股股东或实控人曾被立案、证券监管调查或涉及严重违规的，按可核公告长期过滤。另查退市风险提示、警示撤销、ST 和退市整理，并读取每日开盘啦「避雷啦」已核名单与增量。详见[范围、时点和缺口](docs/selection-risk.md)。不回写历史信号、持仓、人工关注池或交易计划。

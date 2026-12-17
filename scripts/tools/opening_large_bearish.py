@@ -22,6 +22,7 @@ from pushers.dingtalk_pusher import DingTalkPusher
 from services.board_break_intraday.data import EvidenceError, MarketSource, TZ, calendar
 from services.board_break_intraday.store import encode, lock, sha
 from services.intraday_summary.state import atomic_write_text
+from services.selection_risk import SelectionRisk
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORTS = ROOT / 'data/reports'
@@ -194,10 +195,12 @@ def collect_minute(day, item, mode):
 def replay(day, cutoff, dates, mode):
     snapshot = opening_snapshot(day, cutoff)
     results, missing_days, universe = screen(day, dates, snapshot, cutoff)
+    risk = SelectionRisk(day, CUTOFF)
+    results = risk.keep(results)
     pending = [item for item in results if item['status'] == 'minute_needed']
     with ThreadPoolExecutor(max_workers=6) as pool:
         minutes = {row['code']: row for row in pool.map(lambda item: collect_minute(day, item, mode), pending)}
-    return dict(universe=universe, missing_limit_days=missing_days,
+    return dict(universe=universe, missing_limit_days=missing_days, selection_risk=risk.audit,
                 items=[minutes.get(item['code'], item) for item in results])
 
 

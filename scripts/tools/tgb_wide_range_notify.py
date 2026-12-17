@@ -521,11 +521,32 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
     if status not in {"complete", "partial"}:
         raise ValueError("无法识别采集状态")
     market_date = date.fromisoformat(receipt["market_date"]).isoformat()
+    from services.selection_risk import SelectionRisk
+    cutoff = None
+    if receipt.get("verified_at") and market_date == run_date:
+        cutoff = datetime.fromisoformat(receipt["verified_at"].replace("Z", "+00:00"))
+        if cutoff.tzinfo is None or cutoff.astimezone(SHANGHAI).date().isoformat() != market_date:
+            raise ValueError("宽幅震荡核验时点缺时区或跨日")
+    risk = SelectionRisk(market_date, cutoff)
     rule = receipt.get("screen_rules", "legacy")
     ma30_applied = rule == "ma30_v1"
     current = read_candidates(run, require_ma30=ma30_applied, draft=draft)
     if len(current) != int(receipt["candidates"]) or market_date > run_date:
         raise ValueError("本期候选计数或行情日期与归档基线不符")
+    raw_current = current
+    def filtered_report():
+        excluded = {k: r["name"] for k, r in raw_current.items() if k not in current}
+        if not excluded:
+            return original
+        # 原始技术初筛和收据单独留存。去掉旧人数、逐股段落和两张表内的排除项。
+        names = set(excluded.values()) - {r["name"] for r in current.values()}
+        lines = [line for line in original.splitlines()
+                 if not (any(code in line for code in excluded)
+                         or any(line.startswith(("|" + n + "|", "[判断] " + n + "：", "[判断] " + n + "，")) for n in names)
+                         or "只通过初筛" in line or line.startswith("[事实] 比较基线"))]
+        lines.insert(1, f"[事实] 技术初筛 {len(raw_current)} 只，风险剔除 {len(excluded)} 只，保留 {len(current)} 只。")
+        return "\n".join(lines)
+
     try:
         base_run, baseline = comparison_baseline(receipt)
         base_market = baseline["market_date"]
@@ -547,6 +568,9 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
             previous = comparable
             if previous_policy_events is not None:
                 previous_policy_events.append(["delta", market_date, archived_added, archived_removed])
+        # 保留原始形态回执，按同一可选范围比较，避免把风险剔除误报成技术破位。
+        previous = {k: r for k, r in previous.items() if not risk.excludes(k)}
+        current = {k: r for k, r in current.items() if not risk.excludes(k, r["name"])}
         added, removed = sorted(current.keys() - previous.keys()), sorted(previous.keys() - current.keys())
         if receipt.get("archive_reused") == "true" and market_date != base_market:
             raise ValueError("复用行情日与基线不同")
@@ -555,9 +579,10 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
     except (OSError, ValueError, KeyError):
         if not report:
             raise
+        current = {k: r for k, r in current.items() if not risk.excludes(k, r["name"])}
         ages = membership_durations(run, receipt, current, current, receipt, draft=draft)
         _, _, extra = observations(run, receipt, current, [], report, draft)
-        return local_report(original, current, market_date, ages, {}, {}, {}, comparison_missing=True, review=extra)
+        return local_report(filtered_report(), current, market_date, ages, {}, {}, {}, comparison_missing=True, review=extra)
     if not (added or removed) and not report:
         return None
     if require_ma30 and not ma30_applied:
@@ -576,7 +601,7 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
     if report:
         if exit_summary:
             extra = f"[事实] 退出原因（同一只可有多项） · {exit_summary}。\n\n" + extra
-        return local_report(original, current, market_date, durations, prior_reasons, exit_reasons, previous,
+        return local_report(filtered_report(), current, market_date, durations, prior_reasons, exit_reasons, previous,
                             historical_gaps=historical_gaps, review=extra)
     reentries, history_note = previous_appearances(baseline, added, rule) if rule == base_rule else ({}, "")
     mapping, *provenance = (industry_reader or read_industries)(market_date, allow_live=archive_industry_by is not None)

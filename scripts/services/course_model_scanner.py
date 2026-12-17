@@ -29,6 +29,7 @@ import tempfile
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from services.selection_risk import SelectionRisk
 from providers.adj_factor_evidence import FactorDayEvidence
 from providers.tencent_provider import normalize_trade_date
 from services.board_break_intraday.store import lock
@@ -354,6 +355,8 @@ def scan_macd_cyq_limit_up(
     ) if retrospective else None
     evaluated_count = 0
 
+    risk = SelectionRisk(day_iso)
+    candidates = risk.keep(candidates)
     for item in candidates:
         ts_code = _norm_ts_code(item.get("code") or item.get("ts_code"))
         name = str(item.get("name") or "").strip()
@@ -534,6 +537,7 @@ def scan_macd_cyq_limit_up(
             "near_miss_count": len(near_misses),
             "daily_ohlc_available": daily_source_ok,
         },
+        "selection_risk": risk.audit,
         "hits": hits,
         "near_misses": near_misses[:10],
         **({"factor_verifications": verifications} if verifications else {}),
@@ -682,6 +686,8 @@ def scan_20cm_amplitude(
             "prev_amount_billion": _amount(prev_bar),
         })
 
+    risk = SelectionRisk(day_iso, "1450" if mode == "live" else None)
+    candidates = risk.keep(candidates)
     if not candidates:
         status = "partial" if errors else "empty"
         if errors and len(errors) == len(prev_20cm_all):
@@ -695,6 +701,7 @@ def scan_20cm_amplitude(
             "generated_at": datetime.now(_SHANGHAI).isoformat(),
             "status": status,
             "params": params,
+            "selection_risk": risk.audit,
             "summary": {
                 "prev_20cm_limit_up_count": len(prev_20cm_all),
                 "excluded_one_word_count": len(excluded_one_word),
@@ -892,6 +899,7 @@ def scan_20cm_amplitude(
             "stale_or_missing_count": len(stale_or_missing),
             "error_count": len(errors),
         },
+        "selection_risk": risk.audit,
         "hits": hits,
         "excluded_one_word": excluded_one_word,
         "excluded_limit_up": excluded_limit_up,
@@ -1045,7 +1053,8 @@ def scan_macd_cyq_intraday(
             "stale_or_missing": [],
         }
 
-    candidates = list(prev_report.get("hits") or [])
+    risk = SelectionRisk(day_iso, slot)
+    candidates = risk.keep(prev_report.get("hits") or [])
     prev_partial = prev_report.get("status") == "partial"
     if not candidates:
         return {
@@ -1056,6 +1065,7 @@ def scan_macd_cyq_intraday(
             "slot": slot,
             "mode": mode,
             "generated_at": datetime.now(_SHANGHAI).isoformat(),
+            "selection_risk": risk.audit,
             "status": "partial" if prev_partial else "empty",
             "params": params,
             "prev_pool_source": prev_pool_source,
@@ -1222,6 +1232,7 @@ def scan_macd_cyq_intraday(
             "bucket_counts": bucket_counts,
             "prev_pool_partial": prev_partial,
         },
+        "selection_risk": risk.audit,
         "items": items,
         "stale_or_missing": stale_or_missing,
     }

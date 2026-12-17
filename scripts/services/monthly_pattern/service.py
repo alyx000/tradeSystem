@@ -7,6 +7,7 @@ import sqlite3
 from collections import defaultdict
 from datetime import date as date_type
 
+from services.selection_risk import SelectionRisk
 from services.monthly_pattern import (
     detectors,
     financials,
@@ -1131,7 +1132,10 @@ def _scan_and_update_pool(
     candidates: list[dict] = []
     transitions: list[dict] = []
     matched_identities: set[tuple[str, str]] = set()
+    risk = SelectionRisk(scan_date)
     for code, bars in series.items():
+        if risk.excludes(code):
+            continue
         for strategy in STRATEGIES:
             if not _has_required_month_suffix(
                 bars,
@@ -1273,6 +1277,7 @@ def _scan_and_update_pool(
         for row in pool.list_pool(conn)
         if row.get("status") in pool.OPEN_STATUSES
     ]
+    open_pool_rows = risk.keep(open_pool_rows)
     counts = {
         "market_stocks": len(market_codes),
         "matched_candidates": len(candidates),
@@ -1329,6 +1334,7 @@ def _scan_and_update_pool(
                 item["stock_code"],
             ),
         ),
+        "selection_risk": risk.audit,
         "focus_candidates": open_pool_rows,
         "transitions": transitions,
         "error": None,

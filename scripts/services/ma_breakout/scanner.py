@@ -7,6 +7,7 @@ import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
+from services.selection_risk import SelectionRisk
 from services.ma_breakout import constants as C
 from services.ma_breakout import detectors
 from utils.price_limit import limit_pct_for
@@ -524,6 +525,8 @@ def run_daily(
         ):
             insufficient += 1
 
+    risk = SelectionRisk(date, local_snapshot_at.strftime("%H%M%S"))
+    candidates = risk.keep(candidates)
     candidates.sort(key=lambda item: (item.get("today_amount") or 0.0), reverse=True)
     matched_count = len(candidates)
     limited = candidates[:top_n]
@@ -533,7 +536,7 @@ def run_daily(
         "data_scope": "intraday_snapshot",
         "snapshot_at": local_snapshot_at.isoformat(),
         "windows": list(windows),
-        "candidates": limited,
+        "candidates": limited, "selection_risk": risk.audit,
         "source_errors": realtime_errors,
         "leader_universe_count": len(former_leaders) if former_leaders is not None else None,
         "realtime_requested_count": len(requested_codes),

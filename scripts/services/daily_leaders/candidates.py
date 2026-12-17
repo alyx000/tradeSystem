@@ -5,6 +5,7 @@ import math
 import re
 from typing import Any
 
+from services.selection_risk import SelectionRisk
 from services.daily_leaders.models import (
     CLARITY_MEDIUM,
     TEACHER_UNMENTIONED,
@@ -965,11 +966,15 @@ def build_candidates(
             )
         )
 
+    risk = SelectionRisk(date)
+    candidates = [item for item in candidates if not any(
+        risk.excludes(code) for code in _candidate_codes(item)
+    )]
     candidates.sort(
         key=lambda item: (-item["_selection_score"], item["sector"], item["stock"])
     )
     return {
         "date": date,
-        "top_leaders": candidates,
+        "top_leaders": candidates, "selection_risk": risk.audit,
         "candidate_policy": {"history_context_only": True},
     }

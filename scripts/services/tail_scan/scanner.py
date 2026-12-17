@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import re
 
+from services.selection_risk import SelectionRisk
 from services.tail_scan.constants import (
     IPO_NO_LIMIT_MAX_NATURAL_DAYS,
     IPO_NO_LIMIT_OPEN_DAYS,
@@ -223,6 +224,8 @@ def scan(registry, date: str, *, min_pct: float, min_amount_yi: float) -> dict:
         min_amount_yi=min_amount_yi,
         no_limit_codes=provisional_no_limit_codes,
     )
+    risk = SelectionRisk(date, "14:40")
+    cands = risk.keep(cands)
     quotes_by_code = {str(q.get("code") or "").strip().upper(): q for q in quotes}
     limit_exception_codes = {
         c["code"]
@@ -256,5 +259,5 @@ def scan(registry, date: str, *, min_pct: float, min_amount_yi: float) -> dict:
     qd = quotes[0].get("quote_date", date) if quotes else date
     qt = quotes[0].get("quote_time", "") if quotes else ""
     return {"status": "ok", "quote_date": qd, "quote_time": qt,
-            "candidates": cands, "scanned": len(quotes), "matched": len(cands),
+            "selection_risk": risk.audit, "candidates": cands, "scanned": len(quotes), "matched": len(cands),
             "error": None}

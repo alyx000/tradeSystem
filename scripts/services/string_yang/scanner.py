@@ -10,6 +10,7 @@ import sqlite3
 import logging
 from datetime import datetime, timedelta
 
+from services.selection_risk import SelectionRisk
 from services.string_yang import constants as C
 from services.string_yang import mainline
 from services.volume_concentration.aggregator import UNCLASSIFIED
@@ -335,6 +336,8 @@ def run_daily(
             "amount_ratio_vs_yang": detail.get("today_amount_ratio_vs_yang"),
         })
 
+    risk = SelectionRisk(date)
+    candidates = risk.keep(candidates)
     candidates.sort(key=_sort_key, reverse=True)
     if universe and not candidates and rejects.get("bar_missing") == len(universe):
         return {
@@ -354,7 +357,7 @@ def run_daily(
         "main_sectors": sorted(main_sectors),
         "mainline": judgment.public_payload(),
         "main_sector_degraded": degraded,
-        "candidates": candidates,
+        "candidates": candidates, "selection_risk": risk.audit,
         "rejects": rejects,
         "data_errors": data_errors,
         "source_errors": judgment.source_errors,

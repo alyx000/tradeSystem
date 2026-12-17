@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from services.selection_risk import SelectionRisk
 from services.monthly_pattern import (
     detectors,
     indicator_watch,
@@ -1130,6 +1131,10 @@ def run_monitor(
         else:
             indeterminate_current_month_ma5.append(candidate)
 
+    risk = SelectionRisk(target_date)
+    # 目标日 ST 已核验，展示用简称可能来自更新的快照。
+    for group in (candidates, waiting_monthly_reclaim, indeterminate_current_month_ma5):
+        group[:] = [r for r in group if not risk.excludes(r["stock_code"])]
     candidates.sort(key=_candidate_sort_key)
     waiting_monthly_reclaim.sort(key=_candidate_sort_key)
     indeterminate_current_month_ma5.sort(key=_candidate_sort_key)
@@ -1217,6 +1222,7 @@ def run_monitor(
         "counts": counts,
         "identity_context": identity_context,
         "mainline_context": mainline_context,
+        "selection_risk": risk.audit,
         "candidates": candidates,
         "waiting_monthly_reclaim": waiting_monthly_reclaim,
         "indeterminate_current_month_ma5": indeterminate_current_month_ma5,

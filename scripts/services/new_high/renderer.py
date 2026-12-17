@@ -65,9 +65,17 @@ def render_daily(record: dict, top_n: int = 10) -> str:
         lines += ["## 板块分布", "当日无创前复权历史新高个股。"]
         return "\n".join(lines).rstrip() + "\n"
 
+    from .service import with_candidates
+
+    if "selection_risk" not in record:
+        record = with_candidates({**record, "stocks": [r for sector in sectors for r in sector["stocks"]]})
+    selected = {r["code"] for r in record["candidates"]}
     lines.append("## 板块分布")
+    lines.append(f"保留市场原始家数，风险过滤后候选 {len(selected)} 只。")
+    if record["selection_risk"]["status"] != "ok":
+        lines.append("风险来源未核全，仅剔除已知风险。")
     for sector in sectors:
-        stocks = sector.get("stocks") or []
+        stocks = [item for item in sector.get("stocks") or [] if item["code"] in selected]
         lines.append(f"### {sector.get('industry')} · {sector.get('count', 0)}只")
         lines.append("| 代码 | 名称 | 涨跌幅 | 当日最高 |")
         lines.append("|---|---|---:|---:|")

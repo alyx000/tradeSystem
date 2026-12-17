@@ -16,6 +16,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta
 
+from services.selection_risk import SelectionRisk
 from services.concept_tags import (
     _clean_code,
     build_stock_concept_map as _stock_concept_map,
@@ -304,7 +305,9 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *,
     # Pass 1 — 发现：主线∩(涨停∪双创加速) + 首次加速 + 缓涨。l2 模式 sw 映射不可用时跳过发现（无法
     # 可靠映射二级主线，全挡；失败已记 source_errors）；concept 模式 sw 挂仍靠概念分支放行（sw_l2=未分类）。
     # Pass2 维护照常。
-    for st in candidate_map.values():
+    risk = SelectionRisk(date)
+    summary["selection_risk"] = risk.audit
+    for st in risk.keep(candidate_map.values()):
         code_raw = st.get("code")
         bare = code_raw.split(".")[0]          # 池内唯一身份（裸码），防 ts_code/裸码建重复 active
         sw_entry = sw_map.get(code_raw) or sw_by_bare.get(bare) or {}
@@ -349,7 +352,7 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *,
     # Pass 2 — 维护：在池 active（未在 Pass1 处理）→ 退池 / 记信号
     for r in pool.list_pool(conn, status="active"):
         code = r["code"]
-        if code in entered_codes:
+        if code in entered_codes or risk.excludes(code, r.get("name")):
             continue
         cluster_candidates[code] = dict(code=code, name=r.get("name") or "名称待核验",
                                         industry=(sw_by_bare.get(code) or {}).get("sw_l2", UNCLASSIFIED))
@@ -382,6 +385,7 @@ def run_daily(conn: sqlite3.Connection, registry, date: str, *,
 
     # 证据卡仅附加事实；原池准入、维护和退出全部完成后才取数。
     active_rows = [r for r in pool.list_pool(conn, status="active") if r["last_seen_date"] <= date]
+    active_rows = risk.keep(active_rows)
     names = {r["code"]: r["name"] for r in active_rows}
     codes = sorted(names)
     selected = codes[:research_evidence.MAX_CARDS]

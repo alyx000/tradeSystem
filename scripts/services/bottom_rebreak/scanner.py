@@ -10,6 +10,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 
 from db import queries as Q
+from services.selection_risk import SelectionRisk
 from services.bottom_rebreak import constants as C
 from services.bottom_rebreak import detectors
 from utils import is_st_stock
@@ -628,6 +629,8 @@ def run_daily(
         rejects["history_scan_timeout"] += timed_out_count
         data_errors.extend(timed_out_codes)
 
+    risk = SelectionRisk(date)
+    candidates = risk.keep(candidates)
     candidates.sort(key=lambda item: (
         -_STAGE_PRIORITY.get(str(item.get("stage")), 0),
         -(_number(item.get("today_amount")) or 0.0),
@@ -646,6 +649,6 @@ def run_daily(
     else:
         status = "ok"
         source_errors = []
-    return {**base, "status": status, "candidates": candidates, "rejects": dict(rejects),
+    return {**base, "status": status, "candidates": candidates, "selection_risk": risk.audit, "rejects": dict(rejects),
             "data_errors": data_errors, "source_errors": source_errors,
             "identical_duplicates_merged": identical_duplicates}
