@@ -216,6 +216,9 @@ def test_sync_seals_empty_risk_selection_and_preserves_original(request):
             assert not book.population and not book.signals
             assert "selection_risk" not in book.batches[-1]
             assert book.batches[-1].get("candidates") is None
+            batch = book.batches[-1]
+            key = f"sqlite:signals:{D}:{batch['strategy']}:{batch['stage']}"
+            assert m.inputs[key]["rows"] is None
     assert sync(source, root)["signal_history"]["new_batches"] == 0
     with Market(source, D, D) as m:
         books = playback.load(m, ["tgb-wide-range", "new-high"], asof=local(D, "23:20"))
@@ -223,12 +226,82 @@ def test_sync_seals_empty_risk_selection_and_preserves_original(request):
             assert not book.signals
             assert book.batches[-1]["verified"] and book.batches[-1]["candidates"] == 0
             assert A in book.batches[-1]["selection_risk"]["excluded"]
+            batch = book.batches[-1]
+            key = f"sqlite:signals:{D}:{batch['strategy']}:{batch['stage']}"
+            assert m.inputs[key]["rows"] == 0
     assert (
         len(
             json.loads((root.parent / "new-high" / (D + ".json")).read_text())["stocks"]
         )
         == 1
     )
+
+
+def test_supplement_cutoff_precedes_missing_close(request, monkeypatch):
+    source, root = request.getfixturevalue("target")
+    high_file(source)
+    sync(source, root)
+    with Market(source, D, D) as m:
+        reads = []
+        monkeypatch.setattr(m, "daily", lambda day, code: reads.append((day, code)))
+        early = playback.load(m, ["new-high"], asof=local(D, "21:59:59"))["new-high"]
+        assert early.batches[-1]["status"] == "unverified"
+        assert "candidates" not in early.batches[-1]
+        assert "selection_risk" not in early.batches[-1]
+        assert not reads and not early.population and not early.signals
+        key = f"sqlite:signals:{D}:new-high:close"
+        assert m.inputs[key]["rows"] is None
+        digest = m.inputs[key]["sha256"]
+
+        released = playback.load(m, ["new-high"], asof=local(D, "22:00"))["new-high"]
+        assert released.batches[-1]["status"] == "source_failed"
+        assert released.batches[-1]["candidates"] == 1
+        assert len(reads) == 1 and not released.signals
+        assert m.inputs[key]["rows"] == 1 and m.inputs[key]["sha256"] == digest
+        playback.load(m, ["new-high"], asof=local(D, "18:00"))
+        assert m.inputs[key]["rows"] is None
+
+
+@pytest.mark.parametrize(
+    "source_at,row_at,asof",
+    [
+        ("09:15", "09:15", "14:59:59"),
+        ("20:00", "20:01", "20:00"),
+        ("20:01", "20:00", "20:00"),
+    ],
+)
+def test_supplemental_missing_bar_does_not_reveal_future_count(source_at, row_at, asof):
+    from types import SimpleNamespace
+
+    batch = dict(
+        strategy="new-high", stage="close", batch="sample", day=D, state="partial",
+        n=1, reason="部分覆盖", source_at=local(D, source_at).isoformat(),
+        rows=[dict(code=A, available_at=local(D, row_at).isoformat())],
+    )
+    book = playback.Playback()
+    playback.supplemental(SimpleNamespace(daily=lambda *_: None), batch, book, local(D, asof))
+    assert book.batches[0]["status"] == "unverified"
+    assert "candidates" not in book.batches[0]
+
+
+def test_supplement_missing_and_late_close_hide_count_until_last_known_bar():
+    from types import SimpleNamespace
+
+    batch = dict(
+        strategy="new-high", stage="close", batch="sample", day=D, state="partial",
+        n=2, reason="部分覆盖", source_at=local(D, "20:00").isoformat(),
+        rows=[dict(code=c, available_at=local(D, "20:00").isoformat()) for c in (A, B)],
+    )
+    late_bar = SimpleNamespace(available=local(D, "21:00"))
+    market = SimpleNamespace(daily=lambda day, code: late_bar if code == B else None)
+    book = playback.Playback()
+    playback.supplemental(market, batch, book, local(D, "20:59:59"))
+    assert book.batches[-1]["status"] == "unverified"
+    assert "candidates" not in book.batches[-1]
+    playback.supplemental(market, batch, book, local(D, "21:00"))
+    assert book.batches[-1]["status"] == "source_failed"
+    assert book.batches[-1]["candidates"] == 2
+    assert not book.signals
 
 
 def test_subsecond_alert_cutoff_and_source_isolation(source, tmp_path, monkeypatch):
