@@ -145,6 +145,41 @@ def _legacy_factors(conn, day, as_of):
     return values, "raw_interface_payloads/adj_factor"
 
 
+def certified_bar_factors(day, as_of, db_path=None):
+    """旧日线库按上海本地时间认证。仅取同批、收盘后且扫描前已可见的整日因子。"""
+    try:
+        with closing(get_readonly_connection(db_path)) as conn:
+            conn.execute("BEGIN")
+            manifests = conn.execute("""
+                SELECT status, quote_count, factor_count, usable_count, certified_at
+                FROM weekly_dip_bar_manifests WHERE trade_date=?
+            """, (day,)).fetchall()
+            if len(manifests) != 1:
+                return {}, ""
+            status, quotes, factors, usable, stamp = manifests[0]
+            if status != "certified" or not (0 < usable == quotes <= factors):
+                return {}, ""
+            certified = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+            now = datetime.now(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+            cutoff = now if as_of == now.date().isoformat() else datetime.fromisoformat(as_of)
+            if not datetime.fromisoformat(day).replace(hour=15) <= certified < min(now, cutoff):
+                return {}, ""
+            rows = conn.execute("""
+                SELECT ts_code, adj_factor, updated_at
+                FROM weekly_dip_daily_bars WHERE trade_date=?
+            """, (day,)).fetchall()
+        if len(rows) != usable:
+            return {}, ""
+        values = {}
+        for code, value, updated in rows:
+            if updated != stamp or code in values or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", code):
+                return {}, ""
+            values[code] = positive_factor(value)
+        return values, f"weekly_dip_daily_bars/certified_at={stamp}/rows={usable}"
+    except (sqlite3.Error, ValueError, TypeError, OverflowError):
+        return {}, ""
+
+
 class FactorDayEvidence:
     """同一 provider 的并发扫描共享核验结果；坏源与健康快照均有时限。"""
 
@@ -167,8 +202,11 @@ class FactorDayEvidence:
                 # 盘中指定库独立核验，不能从默认库借用另一份回包。
                 native, origin = (interface_factors(*archive_args, allow_legacy=True)
                                   if allow_daily_archive else interface_factors(*archive_args))
-                self.days[key] = dict(until=now + 1800, local=archived_factors(*archive_args),
-                                      native=native, origin=origin)
+                local = archived_factors(*archive_args)
+                # 只补整日缺档，不用旧日线覆盖已有证据或绕过候选值精确匹配。
+                if not native and not local:
+                    native, origin = certified_bar_factors(*archive_args)
+                self.days[key] = dict(until=now + 1800, local=local, native=native, origin=origin)
             evidence = self.days[key]
             archived = evidence["local"].get(code[:6])
             native = evidence["native"].get(code)

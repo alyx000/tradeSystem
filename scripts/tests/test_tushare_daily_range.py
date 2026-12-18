@@ -6,6 +6,7 @@ Stage 0（趋势主升 scanner）：原方法只回 {trade_date, pct_chg}，缺 
 """
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from unittest.mock import MagicMock
@@ -19,13 +20,92 @@ from providers.tushare_provider import TushareProvider
 
 
 @pytest.fixture
-def provider():
+def provider(tmp_path, monkeypatch):
     """绕过 initialize，仅注入 mock pro（同 test_tushare_margin 模式）。"""
+    monkeypatch.setattr("db.connection._DEFAULT_DB_PATH", tmp_path / "isolated.db")
     ts = TushareProvider({})
     ts.name = "tushare"
     ts.config = {}
     ts.pro = MagicMock()
     return ts
+
+
+@pytest.fixture
+def certified_day(tmp_path, monkeypatch):
+    class ReplayClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 18, 1, tzinfo=ZoneInfo("Asia/Shanghai")).astimezone(tz)
+
+    monkeypatch.setattr("providers.adj_factor_evidence.datetime", ReplayClock)
+    path = tmp_path / "certified.db"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE weekly_dip_bar_manifests(
+                trade_date, quote_count, factor_count, usable_count, status, certified_at);
+            CREATE TABLE weekly_dip_daily_bars(ts_code, trade_date, adj_factor, updated_at);
+            INSERT INTO weekly_dip_bar_manifests VALUES
+              ('2026-04-29',2,3,2,'certified','2026-07-25 20:27:43');
+            INSERT INTO weekly_dip_daily_bars VALUES
+              ('000063.SZ','2026-04-29',17.1055,'2026-07-25 20:27:43'),
+              ('000070.SZ','2026-04-29',3.484,'2026-07-25 20:27:43');
+        """)
+    return path
+
+
+def _conflict(provider, code="000063.SZ", values=(17.1057, 17.1055), **kwargs):
+    provider._initialized = True
+    provider.pro.query.return_value = pd.DataFrame([
+        dict(ts_code=code, trade_date="20260429", adj_factor=v) for v in values
+    ])
+    return provider.get_stock_adj_factor_range(code, "2026-02-20", "2026-12-17", **kwargs)
+
+
+def test_certified_daily_conflict_uses_original_value_per_stock(provider, certified_day, monkeypatch):
+    monkeypatch.setattr("db.connection._DEFAULT_DB_PATH", certified_day)
+    monkeypatch.setattr(provider, "get_adj_factor", lambda *_: pytest.fail("不应补取历史数据"))
+    first = _conflict(provider)
+    second = _conflict(provider, "000070.SZ", (3.4835, 3.484))
+    assert first.data == [{"trade_date": "2026-04-29", "adj_factor": 17.1055}]
+    assert second.data == [{"trade_date": "2026-04-29", "adj_factor": 3.484}]
+    assert "weekly_dip_daily_bars" in first.note and "2026-07-25 20:27:43" in first.note
+    assert not _conflict(provider, values=(17.1057, 17.1054)).success
+    assert not _conflict(provider, allow_daily_archive=True,
+                         archive_db_path=certified_day.with_name("absent.db")).success
+
+
+@pytest.mark.parametrize("primary", [{"000063.SZ": 17.1054}, {"000070.SZ": 3.484}])
+def test_certified_day_cannot_override_primary_archive(provider, certified_day, monkeypatch, primary):
+    monkeypatch.setattr("db.connection._DEFAULT_DB_PATH", certified_day)
+    monkeypatch.setattr("providers.adj_factor_evidence.interface_factors", lambda *_: (primary, "primary"))
+    result = _conflict(provider)
+    assert not result.success and "同日记录冲突" in result.error
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE weekly_dip_bar_manifests SET status='partial'",
+    "UPDATE weekly_dip_bar_manifests SET usable_count=1",
+    "UPDATE weekly_dip_bar_manifests SET factor_count=1",
+    "UPDATE weekly_dip_daily_bars SET ts_code='000063.SH' WHERE ts_code='000063.SZ'",
+    "UPDATE weekly_dip_daily_bars SET trade_date='2026-04-30'",
+    "UPDATE weekly_dip_daily_bars SET ts_code='000063.SZ'",
+    "UPDATE weekly_dip_daily_bars SET adj_factor=0",
+    "UPDATE weekly_dip_daily_bars SET updated_at='2026-07-25 20:27:44'",
+    "INSERT INTO weekly_dip_bar_manifests SELECT * FROM weekly_dip_bar_manifests",
+])
+def test_certified_daily_rejects_unverified_batch(provider, certified_day, change):
+    with sqlite3.connect(certified_day) as db:
+        db.execute(change)
+    result = _conflict(provider, allow_daily_archive=True, archive_db_path=certified_day)
+    assert not result.success and "同日记录冲突" in result.error
+
+
+@pytest.mark.parametrize("when", ["2026-04-29 14:59:59", "2026-12-17 00:00:00", "2026-12-18 12:00:00"])
+def test_certified_daily_requires_visible_batch(provider, certified_day, when):
+    with sqlite3.connect(certified_day) as db:
+        db.execute("UPDATE weekly_dip_bar_manifests SET certified_at=?", (when,))
+        db.execute("UPDATE weekly_dip_daily_bars SET updated_at=?", (when,))
+    assert not _conflict(provider, allow_daily_archive=True, archive_db_path=certified_day).success
 
 
 def _daily_df() -> pd.DataFrame:
@@ -162,7 +242,6 @@ def test_factor_conflict_uses_certified_snapshot_only_for_matching_identity(prov
 
 
 def test_certified_factors_check_same_snapshot_source_and_shanghai_visibility(tmp_path):
-    import sqlite3
     from db.schema import init_schema
     from providers.adj_factor_evidence import archived_factors
     from services.monthly_pattern import repository
