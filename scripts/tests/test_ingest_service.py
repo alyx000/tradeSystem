@@ -356,6 +356,41 @@ def test_retry_unresolved_groups_reruns_and_resolves_errors(tmp_path):
     assert unresolved["cnt"] == 0
 
 
+def test_retry_leaves_newer_failure_unresolved(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "test.db")
+    day = "2026-04-02"
+
+    def service(result):
+        provider = _FakeProvider({"get_block_trade"}, {"get_block_trade": result})
+        return IngestService(db_path, registry=_FakeRegistry(provider))
+
+    failing = service(DataResult(None, "fake", error="network timeout"))
+    retry = service(DataResult([{"trade_date": day}], "fake"))
+    for _ in range(2):
+        failing.execute_interface("block_trade", day, input_by="test")
+    execute = retry.execute_interface
+    newer = []
+
+    def interleaved(*args, **kwargs):
+        result = execute(*args, **kwargs)
+        # 请求已成功，关闭旧错误前另一个采集任务记录了同组的新失败。
+        run = failing.execute_interface("block_trade", day, input_by="test")["run"]
+        newer.append(run["run_id"])
+        return result
+
+    monkeypatch.setattr(retry, "execute_interface", interleaved)
+    result = retry.retry_unresolved_groups(input_by="test")
+    assert result["attempted_groups"] == 1
+    assert result["runs"][0]["status"] == "success"
+    assert result["resolved_errors"] == 2
+    errors = retry.inspect(day)["errors"]
+    assert len(errors) == 3
+    assert [e["run_id"] for e in errors if e["resolved_at"] is None] == newer
+    summary = retry.retry_summary()
+    assert summary["retryable_count"] == 1
+    assert "max_error_id" not in summary["groups"][0]
+
+
 def test_health_summary_returns_failure_rank_and_last_success(tmp_path):
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
