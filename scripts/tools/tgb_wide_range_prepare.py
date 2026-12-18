@@ -17,6 +17,13 @@ def replace_once(text, old, new):
 
 
 def collection_script(text):
+    # 旧模板已有 MA30 标记也需要接入，必须在保存本期日线和筛选之前完成。
+    bind = "a = align_for_run(a, receipt=receipt, folder=root)"
+    if "daily.pkl" in text and bind not in text:
+        if "align_beijing" in text or "align_for_run" in text:
+            raise ValueError("存在其他版本的因子核验，须核对脚本")
+        anchor = "a.to_pickle(root/'daily.pkl')"
+        text = replace_once(text, anchor, "from tools.factor_cache import align_for_run\n" + bind + "\n" + anchor)
     if MARKER in text:
         if "ok=legacy_match and ma30_pass" not in text:
             raise ValueError("MA30规则标记与筛选不一致")
