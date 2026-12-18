@@ -867,3 +867,102 @@ def test_recheck_never_replaces_original(tmp_path):
     assert not receipt["canonical"]
     saved = load_archived_course_model_report("macd-cyq", "2026-12-11", archive_root=tmp_path)
     assert saved["report"] == original
+
+
+@pytest.mark.parametrize("case, status", [
+    ("missing", "source_failed"), ("conflict", "source_failed"), ("one_word", "empty"), ("risk", "empty"),
+])
+def test_amp_no_candidates_stops_before_today_quotes(case, status, monkeypatch):
+    from services import course_model_scanner as scanner
+
+    tp = _amp_fixture()
+    prev, day = "2026-12-09", "2026-12-10"
+    if case == "missing":
+        del tp._daily_quotes[prev]
+    elif case == "conflict":
+        tp._daily_quotes[prev].data[0]["close"] = 11
+    elif case == "one_word":
+        tp._daily_quotes[prev].data[0].update(open=12, high=12, low=12)
+    else:
+        monkeypatch.setattr(scanner.SelectionRisk, "keep", lambda self, rows: [])
+    calls = []
+    daily = tp.get_market_daily_quotes
+    def fetch(date):
+        calls.append(date)
+        return daily(date)
+    monkeypatch.setattr(tp, "get_market_daily_quotes", fetch)
+    monkeypatch.setattr(tp, "get_stock_limit_prices", lambda _: pytest.fail("不应请求当日限价"))
+    result = scan_20cm_amplitude(tp, day)
+    assert calls == [prev]
+    assert result["status"] == status and result["hits"] == []
+    assert bool(result["excluded_one_word"]) is (case == "one_word")
+    if case == "conflict":
+        assert result["summary"]["error_count"] == 1
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("absent", "missing"), ("broken", "corrupted"), ("failed", "archived:2026-12-09"),
+    ("recompute", "recomputed:2026-12-09"),
+])
+def test_intraday_parent_recovery_distinguishes_corruption_and_absence(case, expected, monkeypatch, tmp_path):
+    from services import course_model_scanner as scanner
+
+    calls = []
+    def load(*args, **kwargs):
+        if case == "broken":
+            raise ValueError("SHA-256")
+        if case == "failed":
+            return {"report": {"status": "source_failed", "error": "行情失败"}}
+        raise FileNotFoundError
+    def recompute(provider, day):
+        calls.append(day)
+        return {"status": "empty", "hits": []}
+    monkeypatch.setattr(scanner, "load_archived_course_model_report", load)
+    monkeypatch.setattr(scanner, "scan_macd_cyq_limit_up", recompute)
+    r = scan_macd_cyq_intraday(_amp_fixture(), "2026-12-10", archive_root=tmp_path, auto_scan_prev=case != "absent")
+    assert r["prev_pool_source"] == expected
+    assert r["status"] == ("empty" if case == "recompute" else "source_failed")
+    assert calls == (["2026-12-09"] if case == "recompute" else [])
+
+
+@pytest.mark.parametrize("close, bucket", [(14.40, "excluded_limit_up"), (12.00, "non_hits")])
+def test_amp_excluded_ceiling_and_narrow_range_are_not_missing(close, bucket):
+    tp = _amp_fixture()
+    tp._daily_quotes["2026-12-10"].data[0].update(high=close, low=11.9, close=close)
+    r = scan_20cm_amplitude(tp, "2026-12-10")
+    assert r["status"] == "empty" and r["summary"]["evaluated_count"] == 1
+    assert r[bucket][0]["ts_code"] == "300100.SZ" and not r["stale_or_missing"]
+
+
+@pytest.mark.parametrize("case, status", [
+    ("short", "partial"), ("missing", "source_failed"), ("skipped", "partial"),
+    ("bad_cyq", "source_failed"), ("near", "empty"),
+])
+def test_macd_candidate_evidence_and_failure_categories(case, status, monkeypatch):
+    from services import course_model_scanner as scanner
+
+    tp = _amp_fixture()
+    day = "2026-12-09"
+    bars = [{"trade_date": day, "close": 12}]
+    meta = {"missing_turnover_days": case == "missing", "factor_verification": {"source": "mock"}}
+    monkeypatch.setattr(scanner, "fetch_stock_cyq_bars", lambda *args, **kwargs: (bars, meta))
+    monkeypatch.setattr(scanner, "macd_dif_breakout", lambda *a, **kw: dict(
+        state="short" if case == "short" else "ok", dif_new_high=True))
+    monkeypatch.setattr(scanner, "ma_alignment", lambda *a, **kw: dict(state="ok", aligned=True))
+
+    def compute(*args, **kwargs):
+        if case == "bad_cyq":
+            raise ValueError("mock")
+        return dict(valid_days=1, cumulative_turnover_pct=2, skipped_days=case == "skipped")
+
+    monkeypatch.setattr(scanner, "compute_cyq", compute)
+    monkeypatch.setattr(scanner, "evaluate_cyq_structure", lambda *a, **kw: dict(
+        state="ok", passed=False, profit_ratio_pct=80))
+    r = scan_macd_cyq_limit_up(tp, day)
+    assert r["status"] == status and not r["hits"]
+    assert r["summary"]["hit_count"] == (0 if case == "near" else None)
+    assert r["summary"]["insufficient_count"] == int(status == "partial")
+    assert r["summary"]["error_count"] == int(status == "source_failed")
+    if case == "near":
+        assert r["near_misses"][0]["missing_condition"] == "cyq_passed"
+        assert r["factor_verifications"][0]["hit"] is False

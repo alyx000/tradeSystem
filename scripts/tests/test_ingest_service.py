@@ -1173,3 +1173,80 @@ def test_limit_cpt_list_run_creates_sector_snapshot_and_entities(tmp_path):
     assert len(entities) == 2
     assert entities[0]["entity_type"] == "sector"
     assert entities[0]["role"] == "top_ranked"
+
+
+@pytest.mark.parametrize("name, fact, source", [
+    ("moneyflow_ind_ths", "sector_fund_flow", "THS"),
+    ("moneyflow_ind_dc", "sector_fund_flow", "DC"),
+    ("moneyflow_cnt_ths", "concept_fund_flow", "THS"),
+    ("moneyflow_concept_dc", "concept_fund_flow", "DC"),
+])
+def test_flow_ingest_preserves_order_and_separate_limits(tmp_path, name, fact, source):
+    from unittest.mock import Mock, call
+    from ingest.registry import get_interface
+
+    day = "2026-04-03"
+    method = get_interface(name)["provider_method"]
+    rows = [{"code": str(i), "板块名称": f"板块{i}", "amount": i} for i in range(32)]
+    rows[1]["板块名称"] = ""
+    result = DataResult(rows, "mock:flow")
+    registry = _FakeRegistry(_FakeProvider({method}, {method: result}))
+    registry.call = Mock(wraps=registry.call)
+    db_path = tmp_path / "test.db"
+    service = IngestService(str(db_path), registry=registry)
+    for _ in range(2):
+        run = service.execute_interface(name, day, input_by="pytest")["run"]
+        assert run["status"] == "success" and run["row_count"] == 32
+        assert run["snapshot_ids"] == [f"{day}:{fact}:market:{source}"]
+        assert run["entity_count"] == 29
+    assert registry.call.call_args_list == [call(method, day), call(method, day)]
+    conn = get_connection(db_path)
+    try:
+        snapshot, = conn.execute("SELECT * FROM market_fact_snapshots").fetchall()
+        assert json.loads(snapshot["facts_json"]) == {"record_count": 32, "top_rows": rows[:20], "unit": "yi"}
+        assert json.loads(snapshot["source_interfaces_json"]) == [name]
+        entities = conn.execute("SELECT * FROM fact_entities ORDER BY rowid").fetchall()
+        assert [json.loads(e["attributes_json"]) for e in entities] == rows[:1] + rows[2:30]
+        assert all(e["role"] == "mentioned" and e["entity_type"] == "sector" for e in entities)
+        assert conn.execute("SELECT COUNT(*) FROM raw_interface_payloads").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("name, data, expected", [
+    ("daily_info", [{"i": i} for i in range(31)], {"record_count": 31, "rows": [{"i": i} for i in range(30)]}),
+    ("limit_step", [{"height": "x", "step": 3, "limit_times": 6}, None, {"limit_times": "5"}],
+     {"record_count": 2, "highest_board": 5, "rows": [{"height": "x", "step": 3, "limit_times": 6}, {"limit_times": "5"}]}),
+    ("moneyflow_mkt_dc", {"amount": 0}, {"amount": 0}),
+    ("moneyflow_mkt_dc", [{"n": i} for i in range(12)], {"rows": [{"n": i} for i in range(10)]}),
+    ("moneyflow_hsgt", {"north_money": 42}, None),
+    ("limit_step", [], None),
+])
+def test_snapshot_only_writes_supported_nonempty_facts(name, data, expected, monkeypatch):
+    from unittest.mock import Mock
+
+    service = IngestService()
+    save = Mock(return_value="id")
+    monkeypatch.setattr(service, "_upsert_market_fact_snapshot", save)
+    ids = service._derive_snapshots({"interface_name": name}, target_date="2026-04-03", result=DataResult(data, "mock"))
+    if expected is None:
+        save.assert_not_called()
+        assert ids == []
+    else:
+        assert ids == ["id"] and save.call_count == 1
+        assert save.call_args.kwargs["facts"] == expected
+
+
+def test_health_streak_breaks_on_calendar_gap_without_truncating_totals(tmp_path):
+    from ingest.registry import get_interface
+
+    method = get_interface("margin")["provider_method"]
+    registry = _FakeRegistry(_FakeProvider({method}, {method: DataResult(None, "mock", error="timeout")}))
+    service = IngestService(str(tmp_path / "test.db"), registry=registry)
+    for day in ("2026-04-02", "2026-04-04", "2026-04-05", "2026-04-05"):
+        service.execute_interface("margin", day, input_by="pytest")
+    result = service.health_summary(end_date="2026-04-06", days=7)
+    assert result["total_runs"] == result["total_failures"] == 4
+    assert result["top_failed_interfaces"][0]["consecutive_failure_days"] == 2
+    hidden = service.health_summary(end_date="2026-04-06", days=7, limit=0)
+    assert hidden["top_failed_interfaces"] == [] and hidden["total_failures"] == 4

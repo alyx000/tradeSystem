@@ -684,3 +684,56 @@ def test_first_close_above_yin_high(first_open, first_close, factor, later_hit):
         assert live["last_day"]["breakouts"][0]["first_close_confirmed"] is None
         assert report["breakouts"][0]["prior_high_cross_count"] == 1
         assert report["breakouts"][0]["breakout_path"][-3][4] <= 100
+
+
+def _replay_watch_window(bars, *, limits=(0,), watch_days=5, suspended=()):
+    from services.course_model_yin_break import _MarketDayCache, simulate_yin_break_window
+
+    code = "000409.SZ"
+    days = [f"2026-06-{n:02}" for n in (8, 9, 10, 11, 12, 15)][:len(bars)]
+    keys = ("open", "high", "low", "close", "pre_close", "vol")
+    provider = _MockYinProvider(
+        limit_up={days[i]: [dict(code=code, name="样本", close=bars[i][3], limit_times=1)] for i in limits},
+        daily={day: [dict(ts_code=code, **dict(zip(keys, bar)))] for day, bar in zip(days, bars) if bar},
+        mv={day: [dict(ts_code=code, total_mv=500000)] for day in days},
+        adj={day: [dict(ts_code=code, adj_factor=1)] for day in days},
+    )
+    provider.get_suspend_list = lambda day: DataResult(
+        [dict(ts_code=code, trade_date=day, suspend_type="S", suspend_timing="")] if day in suspended else [],
+        "mock:suspend",
+    )
+    cache = _MarketDayCache(provider)
+    return simulate_yin_break_window(cache, days, watch_days=watch_days), cache
+
+
+def test_watch_last_day_remains_visible_then_expires_before_breakout():
+    bars = [(10.5, 11, 10.4, 11, 10, 100), (11.5, 11.55, 10.5, 10.7, 11, 300),
+            (11, 11.4, 10.9, 11.3, 10.7, 150), (11.3, 12, 11.2, 12, 11.3, 100)]
+    last, _ = _replay_watch_window(bars[:3], watch_days=1)
+    active, = last["last_day"]["active_pool"]
+    assert (active["age_days"], active["yin_high_adj"], active["dist_to_high_pct"]) == (1, 11.55, 2.21)
+    assert last["next_live_codes"] == []
+    expired, _ = _replay_watch_window(bars, watch_days=1)
+    assert not expired["last_day"]["active_pool"] and not expired["all_breakouts"]
+
+
+@pytest.mark.parametrize("halt", [True, False])
+def test_missing_bar_only_preserves_watch_with_full_day_halt(halt):
+    bars = [(10.5, 11, 10.4, 11, 10, 100), (11.5, 11.55, 10.5, 10.7, 11, 300),
+            None, (11, 11.7, 10.9, 11.7, 10.7, 150)]
+    sim, cache = _replay_watch_window(bars, suspended=["2026-06-10"] if halt else [])
+    assert bool(sim["all_breakouts"]) is halt
+    assert bool(cache.exclusions) is halt
+    assert any("突破窗口缺行情" in msg for msg in cache.source_errors) is (not halt)
+
+
+def test_new_breakout_supersedes_only_the_prior_pullback_watch():
+    bars = [(10.5, 11, 10.4, 11, 10, 100), (11.5, 11.55, 10.5, 10.7, 11, 300),
+            (11, 11.77, 10.9, 11.77, 10.7, 100), (12, 12.05, 11.1, 11.3, 11.77, 350),
+            (11.5, 12.2, 11.5, 12.2, 11.3, 180)]
+    sim, _ = _replay_watch_window(bars, limits=(0, 2))
+    assert len(sim["all_breakouts"]) == 2
+    assert sim["superseded_breakouts"] == [
+        dict(ts_code="000409.SZ", old_breakout_date="2026-06-10", new_breakout_date="2026-06-12")
+    ]
+    assert not sim["all_pullback_dojis"]
