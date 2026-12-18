@@ -11,6 +11,8 @@ from uuid import uuid4
 from contextlib import closing
 from db.connection import get_db, get_readonly_connection
 from ingest.coverage import audit
+from ingest.health import failure_group, summarize_health
+from ingest.projections import fact_entities, market_snapshot
 from db.migrate import migrate
 from ingest.labels import (
     bool_label,
@@ -276,88 +278,17 @@ class IngestService:
                 """,
                 tuple(runs_params),
             ).fetchone()["cnt"]
-        groups = []
-        end_date_obj = datetime.strptime(end_date, "%Y-%m-%d").date()
-        for item in failed_groups:
-            meta = self._interface_meta(item.get("interface_name"))
-            failure_dates = sorted(
-                {
-                    value
-                    for value in str(item.get("failure_dates_csv") or "").split(",")
-                    if value
-                },
-                reverse=True,
+        groups = [
+            failure_group(
+                item, note=self._interface_meta(item.get("interface_name")).get("notes"), end_date=end_dt.date(),
             )
-            consecutive_failure_days = 0
-            if failure_dates:
-                cursor = datetime.strptime(failure_dates[0], "%Y-%m-%d").date()
-                for value in failure_dates:
-                    current = datetime.strptime(value, "%Y-%m-%d").date()
-                    if current != cursor:
-                        break
-                    consecutive_failure_days += 1
-                    cursor = current - timedelta(days=1)
-            last_success_biz_date = item.get("last_success_biz_date")
-            days_since_last_success = None
-            if last_success_biz_date:
-                last_success_date = datetime.strptime(last_success_biz_date, "%Y-%m-%d").date()
-                days_since_last_success = (end_date_obj - last_success_date).days
-            groups.append(
-                {
-                    **item,
-                    "interface_note": meta.get("notes"),
-                    "interface_label": short_interface_meaning(item.get("interface_name"), meta.get("notes")),
-                    "consecutive_failure_days": consecutive_failure_days,
-                    "days_since_last_success": days_since_last_success,
-                }
-            )
-        top_groups = groups[:limit]
-        failed_interface_count = len(groups)
-        never_succeeded_count = sum(1 for item in groups if not item.get("last_success_biz_date"))
-        total_failures = sum(int(item["failure_count"] or 0) for item in groups)
-        unresolved_failures = sum(int(item["unresolved_count"] or 0) for item in groups)
-        failure_rate = round(total_failures / total_runs, 4) if total_runs else None
-        top_consecutive_failure_days = top_groups[0].get("consecutive_failure_days", 0) if top_groups else 0
-        summary_status_label = health_status_label(
-            unresolved_failures=unresolved_failures,
-            failed_interface_count=failed_interface_count,
-            never_succeeded_count=never_succeeded_count,
-            consecutive_failure_days=top_consecutive_failure_days,
-            total_failures=total_failures,
+            for item in failed_groups
+        ]
+        return summarize_health(
+            groups=groups, daily_rows=daily_rows, total_runs=total_runs, coverage=coverage,
+            start_date=start_date, end_date=end_date, days=days, limit=limit,
+            stage=stage, interface_name=interface_name,
         )
-        summary_status_reason = health_status_reason(
-            unresolved_failures=unresolved_failures,
-            failed_interface_count=failed_interface_count,
-            never_succeeded_count=never_succeeded_count,
-            consecutive_failure_days=top_consecutive_failure_days,
-            total_failures=total_failures,
-        )
-        if coverage:
-            if not total_failures or (summary_status_label == "有波动" and coverage["status"] != "稳定"):
-                summary_status_label = coverage["status"]
-                summary_status_reason = coverage["reason"]
-            else:
-                summary_status_reason += " " + coverage["reason"]
-        elif not total_runs and not total_failures:
-            summary_status_label, summary_status_reason = "未核验", "窗口内无运行记录。"
-        return {
-            "coverage": coverage,
-            "start_date": start_date,
-            "end_date": end_date,
-            "days": days,
-            "stage": stage,
-            "interface_name": interface_name,
-            "total_runs": total_runs,
-            "total_failures": total_failures,
-            "unresolved_failures": unresolved_failures,
-            "failed_interface_count": failed_interface_count,
-            "never_succeeded_count": never_succeeded_count,
-            "failure_rate": failure_rate,
-            "status_label": summary_status_label,
-            "status_reason": summary_status_reason,
-            "top_failed_interfaces": top_groups,
-            "daily_failures": daily_rows,
-        }
 
     def dashboard_health_summary(
         self,
@@ -964,186 +895,20 @@ class IngestService:
         target_date: str,
         result: DataResult,
     ) -> list[str]:
-        created: list[str] = []
-        data = result.data
-
-        if interface["interface_name"] == "margin" and isinstance(data, dict):
-            facts = {
-                "trade_date": data.get("trade_date", target_date),
-                "total_rzye_yi": data.get("total_rzye_yi"),
-                "total_rqye_yi": data.get("total_rqye_yi"),
-                "total_rzrqye_yi": data.get("total_rzrqye_yi"),
-                "exchanges": data.get("exchanges", []),
-            }
-            created.append(
-                self._upsert_market_fact_snapshot(
-                    biz_date=target_date,
-                    fact_type="margin_stats",
-                    subject_type="market",
-                    subject_code="CN",
-                    subject_name="A股市场",
-                    facts=facts,
-                    source_interfaces=[interface["interface_name"]],
-                )
-            )
-
-        # 北向净额已下线（口径存疑）：moneyflow_hsgt 不再派生 capital_flow 事实快照。
-        # 沪深交易所 2024-08-16 起停更北向每日净流入，north_money 口径存疑（个股净额全 0、
-        # 聚合非 0），不当事实存储；原始 payload 仍由 raw_interface_payloads 归档保留。
-
-        if interface["interface_name"] == "top_inst":
-            rows = [row for row in self._normalize_rows(data) if isinstance(row, dict)]
-            if rows:
-                top_positive = sorted(
-                    rows,
-                    key=lambda item: float(item.get("net_amount", 0) or 0),
-                    reverse=True,
-                )[:10]
-                facts = {
-                    "record_count": len(rows),
-                    "positive_net_count": sum(1 for item in rows if float(item.get("net_amount", 0) or 0) > 0),
-                    "top_positive_stocks": [
-                        {
-                            "code": item.get("code"),
-                            "name": item.get("name"),
-                            "reason": item.get("reason"),
-                            "net_amount": float(item.get("net_amount", 0) or 0),
-                        }
-                        for item in top_positive
-                    ],
-                }
-                created.append(
-                    self._upsert_market_fact_snapshot(
-                        biz_date=target_date,
-                        fact_type="watchlist_context",
-                        subject_type="market",
-                        subject_code="CN",
-                        subject_name="龙虎榜机构席位",
-                        facts=facts,
-                        source_interfaces=[interface["interface_name"]],
-                    )
-                )
-
-        if interface["interface_name"] == "daily_info":
-            rows = [row for row in self._normalize_rows(data) if isinstance(row, dict)]
-            if rows:
-                created.append(
-                    self._upsert_market_fact_snapshot(
-                        biz_date=target_date,
-                        fact_type="market_stats",
-                        subject_type="market",
-                        subject_code="CN",
-                        subject_name="A股市场交易统计",
-                        facts={
-                            "record_count": len(rows),
-                            "rows": rows[:30],
-                        },
-                        source_interfaces=[interface["interface_name"]],
-                    )
-                )
-
-        if interface["interface_name"] == "limit_step":
-            rows = [row for row in self._normalize_rows(data) if isinstance(row, dict)]
-            if rows:
-                highest_board = 0
-                for row in rows:
-                    for key in ("height", "step", "limit_times"):
-                        value = row.get(key)
-                        try:
-                            highest_board = max(highest_board, int(value))
-                            break
-                        except (TypeError, ValueError):
-                            continue
-                created.append(
-                    self._upsert_market_fact_snapshot(
-                        biz_date=target_date,
-                        fact_type="limit_ladder",
-                        subject_type="market",
-                        subject_code="CN",
-                        subject_name="连板天梯",
-                        facts={
-                            "record_count": len(rows),
-                            "highest_board": highest_board,
-                            "rows": rows[:50],
-                        },
-                        source_interfaces=[interface["interface_name"]],
-                    )
-                )
-
-        if interface["interface_name"] == "limit_cpt_list":
-            rows = [row for row in self._normalize_rows(data) if isinstance(row, dict)]
-            if rows:
-                created.append(
-                    self._upsert_market_fact_snapshot(
-                        biz_date=target_date,
-                        fact_type="strongest_sectors",
-                        subject_type="market",
-                        subject_code="CN",
-                        subject_name="最强板块统计",
-                        facts={
-                            "record_count": len(rows),
-                            "top_sectors": rows[:20],
-                        },
-                        source_interfaces=[interface["interface_name"]],
-                    )
-                )
-
-        if interface["interface_name"] in {"moneyflow_ind_ths", "moneyflow_ind_dc"}:
-            rows = [row for row in self._normalize_rows(data) if isinstance(row, dict)]
-            if rows:
-                subject_code = "THS" if interface["interface_name"].endswith("_ths") else "DC"
-                created.append(
-                    self._upsert_market_fact_snapshot(
-                        biz_date=target_date,
-                        fact_type="sector_fund_flow",
-                        subject_type="market",
-                        subject_code=subject_code,
-                        subject_name="板块资金流向",
-                        facts={
-                            "record_count": len(rows),
-                            "top_rows": rows[:20],
-                            "unit": "yi",
-                        },
-                        source_interfaces=[interface["interface_name"]],
-                    )
-                )
-
-        if interface["interface_name"] in {"moneyflow_cnt_ths", "moneyflow_concept_dc"}:
-            rows = [row for row in self._normalize_rows(data) if isinstance(row, dict)]
-            if rows:
-                subject_code = "THS" if interface["interface_name"].endswith("_ths") else "DC"
-                created.append(
-                    self._upsert_market_fact_snapshot(
-                        biz_date=target_date,
-                        fact_type="concept_fund_flow",
-                        subject_type="market",
-                        subject_code=subject_code,
-                        subject_name="概念板块资金流向",
-                        facts={
-                            "record_count": len(rows),
-                            "top_rows": rows[:20],
-                            "unit": "yi",
-                        },
-                        source_interfaces=[interface["interface_name"]],
-                    )
-                )
-
-        if interface["interface_name"] == "moneyflow_mkt_dc":
-            rows = [row for row in self._normalize_rows(data) if isinstance(row, dict)]
-            if rows:
-                created.append(
-                    self._upsert_market_fact_snapshot(
-                        biz_date=target_date,
-                        fact_type="market_moneyflow",
-                        subject_type="market",
-                        subject_code="CN",
-                        subject_name="大盘资金流向",
-                        facts=rows[0] if len(rows) == 1 else {"rows": rows[:10]},
-                        source_interfaces=[interface["interface_name"]],
-                    )
-                )
-
-        return created
+        name = interface["interface_name"]
+        snapshot = market_snapshot(name, result.data, target_date=target_date)
+        if snapshot is None:
+            return []
+        snapshot_id = self._upsert_market_fact_snapshot(
+            biz_date=target_date,
+            fact_type=snapshot.fact_type,
+            subject_type="market",
+            subject_code=snapshot.subject_code,
+            subject_name=snapshot.subject_name,
+            facts=snapshot.facts,
+            source_interfaces=[name],
+        )
+        return [snapshot_id]
 
     def _derive_fact_entities(
         self,
@@ -1152,98 +917,7 @@ class IngestService:
         target_date: str,
         result: DataResult,
     ) -> int:
-        rows = [row for row in self._normalize_rows(result.data) if isinstance(row, dict)]
-        entities: list[dict[str, Any]] = []
-
-        if interface["interface_name"] == "top_inst":
-            for row in rows:
-                code = str(row.get("code", "") or "").upper()
-                name = str(row.get("name", "") or "").strip()
-                if not code or not name:
-                    continue
-                entities.append(
-                    {
-                        "entity_type": "stock",
-                        "entity_code": code,
-                        "entity_name": name,
-                        "role": "top_ranked",
-                        "attributes": {
-                            "reason": row.get("reason", ""),
-                            "buy_amount": float(row.get("buy_amount", 0) or 0),
-                            "sell_amount": float(row.get("sell_amount", 0) or 0),
-                            "net_amount": float(row.get("net_amount", 0) or 0),
-                        },
-                    }
-                )
-
-        if interface["interface_name"] == "block_trade":
-            for row in rows:
-                code = str(row.get("code") or row.get("ts_code") or "").upper()
-                name = str(row.get("name", "") or "").strip()
-                if not code or not name:
-                    continue
-                entities.append(
-                    {
-                        "entity_type": "stock",
-                        "entity_code": code,
-                        "entity_name": name,
-                        "role": "mentioned",
-                        "attributes": {
-                            key: row.get(key)
-                            for key in ("price", "vol", "amount", "buyer", "seller", "trade_date")
-                            if key in row
-                        },
-                    }
-                )
-
-        if interface["interface_name"] == "limit_cpt_list":
-            for row in rows[:20]:
-                sector_code = str(row.get("ts_code") or row.get("code") or "").strip()
-                sector_name = str(
-                    row.get("name")
-                    or row.get("concept_name")
-                    or row.get("industry_name")
-                    or row.get("sector_name")
-                    or ""
-                ).strip()
-                if not sector_name:
-                    continue
-                entities.append(
-                    {
-                        "entity_type": "sector",
-                        "entity_code": sector_code or None,
-                        "entity_name": sector_name,
-                        "role": "top_ranked",
-                        "attributes": {
-                            key: row.get(key)
-                            for key in ("trade_date", "amount", "up_num", "rank", "pct_chg")
-                            if key in row
-                        },
-                    }
-                )
-
-        if interface["interface_name"] in {"moneyflow_ind_ths", "moneyflow_ind_dc", "moneyflow_cnt_ths", "moneyflow_concept_dc"}:
-            for row in rows[:30]:
-                sector_code = str(row.get("ts_code") or row.get("code") or "").strip()
-                sector_name = str(
-                    row.get("name")
-                    or row.get("板块名称")
-                    or row.get("industry_name")
-                    or row.get("concept_name")
-                    or ""
-                ).strip()
-                if not sector_name:
-                    continue
-                entities.append(
-                    {
-                        "entity_type": "sector",
-                        "entity_code": sector_code or None,
-                        "entity_name": sector_name,
-                        "role": "mentioned",
-                        "attributes": row,
-                    }
-                )
-
+        entities = fact_entities(interface["interface_name"], result.data)
         if not entities:
             return 0
         return self._replace_fact_entities(
