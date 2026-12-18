@@ -34,6 +34,8 @@ class _StubPro:
     def query(self, api_name: str, **params):
         self.query_calls.append((api_name, params))
         if api_name == "daily_basic":
+            if params.get("offset"):
+                return pd.DataFrame()
             if params.get("ts_code") == "300750.SZ" and params.get("trade_date") == "20260403":
                 return pd.DataFrame([
                     {"ts_code": "300750.SZ", "trade_date": "20260403", "turnover_rate": 3.2},
@@ -118,7 +120,8 @@ def _provider() -> TushareProvider:
     return provider
 
 
-def test_get_daily_basic_returns_records():
+def test_get_daily_basic_returns_records(monkeypatch):
+    monkeypatch.setattr("providers.tushare_provider.MARKET_DAY_MIN_CODES", 1)
     provider = _provider()
 
     result = provider.get_daily_basic("2026-04-03")

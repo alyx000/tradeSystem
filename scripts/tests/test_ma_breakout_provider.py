@@ -7,11 +7,12 @@ import pandas as pd
 from providers.tushare_provider import TushareProvider
 
 
-def test_market_daily_quotes_include_amount_fields_for_ma_breakout():
+def test_market_daily_quotes_include_amount_fields_for_ma_breakout(monkeypatch):
+    monkeypatch.setattr("providers.tushare_provider.MARKET_DAY_MIN_CODES", 1)
     provider = TushareProvider(config={"token": "x"})
     provider.pro = MagicMock()
     provider._initialized = True
-    provider.pro.daily.return_value = pd.DataFrame([
+    provider.pro.daily.side_effect = [pd.DataFrame([
         {
             "ts_code": "600001.SH",
             "trade_date": "20260612",
@@ -24,7 +25,7 @@ def test_market_daily_quotes_include_amount_fields_for_ma_breakout():
             "vol": 10000.0,
             "amount": 120000.0,
         }
-    ])
+    ]), pd.DataFrame()]
 
     result = provider.get_market_daily_quotes("2026-06-12")
 

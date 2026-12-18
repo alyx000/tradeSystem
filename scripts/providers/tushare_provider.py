@@ -14,12 +14,16 @@ import logging
 import math
 import re
 from datetime import date, datetime, timedelta
+from time import monotonic
 from requests import HTTPError
 from .base import DataProvider, DataResult, DataType, Confidence, Timeliness
 from .adj_factor_evidence import FactorDayEvidence, positive_factor
 from .base import source_failure_kind
 
 logger = logging.getLogger(__name__)
+
+# 仅用于识别近年全市场快照明显截断，逐股覆盖仍由消费方按当日名单核验。
+MARKET_DAY_MIN_CODES = 5000
 
 
 def _normalize_trade_date(raw) -> str | None:
@@ -621,18 +625,73 @@ class TushareProvider(DataProvider):
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
+    def _market_page_timeout(self) -> float:
+        timeout = getattr(self.pro, "_timeout", None)
+        return min(timeout, 30) if type(timeout) in (int, float) else 30
+
+    def _market_day_records(self, api: str, day: str, *, fields: str = "") -> DataResult:
+        """取同日整表，按实际原始页长翻页。仅合并所有字段都相同的重复行。"""
+        source = f"tushare:{api}"
+        deadline = monotonic() + self._market_page_timeout()
+        previous = None
+        for limit in (6000, 5000):
+            offset = 0
+            unique = {}
+            for _ in range(20):
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"{api} {day} 整表分页超时")
+                params = {"trade_date": day, "limit": limit, "offset": offset, "_request_timeout": remaining}
+                if api == "daily":
+                    page = self._df_to_records(self.pro.daily(fields=fields, **params))
+                else:
+                    page = self._query_records(api, **params)
+                if monotonic() >= deadline:
+                    raise TimeoutError(f"{api} {day} 整表分页超时")
+                if not page:
+                    # 镜像曾将前 3000 个代码各返回两次后提前结束。只允许整批重新分
+                    # 页一次，不跨批补行。正常短页也必须读至空页。
+                    if previous is not None and any(unique.get(k) != v for k, v in previous.items()):
+                        raise ValueError(f"{api} {day} 再次分页缺少原证券或同日记录不一致")
+                    if day >= "20250101" and offset and len(unique) < MARKET_DAY_MIN_CODES:
+                        previous = unique
+                        break
+                    if offset and offset % limit == 0 and (previous is not None or len(unique) < offset):
+                        if previous is not None:
+                            raise ValueError(f"{api} {day} 再次分页恰好满页，覆盖无法确认")
+                        previous = unique
+                        break
+                    note = f"{day} 原始 {offset} 行，唯一证券 {len(unique)} 只"
+                    if previous is not None:
+                        note += f"，首批 {len(previous)} 只，已重新分页核验"
+                    return DataResult(
+                        data=list(unique.values()), source=source,
+                        note=note,
+                    )
+                before = len(unique)
+                for item in page:
+                    code = item.get("ts_code")
+                    if (not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", code)
+                            or item.get("code", code) != code
+                            or item.get("trade_date") not in (day, f"{day[:4]}-{day[4:6]}-{day[6:]}")):
+                        raise ValueError(f"{api} {day} 分页日期或证券代码异常")
+                    if unique.setdefault(code, item) != item:
+                        raise ValueError(f"{api} {day} {code} 同日记录冲突")
+                if len(unique) == before:
+                    raise ValueError(f"{api} {day} 翻页无新增证券，拒绝重复页")
+                offset += len(page)
+            else:
+                raise ValueError(f"{api} {day} 分页上限内未见空页")
+        raise ValueError(f"{api} {day} 全市场回包疑似截断，唯一证券仅 {len(unique)} 只")
+
     def get_daily_basic(self, date: str) -> DataResult:
         """获取全市场每日指标快照。"""
         try:
-            d = self._date_fmt(date)
-            return DataResult(
-                data=self._query_records("daily_basic", trade_date=d),
-                source="tushare:daily_basic",
-            )
+            return self._market_day_records("daily_basic", self._date_fmt(date))
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
-    def get_adj_factor(self, date: str) -> DataResult:
+    def get_adj_factor(self, date: str, *, deadline: float | None = None) -> DataResult:
         """获取全市场复权因子快照。"""
         try:
             d = self._date_fmt(date)
@@ -645,9 +704,17 @@ class TushareProvider(DataProvider):
             seen = set()
             offset = 0
             for _ in range(20):
+                options = {}
+                if deadline is not None:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(f"adj_factor {d} 分页超时")
+                    options["_request_timeout"] = min(remaining, self._market_page_timeout())
                 page = self._query_records(
-                    "adj_factor", trade_date=d, limit=5000, offset=offset,
+                    "adj_factor", trade_date=d, limit=5000, offset=offset, **options,
                 )
+                if deadline is not None and monotonic() >= deadline:
+                    raise TimeoutError(f"adj_factor {d} 分页超时")
                 if not page:
                     return DataResult(data=records, source="tushare:adj_factor")
                 for row in page:
@@ -2611,25 +2678,17 @@ class TushareProvider(DataProvider):
             )
 
     def get_market_daily_quotes(self, date: str) -> DataResult:
-        """全市场个股当日 OHLC + 昨收（业绩预告次日缺口验证用）。
-
-        日志记返回行数：单次 pro.daily(trade_date=) 对全市场 A 股（~5400 只 < 单页
-        ~6000 上限）通常一次返完，但若镜像截断/部分返回，下游缺口验证对缺行情候选静默
-        跳过——行数落日志使截断可事后诊断（消费端再做地板校验，见 service）。
-        """
+        """分页核验全市场个股当日 OHLC、量额和昨收。"""
         try:
             d = self._date_fmt(date)
-            df = self.pro.daily(
-                trade_date=d,
+            result = self._market_day_records(
+                "daily", d,
                 fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount",
             )
-            if df is None or df.empty:
-                return DataResult(data=[], source="tushare:daily")
-            records = self._df_to_records(df)
-            for item in records:
+            for item in result.data:
                 item.setdefault("code", item.get("ts_code"))
-            logger.info("[market_daily_quotes] %s 返回 %d 行", d, len(records))
-            return DataResult(data=records, source="tushare:daily")
+            logger.info("[market_daily_quotes] %s", result.note)
+            return result
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
