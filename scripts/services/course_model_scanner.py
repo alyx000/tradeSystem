@@ -20,7 +20,7 @@ from functools import partial
 import math
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 from services.selection_risk import SelectionRisk
@@ -283,6 +283,149 @@ def _amount(bar):
 # ---------------------------------------------------------------------------
 
 
+class _MacdEvaluation(NamedTuple):
+    state: Literal["error", "insufficient", "hit", "near_miss", "miss"]
+    record: dict[str, Any]
+    verification: dict[str, Any] | None = None
+
+
+class _MacdSettings(NamedTuple):
+    dif_lookback: int
+    ma_windows: tuple[int, ...]
+    min_profit_ratio: float
+    max_conc_70: float
+    require_dense: bool
+    lookback_calendar_days: int
+    turnover_mode: str
+    decay: float
+    max_limit_times: int | None
+
+
+def _evaluate_macd_stock(
+    item, daily_map, *, tushare_provider, day_iso, verifier, settings: _MacdSettings,
+) -> _MacdEvaluation:
+    """单股核验。缺证据、计算失败和已核验未命中分别计数。"""
+    ts_code = _norm_ts_code(item.get("code") or item.get("ts_code"))
+    name = str(item.get("name") or "").strip()
+    first_time_raw = str(item.get("first_time") or "").strip()
+    first_time_fmt = format_seal_time(first_time_raw)
+    early_seal = is_early_seal_time(first_time_raw)
+    limit_times = _streak(item)
+    day_quote = daily_map.get(ts_code)
+    if not _matches_close(item, day_quote) or (settings.max_limit_times is not None and limit_times is None):
+        return _MacdEvaluation("error", {"ts_code": ts_code, "name": name, "error": "日榜与当日日线未核对或连板次数缺失"})
+    one_word = is_one_word_limit_up(day_quote)
+    raw_close = float(day_quote["close"])
+    amount_billion = _amount(day_quote)
+
+    try:
+        bars, cyq_meta = fetch_stock_cyq_bars(
+            tushare_provider,
+            ts_code,
+            end_date=day_iso,
+            lookback_calendar_days=settings.lookback_calendar_days,
+            turnover_mode=settings.turnover_mode,
+            conflict_verifier=verifier,
+        )
+    except Exception as exc:
+        return _MacdEvaluation("error", {"ts_code": ts_code, "name": name, "error": str(exc)})
+
+    if not bars or bars[-1]["trade_date"] != day_iso:
+        latest = bars[-1]["trade_date"] if bars else "无"
+        return _MacdEvaluation("error", {
+            "ts_code": ts_code,
+            "name": name,
+            "error": f"前复权区间日线末日为 {latest}，与目标日 {day_iso} 不一致",
+        })
+
+    dates = [b["trade_date"] for b in bars]
+    if (cyq_meta.get("missing_turnover_days") or dates != sorted(set(dates))
+            or abs(bars[-1]["close"] - raw_close) > 0.005):
+        return _MacdEvaluation("error", {"ts_code": ts_code, "name": name, "error": "换手缺日、日期重复或价格与日线不符"})
+    closes = [b["close"] for b in bars]
+    macd_info = macd_dif_breakout(closes, lookback=settings.dif_lookback)
+    ma_main = ma_alignment(closes, windows=settings.ma_windows)
+    ma_strict = ma_alignment(closes, windows=STRICT_MA_WINDOWS)
+
+    if macd_info["state"] != "ok" or ma_main["state"] != "ok":
+        return _MacdEvaluation("insufficient", {
+            "ts_code": ts_code,
+            "name": name,
+            "valid_bars": len(bars),
+            "macd_state": macd_info["state"],
+            "ma_state": ma_main["state"],
+        })
+
+    try:
+        cyq_raw = compute_cyq(bars, grid_size=300, decay=settings.decay)
+    except Exception as exc:
+        return _MacdEvaluation("error", {"ts_code": ts_code, "name": name, "error": f"CYQ 计算失败: {exc}"})
+    cyq_eval = evaluate_cyq_structure(
+        cyq_raw,
+        min_profit_ratio=settings.min_profit_ratio,
+        max_conc_70=settings.max_conc_70,
+        require_dense=settings.require_dense,
+    )
+    if cyq_eval["state"] != "ok" or cyq_raw.get("skipped_days"):
+        return _MacdEvaluation("insufficient", {
+            "ts_code": ts_code,
+            "name": name,
+            "valid_bars": len(bars),
+            "macd_state": macd_info["state"],
+            "ma_state": ma_main["state"],
+            "cyq_state": cyq_eval["state"],
+        })
+
+    cond_macd = bool(macd_info["dif_new_high"])
+    cond_ma = bool(ma_main["aligned"])
+    cond_cyq = bool(cyq_eval["passed"])
+    passed_count = int(cond_macd) + int(cond_ma) + int(cond_cyq)
+
+    record = {
+        "ts_code": ts_code,
+        "name": name,
+        "board": "20cm" if is_20cm_code(ts_code) else "10cm",
+        "industry": str(item.get("industry") or "").strip(),
+        "close": round(raw_close, 2) if raw_close is not None else None,
+        "pct_chg": _safe_float(item.get("pct_chg")),
+        "amount_billion": amount_billion,
+        "turnover_rate": _turnover(item),
+        "limit_times": limit_times,
+        "limit_stat": str(item.get("limit_stat") or "").strip(),
+        "first_time": first_time_fmt,
+        "early_seal": early_seal,
+        "is_one_word": one_word,
+        "macd": macd_info,
+        "ma_aligned": cond_ma,
+        "ma_strict_55": ma_strict.get("aligned"),
+        "ma_broken_at": ma_main.get("broken_at"),
+        "cyq": cyq_eval,
+        "cyq_meta": {
+            "valid_days": cyq_raw["valid_days"],
+            "cumulative_turnover_pct": cyq_raw["cumulative_turnover_pct"],
+            "fallback_total_days": cyq_meta.get("fallback_total_days", 0),
+        },
+        "conditions": {
+            "macd_dif_new_high": cond_macd,
+            "ma_aligned": cond_ma,
+            "cyq_passed": cond_cyq,
+        },
+    }
+
+    verification = None
+    if cyq_meta.get("factor_verification"):
+        verification = {
+            "ts_code": ts_code, "name": name, **cyq_meta["factor_verification"],
+            "conditions": record["conditions"], "hit": passed_count == 3,
+        }
+    if passed_count == 3:
+        return _MacdEvaluation("hit", record, verification)
+    if passed_count == 2:
+        record["missing_condition"] = next(k for k, ok in record["conditions"].items() if not ok)
+        return _MacdEvaluation("near_miss", record, verification)
+    return _MacdEvaluation("miss", record, verification)
+
+
 def scan_macd_cyq_limit_up(
     tushare_provider: Any,
     trade_date: str,
@@ -303,17 +446,12 @@ def scan_macd_cyq_limit_up(
     if not day_iso:
         raise ValueError("trade_date 不能为空")
 
-    params = {
-        "dif_lookback": dif_lookback,
-        "ma_windows": list(ma_windows),
-        "min_profit_ratio": min_profit_ratio,
-        "max_conc_70": max_conc_70,
-        "require_dense": require_dense,
-        "lookback_calendar_days": lookback_calendar_days,
-        "turnover_mode": turnover_mode,
-        "decay": decay,
-        "max_limit_times": max_limit_times,
-    }
+    settings = _MacdSettings(
+        dif_lookback=dif_lookback, ma_windows=ma_windows, min_profit_ratio=min_profit_ratio,
+        max_conc_70=max_conc_70, require_dense=require_dense, lookback_calendar_days=lookback_calendar_days,
+        turnover_mode=turnover_mode, decay=decay, max_limit_times=max_limit_times,
+    )
+    params = {**settings._asdict(), "ma_windows": list(ma_windows)}
 
     limit_res = tushare_provider.get_limit_up_list(day_iso)
     if not _valid_list(limit_res, day_iso):
@@ -368,140 +506,23 @@ def scan_macd_cyq_limit_up(
     risk = SelectionRisk(day_iso)
     candidates = risk.keep(candidates)
     for item in candidates:
-        ts_code = _norm_ts_code(item.get("code") or item.get("ts_code"))
-        name = str(item.get("name") or "").strip()
-        first_time_raw = str(item.get("first_time") or "").strip()
-        first_time_fmt = format_seal_time(first_time_raw)
-        early_seal = is_early_seal_time(first_time_raw)
-        limit_times = _streak(item)
-        day_quote = daily_map.get(ts_code)
-        if not _matches_close(item, day_quote) or (max_limit_times is not None and limit_times is None):
-            errors.append({"ts_code": ts_code, "name": name, "error": "日榜与当日日线未核对或连板次数缺失"})
-            continue
-        one_word = is_one_word_limit_up(day_quote)
-        raw_close = float(day_quote["close"])
-        amount_billion = _amount(day_quote)
-
-        try:
-            bars, cyq_meta = fetch_stock_cyq_bars(
-                tushare_provider,
-                ts_code,
-                end_date=day_iso,
-                lookback_calendar_days=lookback_calendar_days,
-                turnover_mode=turnover_mode,
-                conflict_verifier=verifier,
-            )
-        except Exception as exc:
-            errors.append({"ts_code": ts_code, "name": name, "error": str(exc)})
-            continue
-
-        if not bars or bars[-1]["trade_date"] != day_iso:
-            latest = bars[-1]["trade_date"] if bars else "无"
-            errors.append({
-                "ts_code": ts_code,
-                "name": name,
-                "error": f"前复权区间日线末日为 {latest}，与目标日 {day_iso} 不一致",
-            })
-            continue
-
-        dates = [b["trade_date"] for b in bars]
-        if (cyq_meta.get("missing_turnover_days") or dates != sorted(set(dates))
-                or abs(bars[-1]["close"] - raw_close) > 0.005):
-            errors.append({"ts_code": ts_code, "name": name, "error": "换手缺日、日期重复或价格与日线不符"})
-            continue
-        closes = [b["close"] for b in bars]
-        macd_info = macd_dif_breakout(closes, lookback=dif_lookback)
-        ma_main = ma_alignment(closes, windows=ma_windows)
-        ma_strict = ma_alignment(closes, windows=STRICT_MA_WINDOWS)
-
-        if macd_info["state"] != "ok" or ma_main["state"] != "ok":
-            insufficient.append({
-                "ts_code": ts_code,
-                "name": name,
-                "valid_bars": len(bars),
-                "macd_state": macd_info["state"],
-                "ma_state": ma_main["state"],
-            })
-            continue
-
-        try:
-            cyq_raw = compute_cyq(bars, grid_size=300, decay=decay)
-        except Exception as exc:
-            errors.append({"ts_code": ts_code, "name": name, "error": f"CYQ 计算失败: {exc}"})
-            continue
-        cyq_eval = evaluate_cyq_structure(
-            cyq_raw,
-            min_profit_ratio=min_profit_ratio,
-            max_conc_70=max_conc_70,
-            require_dense=require_dense,
+        evaluation = _evaluate_macd_stock(
+            item, daily_map, tushare_provider=tushare_provider, day_iso=day_iso,
+            verifier=verifier, settings=settings,
         )
-        if cyq_eval["state"] != "ok" or cyq_raw.get("skipped_days"):
-            insufficient.append({
-                "ts_code": ts_code,
-                "name": name,
-                "valid_bars": len(bars),
-                "macd_state": macd_info["state"],
-                "ma_state": ma_main["state"],
-                "cyq_state": cyq_eval["state"],
-            })
+        if evaluation.state == "error":
+            errors.append(evaluation.record)
             continue
-
+        if evaluation.state == "insufficient":
+            insufficient.append(evaluation.record)
+            continue
         evaluated_count += 1
-        cond_macd = bool(macd_info["dif_new_high"])
-        cond_ma = bool(ma_main["aligned"])
-        cond_cyq = bool(cyq_eval["passed"])
-        passed_count = int(cond_macd) + int(cond_ma) + int(cond_cyq)
-
-        record = {
-            "ts_code": ts_code,
-            "name": name,
-            "board": "20cm" if is_20cm_code(ts_code) else "10cm",
-            "industry": str(item.get("industry") or "").strip(),
-            "close": round(raw_close, 2) if raw_close is not None else None,
-            "pct_chg": _safe_float(item.get("pct_chg")),
-            "amount_billion": amount_billion,
-            "turnover_rate": _turnover(item),
-            "limit_times": limit_times,
-            "limit_stat": str(item.get("limit_stat") or "").strip(),
-            "first_time": first_time_fmt,
-            "early_seal": early_seal,
-            "is_one_word": one_word,
-            "macd": macd_info,
-            "ma_aligned": cond_ma,
-            "ma_strict_55": ma_strict.get("aligned"),
-            "ma_broken_at": ma_main.get("broken_at"),
-            "cyq": cyq_eval,
-            "cyq_meta": {
-                "valid_days": cyq_raw["valid_days"],
-                "cumulative_turnover_pct": cyq_raw["cumulative_turnover_pct"],
-                "fallback_total_days": cyq_meta.get("fallback_total_days", 0),
-            },
-            "conditions": {
-                "macd_dif_new_high": cond_macd,
-                "ma_aligned": cond_ma,
-                "cyq_passed": cond_cyq,
-            },
-        }
-
-        if cyq_meta.get("factor_verification"):
-            verifications.append({
-                "ts_code": ts_code, "name": name, **cyq_meta["factor_verification"],
-                "conditions": record["conditions"], "hit": passed_count == 3,
-            })
-        if cond_macd and cond_ma and cond_cyq:
-            hits.append(record)
-        elif passed_count == 2:
-            missing = [
-                k
-                for k, ok in (
-                    ("macd_dif_new_high", cond_macd),
-                    ("ma_aligned", cond_ma),
-                    ("cyq_passed", cond_cyq),
-                )
-                if not ok
-            ]
-            record["missing_condition"] = missing[0]
-            near_misses.append(record)
+        if evaluation.verification is not None:
+            verifications.append(evaluation.verification)
+        if evaluation.state == "hit":
+            hits.append(evaluation.record)
+        elif evaluation.state == "near_miss":
+            near_misses.append(evaluation.record)
 
     hits.sort(
         key=lambda r: (
@@ -559,6 +580,153 @@ def scan_macd_cyq_limit_up(
 # ---------------------------------------------------------------------------
 # 模式二：20cm 非一字涨停次日高振幅小回撤扫描（支持 post / live）
 # ---------------------------------------------------------------------------
+
+
+def _quote_gap(cand, quote, day_iso, *, mode, check_now, slot=None):
+    """行情缺口按原模型记录。仅 MACD 盘中复核要求精确到指定分钟。"""
+    identity = {"ts_code": cand["ts_code"], "name": cand.get("name", "")}
+    if not quote:
+        return {**identity, "reason": f"{day_iso} 行情缺失（可能停牌或接口未返回）"}
+    if mode != "live":
+        return None
+    fresh, reason, quoted_at = quote_is_fresh(quote, check_now)
+    if (not fresh or quoted_at is None or quoted_at.date().isoformat() != day_iso
+            or (slot is not None and quoted_at.strftime("%H%M") != slot) or quoted_at > check_now):
+        fallback = (f"实时报价与 {day_iso} 目标分钟 {slot} 不一致" if slot is not None
+                    else f"实时行情日期与目标日 {day_iso} 不一致")
+        return {
+            **identity,
+            "reason": reason or fallback,
+            "quote_date": quote.get("quote_date"),
+            "quote_time": quote.get("quote_time"),
+        }
+    return None
+
+
+def _amplitude_candidates(stocks, prev_daily_map, prev_iso):
+    """核对上一开放日涨停与日线，区分一字板、待评估和无法判定。"""
+    prev_20cm_all: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    excluded_one_word: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+
+    for item in stocks:
+        ts_code = _norm_ts_code(item.get("code") or item.get("ts_code"))
+        name = str(item.get("name") or "").strip()
+        if not is_20cm_code(ts_code) or is_st_or_delisting(name):
+            continue
+        prev_20cm_all.append(item)
+        prev_bar = prev_daily_map.get(ts_code)
+        one_word = is_one_word_limit_up(prev_bar) if _matches_close(item, prev_bar) else None
+        if one_word is None:
+            errors.append({
+                "ts_code": ts_code,
+                "name": name,
+                "error": f"上一交易日 {prev_iso} 缺少完整 OHLC 或收盘价冲突，无法判定是否一字板",
+            })
+            continue
+        if one_word:
+            excluded_one_word.append({
+                "ts_code": ts_code,
+                "name": name,
+                "prev_close": _safe_float(prev_bar.get("close")) if prev_bar else None,
+                "limit_times": _streak(item),
+            })
+            continue
+        candidates.append({
+            "ts_code": ts_code,
+            "name": name,
+            "industry": str(item.get("industry") or "").strip(),
+            "prev_limit_times": _streak(item),
+            "prev_first_time": format_seal_time(item.get("first_time")),
+            "prev_turnover_rate": _turnover(item),
+            "prev_amount_billion": _amount(prev_bar),
+        })
+
+    return prev_20cm_all, candidates, excluded_one_word, errors
+
+
+def _classify_amplitude(
+    candidates, quote_map, ceilings, *, day_iso, mode, check_now,
+    min_amplitude, max_drop, max_gain, exclude_limit_up,
+):
+    hits: list[dict[str, Any]] = []
+    excluded_limit_up: list[dict[str, Any]] = []
+    non_hits: list[dict[str, Any]] = []
+    stale_or_missing: list[dict[str, Any]] = []
+    evaluated_count = 0
+
+    for cand in candidates:
+        ts_code = cand["ts_code"]
+        quote = quote_map.get(ts_code)
+        gap = _quote_gap(cand, quote, day_iso, mode=mode, check_now=check_now)
+        if gap:
+            stale_or_missing.append(gap)
+            continue
+        up = _safe_float(ceilings.get(ts_code, {}).get("up_limit"))
+        if up is None or not 0 < up < 99999 or not _safe_float(quote.get("open")):
+            stale_or_missing.append({"ts_code": ts_code, "name": cand["name"], "reason": "当日限价或开盘价未核实"})
+            continue
+        ev = evaluate_20cm_amplitude(
+            dict(quote, up_limit=up),
+            min_amplitude=min_amplitude,
+            max_drop=max_drop,
+            max_gain=max_gain,
+            exclude_limit_up=exclude_limit_up,
+        )
+        if ev["state"] != "ok":
+            stale_or_missing.append({
+                "ts_code": ts_code,
+                "name": cand["name"],
+                "reason": "OHLC 或昨收缺失/非法",
+            })
+            continue
+
+        evaluated_count += 1
+        # Tushare daily amount 单位千元 → 亿元 (/1e5)；Sina realtime amount 单位元 → 亿元 (/1e8)
+        raw_amount = _safe_float(quote.get("amount"))
+        if raw_amount is not None:
+            amount_billion = round(raw_amount / (1e8 if mode == "live" else 1e5), 2)
+        else:
+            amount_billion = None
+
+        row = {
+            **cand,
+            "price": ev["price"],
+            "open": ev["open"],
+            "high": ev["high"],
+            "low": ev["low"],
+            "pre_close": ev["pre_close"],
+            "pct_chg": ev["pct_chg"],
+            "amplitude_pct": ev["amplitude_pct"],
+            "amount_billion": amount_billion,
+            "tight_close": ev["tight_close"],
+            "up_limit": up,
+            "hit_limit_up": ev["hit_limit_up"],
+            "amp_ok": ev["amp_ok"],
+            "drop_ok": ev["drop_ok"],
+            "gain_ok": ev["gain_ok"],
+            "ref_prices": ev["ref_prices"],
+            "quote_time": str(quote.get("quote_time") or "") if mode == "live" else "收盘",
+        }
+
+        if ev["passed"]:
+            hits.append(row)
+        elif exclude_limit_up and ev["hit_limit_up"]:
+            excluded_limit_up.append(row)
+        else:
+            non_hits.append(row)
+
+    hits.sort(
+        key=lambda r: (
+            0 if r["tight_close"] else 1,
+            -(r["amplitude_pct"] or 0.0),
+            abs(r["pct_chg"] or 0.0),
+        )
+    )
+    non_hits.sort(key=lambda r: -(r["amplitude_pct"] or 0.0))
+
+    return hits, excluded_limit_up, non_hits, stale_or_missing, evaluated_count
 
 
 def scan_20cm_amplitude(
@@ -658,44 +826,9 @@ def scan_20cm_amplitude(
         }
     prev_daily_map = _quotes_by_code(prev_daily_res.data, prev_iso)
 
-    prev_20cm_all: list[dict[str, Any]] = []
-    candidates: list[dict[str, Any]] = []
-    excluded_one_word: list[dict[str, Any]] = []
-    errors: list[dict[str, Any]] = []
-
-    for item in prev_limit_res.data.get("stocks") or []:
-        ts_code = _norm_ts_code(item.get("code") or item.get("ts_code"))
-        name = str(item.get("name") or "").strip()
-        if not is_20cm_code(ts_code) or is_st_or_delisting(name):
-            continue
-        prev_20cm_all.append(item)
-        prev_bar = prev_daily_map.get(ts_code)
-        one_word = is_one_word_limit_up(prev_bar) if _matches_close(item, prev_bar) else None
-        if one_word is None:
-            errors.append({
-                "ts_code": ts_code,
-                "name": name,
-                "error": f"上一交易日 {prev_iso} 缺少完整 OHLC 或收盘价冲突，无法判定是否一字板",
-            })
-            continue
-        if one_word:
-            excluded_one_word.append({
-                "ts_code": ts_code,
-                "name": name,
-                "prev_close": _safe_float(prev_bar.get("close")) if prev_bar else None,
-                "limit_times": _streak(item),
-            })
-            continue
-        candidates.append({
-            "ts_code": ts_code,
-            "name": name,
-            "industry": str(item.get("industry") or "").strip(),
-            "prev_limit_times": _streak(item),
-            "prev_first_time": format_seal_time(item.get("first_time")),
-            "prev_turnover_rate": _turnover(item),
-            "prev_amount_billion": _amount(prev_bar),
-        })
-
+    prev_20cm_all, candidates, excluded_one_word, errors = _amplitude_candidates(
+        prev_limit_res.data.get("stocks") or [], prev_daily_map, prev_iso,
+    )
     risk = SelectionRisk(day_iso, "1450" if mode == "live" else None)
     candidates = risk.keep(candidates)
     if not candidates:
@@ -733,6 +866,7 @@ def scan_20cm_amplitude(
     # 2) 拉取 T+1 日行情（post 日线 / live 新浪实时 + 新鲜度守卫）
     quote_map: dict[str, dict[str, Any]] = {}
     quote_source = ""
+    check_now = None
     if mode == "post":
         today_res = tushare_provider.get_market_daily_quotes(day_iso)
         if not today_res.success or not today_res.data:
@@ -786,97 +920,10 @@ def scan_20cm_amplitude(
 
     limits = tushare_provider.get_stock_limit_prices(day_iso)
     ceilings = _quotes_by_code(limits.data, day_iso, kind="limits") if limits.success else {}
-    hits: list[dict[str, Any]] = []
-    excluded_limit_up: list[dict[str, Any]] = []
-    non_hits: list[dict[str, Any]] = []
-    stale_or_missing: list[dict[str, Any]] = []
-    evaluated_count = 0
-
-    for cand in candidates:
-        ts_code = cand["ts_code"]
-        quote = quote_map.get(ts_code)
-        if not quote:
-            stale_or_missing.append({
-                "ts_code": ts_code,
-                "name": cand["name"],
-                "reason": f"{day_iso} 行情缺失（可能停牌或接口未返回）",
-            })
-            continue
-
-        if mode == "live":
-            fresh, reason, quoted_at = quote_is_fresh(quote, check_now)
-            if not fresh or quoted_at is None or quoted_at.date().isoformat() != day_iso or quoted_at > check_now:
-                stale_or_missing.append({
-                    "ts_code": ts_code,
-                    "name": cand["name"],
-                    "reason": reason or f"实时行情日期与目标日 {day_iso} 不一致",
-                    "quote_date": quote.get("quote_date"),
-                    "quote_time": quote.get("quote_time"),
-                })
-                continue
-
-        up = _safe_float(ceilings.get(ts_code, {}).get("up_limit"))
-        if up is None or not 0 < up < 99999 or not _safe_float(quote.get("open")):
-            stale_or_missing.append({"ts_code": ts_code, "name": cand["name"], "reason": "当日限价或开盘价未核实"})
-            continue
-        ev = evaluate_20cm_amplitude(
-            dict(quote, up_limit=up),
-            min_amplitude=min_amplitude,
-            max_drop=max_drop,
-            max_gain=max_gain,
-            exclude_limit_up=exclude_limit_up,
-        )
-        if ev["state"] != "ok":
-            stale_or_missing.append({
-                "ts_code": ts_code,
-                "name": cand["name"],
-                "reason": "OHLC 或昨收缺失/非法",
-            })
-            continue
-
-        evaluated_count += 1
-        # Tushare daily amount 单位千元 → 亿元 (/1e5)；Sina realtime amount 单位元 → 亿元 (/1e8)
-        raw_amount = _safe_float(quote.get("amount"))
-        if raw_amount is not None:
-            amount_billion = round(raw_amount / (1e8 if mode == "live" else 1e5), 2)
-        else:
-            amount_billion = None
-
-        row = {
-            **cand,
-            "price": ev["price"],
-            "open": ev["open"],
-            "high": ev["high"],
-            "low": ev["low"],
-            "pre_close": ev["pre_close"],
-            "pct_chg": ev["pct_chg"],
-            "amplitude_pct": ev["amplitude_pct"],
-            "amount_billion": amount_billion,
-            "tight_close": ev["tight_close"],
-            "up_limit": up,
-            "hit_limit_up": ev["hit_limit_up"],
-            "amp_ok": ev["amp_ok"],
-            "drop_ok": ev["drop_ok"],
-            "gain_ok": ev["gain_ok"],
-            "ref_prices": ev["ref_prices"],
-            "quote_time": str(quote.get("quote_time") or "") if mode == "live" else "收盘",
-        }
-
-        if ev["passed"]:
-            hits.append(row)
-        elif exclude_limit_up and ev["hit_limit_up"]:
-            excluded_limit_up.append(row)
-        else:
-            non_hits.append(row)
-
-    hits.sort(
-        key=lambda r: (
-            0 if r["tight_close"] else 1,
-            -(r["amplitude_pct"] or 0.0),
-            abs(r["pct_chg"] or 0.0),
-        )
+    hits, excluded_limit_up, non_hits, stale_or_missing, evaluated_count = _classify_amplitude(
+        candidates, quote_map, ceilings, day_iso=day_iso, mode=mode, check_now=check_now,
+        min_amplitude=min_amplitude, max_drop=max_drop, max_gain=max_gain, exclude_limit_up=exclude_limit_up,
     )
-    non_hits.sort(key=lambda r: -(r["amplitude_pct"] or 0.0))
 
     if evaluated_count == 0 and stale_or_missing:
         status = "source_failed"
@@ -940,6 +987,29 @@ _SLOT_BUCKET_ORDER: dict[str, tuple[str, ...]] = {
 }
 
 
+def _previous_macd_pool(tushare_provider, prev_iso, *, archive_root, auto_scan_prev):
+    """仅缺档或事后核验版允许重算。损坏和来源失败须保留原原因。"""
+    reason = "未找到本地归档"
+    try:
+        envelope = load_archived_course_model_report("macd-cyq", prev_iso, archive_root=archive_root)
+        # 事后价格核验只用于单日复查。盘中池严格重算，禁用重算时按缺档处理。
+        if envelope["report"].get("factor_verifications"):
+            reason = "仅有事后核验版，不能用于盘中"
+            raise FileNotFoundError(reason)
+        prev_report = envelope["report"]
+        prev_pool_source = f"archived:{prev_iso}"
+    except FileNotFoundError:
+        if not auto_scan_prev:
+            return None, "missing", f"{prev_iso} 的 macd-cyq {reason}（已关闭自动重算）"
+        prev_report = scan_macd_cyq_limit_up(tushare_provider, prev_iso)
+        prev_pool_source = f"recomputed:{prev_iso}"
+    except Exception as exc:
+        return None, "corrupted", f"读取 {prev_iso} macd-cyq 本地归档失败: {exc}"
+    if prev_report.get("status") == "source_failed":
+        return None, prev_pool_source, f"前日 {prev_iso} macd-cyq 扫描来源失败: {prev_report.get('error') or '未知错误'}"
+    return prev_report, prev_pool_source, None
+
+
 def scan_macd_cyq_intraday(
     tushare_provider: Any,
     trade_date: str,
@@ -996,38 +1066,10 @@ def scan_macd_cyq_intraday(
         }
 
     # 1) 读取前一日 macd-cyq 命中池（本地归档优先，缺档时可选现算）
-    prev_report: dict[str, Any] | None = None
-    prev_pool_source = ""
-    reason = "未找到本地归档"
-    try:
-        envelope = load_archived_course_model_report("macd-cyq", prev_iso, archive_root=archive_root)
-        # 事后价格核验只用于单日复查。盘中池严格重算，禁用重算时按缺档处理。
-        if envelope["report"].get("factor_verifications"):
-            reason = "仅有事后核验版，不能用于盘中"
-            raise FileNotFoundError(reason)
-        prev_report = envelope["report"]
-        prev_pool_source = f"archived:{prev_iso}"
-    except FileNotFoundError:
-        if not auto_scan_prev:
-            return {
-                "schema": "course-model-macd-cyq-intraday-v1",
-                "model": "macd-cyq-intraday",
-                "trade_date": day_iso,
-                "prev_trade_date": prev_iso,
-                "slot": slot,
-                "mode": mode,
-                "generated_at": datetime.now(_SHANGHAI).isoformat(),
-                "status": "source_failed",
-                "error": f"{prev_iso} 的 macd-cyq {reason}（已关闭自动重算）",
-                "params": params,
-                "prev_pool_source": "missing",
-                "summary": {},
-                "items": [],
-                "stale_or_missing": [],
-            }
-        prev_report = scan_macd_cyq_limit_up(tushare_provider, prev_iso)
-        prev_pool_source = f"recomputed:{prev_iso}"
-    except Exception as exc:
+    prev_report, prev_pool_source, error = _previous_macd_pool(
+        tushare_provider, prev_iso, archive_root=archive_root, auto_scan_prev=auto_scan_prev,
+    )
+    if error is not None:
         return {
             "schema": "course-model-macd-cyq-intraday-v1",
             "model": "macd-cyq-intraday",
@@ -1037,25 +1079,7 @@ def scan_macd_cyq_intraday(
             "mode": mode,
             "generated_at": datetime.now(_SHANGHAI).isoformat(),
             "status": "source_failed",
-            "error": f"读取 {prev_iso} macd-cyq 本地归档失败: {exc}",
-            "params": params,
-            "prev_pool_source": "corrupted",
-            "summary": {},
-            "items": [],
-            "stale_or_missing": [],
-        }
-
-    if prev_report.get("status") == "source_failed":
-        return {
-            "schema": "course-model-macd-cyq-intraday-v1",
-            "model": "macd-cyq-intraday",
-            "trade_date": day_iso,
-            "prev_trade_date": prev_iso,
-            "slot": slot,
-            "mode": mode,
-            "generated_at": datetime.now(_SHANGHAI).isoformat(),
-            "status": "source_failed",
-            "error": f"前日 {prev_iso} macd-cyq 扫描来源失败: {prev_report.get('error') or '未知错误'}",
+            "error": error,
             "params": params,
             "prev_pool_source": prev_pool_source,
             "summary": {},
@@ -1091,6 +1115,7 @@ def scan_macd_cyq_intraday(
         }
 
     # 2) 拉取当日行情（live 新浪实时 / post 全市场日线）
+    check_now = None
     if mode == "live":
         if sina_provider is None:
             raise ValueError("live 模式必须传入 sina_provider")
@@ -1147,25 +1172,10 @@ def scan_macd_cyq_intraday(
     for cand in candidates:
         ts_code = cand["ts_code"]
         quote = quote_map.get(ts_code)
-        if not quote:
-            stale_or_missing.append({
-                "ts_code": ts_code,
-                "name": cand.get("name", ""),
-                "reason": f"{day_iso} 行情缺失（可能停牌或接口未返回）",
-            })
+        gap = _quote_gap(cand, quote, day_iso, mode=mode, check_now=check_now, slot=slot)
+        if gap:
+            stale_or_missing.append(gap)
             continue
-        if mode == "live":
-            fresh, reason, quoted_at = quote_is_fresh(quote, check_now)
-            if (not fresh or quoted_at is None or quoted_at.date().isoformat() != day_iso
-                    or quoted_at.strftime("%H%M") != slot or quoted_at > check_now):
-                stale_or_missing.append({
-                    "ts_code": ts_code,
-                    "name": cand.get("name", ""),
-                    "reason": reason or f"实时报价与 {day_iso} 目标分钟 {slot} 不一致",
-                    "quote_date": quote.get("quote_date"),
-                    "quote_time": quote.get("quote_time"),
-                })
-                continue
 
         up = _safe_float(ceilings.get(ts_code, {}).get("up_limit"))
         if up is None or not 0 < up < 99999:

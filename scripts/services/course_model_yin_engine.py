@@ -300,6 +300,45 @@ def _breakout_day_metrics(cache, day, code, bar):
     }
 
 
+def _active_watch_snapshot(watching, today_daily, today_adj, idx):
+    """只读末日观察池，按距复权高点的距离、量比排序。"""
+    active_watch_snapshot: list[dict[str, Any]] = []
+    for code, entry in watching.items():
+        bar = today_daily.get(code) if today_daily else None
+        cur_af = today_adj.get(code) if today_adj else None
+        yin_af = entry.get("yin_adj_factor")
+        if not bar or not cur_af or not yin_af:
+            continue
+        adj_ratio = yin_af / cur_af
+        yin_high_adj = entry["yin_high"] * adj_ratio
+        px = _safe_float(bar.get("price"))
+        if px is None:
+            px = _safe_float(bar.get("close"))
+        dist_pct = round((yin_high_adj - px) / px * 100.0, 2) if (px and px > 0) else None
+        active_watch_snapshot.append({
+            "ts_code": code,
+            "name": entry["name"],
+            "board": entry["board"],
+            "industry": entry["industry"],
+            "yin_date": entry["yin_date"],
+            "age_days": idx - entry["yin_day_idx"],
+            "prev_was_one_word": entry["prev_was_one_word"],
+            "prev_limit_times": entry["prev_limit_times"],
+            "vol_ratio": entry["vol_ratio"],
+            "total_mv_billion": entry["total_mv_billion"],
+            "yin_high_adj": round(yin_high_adj, 2),
+            "latest_price": round(px, 2) if px else None,
+            "dist_to_high_pct": dist_pct,
+        })
+    active_watch_snapshot.sort(
+        key=lambda r: (
+            r["dist_to_high_pct"] if r["dist_to_high_pct"] is not None else 999.0,
+            -r["vol_ratio"],
+        )
+    )
+    return active_watch_snapshot
+
+
 def simulate_yin_break_window(
     cache: _MarketDayCache,
     open_days: list[str],
@@ -678,48 +717,13 @@ def simulate_yin_break_window(
         })
 
         if idx == last_idx:
-            # 构造末日活跃观察池按距大阴线高点远近排序，方便盘后次日盯盘
-            active_watch_snapshot: list[dict[str, Any]] = []
-            for code, entry in watching.items():
-                bar = today_daily.get(code) if today_daily else None
-                cur_af = today_adj.get(code) if today_adj else None
-                yin_af = entry.get("yin_adj_factor")
-                if not bar or not cur_af or not yin_af:
-                    continue
-                adj_ratio = yin_af / cur_af
-                yin_high_adj = entry["yin_high"] * adj_ratio
-                px = _safe_float(bar.get("price"))
-                if px is None:
-                    px = _safe_float(bar.get("close"))
-                dist_pct = round((yin_high_adj - px) / px * 100.0, 2) if (px and px > 0) else None
-                active_watch_snapshot.append({
-                    "ts_code": code,
-                    "name": entry["name"],
-                    "board": entry["board"],
-                    "industry": entry["industry"],
-                    "yin_date": entry["yin_date"],
-                    "age_days": idx - entry["yin_day_idx"],
-                    "prev_was_one_word": entry["prev_was_one_word"],
-                    "prev_limit_times": entry["prev_limit_times"],
-                    "vol_ratio": entry["vol_ratio"],
-                    "total_mv_billion": entry["total_mv_billion"],
-                    "yin_high_adj": round(yin_high_adj, 2),
-                    "latest_price": round(px, 2) if px else None,
-                    "dist_to_high_pct": dist_pct,
-                })
-            active_watch_snapshot.sort(
-                key=lambda r: (
-                    r["dist_to_high_pct"] if r["dist_to_high_pct"] is not None else 999.0,
-                    -r["vol_ratio"],
-                )
-            )
             last_day_snapshot = {
                 "new_entries": day_entries,
                 "breakouts": day_breakouts,
                 "pullback_dojis": day_dojis,
                 "variants": day_variants,
                 "variant_watchlist": day_variant_watchlist,
-                "active_pool": active_watch_snapshot,
+                "active_pool": _active_watch_snapshot(watching, today_daily, today_adj, idx),
                 "stale_or_missing": list(live_last_day_stale or []),
             }
 
