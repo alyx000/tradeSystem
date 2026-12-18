@@ -128,6 +128,7 @@ def _not_yet_available(batch):
 
 
 def _restore(m, b, book, asof):
+    """返回截止时点可公开的名单人数，未发布或未核实为 None。"""
     proof = b["playback"]
     day = b["day"]
     model = strategy(b["strategy"])
@@ -179,6 +180,16 @@ def _restore(m, b, book, asof):
         require(model.name == "board-break" and at.date().isoformat() == day)
         if at <= asof and b["state"] in store.VALID:
             m._minutes.setdefault((day, code), []).append((at, ref, tuple(minutes)))
+    return b["n"]
+
+
+def _track_batch(m, ref, digest, count):
+    # 同一快照可按不同截止时刻回放。摘要已覆盖原始人数，只有展示人数随截止时间变化。
+    previous = m.inputs.get(ref)
+    if previous is not None and previous["sha256"] == digest:
+        m.inputs[ref] = {**previous, "rows": count}
+    else:
+        m.track(ref, digest, rows=count)
 
 
 def read(db, m, names, asof):
@@ -207,10 +218,10 @@ def read(db, m, names, asof):
                 )
             )
             if model.replay is None:
-                supplemental(m, b, books[key[0]], asof)
+                count = supplemental(m, b, books[key[0]], asof)
             else:
-                _restore(m, b, books[key[0]], asof)
-            m.track(f"sqlite:signals:{day}:{key[0]}:{key[1]}", digest, rows=b["n"])
+                count = _restore(m, b, books[key[0]], asof)
+            _track_batch(m, f"sqlite:signals:{day}:{key[0]}:{key[1]}", digest, count)
         for name in names:
             for stage in strategy(name).stages:
                 if (name, stage) not in seen:
@@ -266,19 +277,27 @@ def supplemental(m, b, book, asof):
     book.batches.append(meta)
     if state not in store.VALID:
         return
-    bars = {r["code"]: m.daily(day, r["code"]) for r in b["rows"]}
-    if any(not bar or bar.available.date().isoformat() != day for bar in bars.values()):
-        meta.update(status="source_failed", reason="缺同日收盘佐证")
-        return
+    # 先核对名单自身的可用时间。缺少收盘佐证时也不能提前透露候选数。
     cutoff = local(day, "15:00")
     made = max(
         [cutoff, stamp(b["source_at"])]
         + [stamp(r["available_at"]) for r in b["rows"]]
-        + [bar.available for bar in bars.values()]
     )
     if made > asof or made.date().isoformat() != day:
         book.batches[-1] = _not_yet_available(b)
         return
+    bars = {r["code"]: m.daily(day, r["code"]) for r in b["rows"]}
+    closes = [
+        bar.available for bar in bars.values()
+        if bar and bar.available.date().isoformat() == day
+    ]
+    made = max([made, *closes])
+    if made > asof:
+        book.batches[-1] = _not_yet_available(b)
+        return
+    if len(closes) != len(bars):
+        meta.update(status="source_failed", reason="缺同日收盘佐证")
+        return b["n"]
     if "selection_risk" in b:
         meta["selection_risk"] = b["selection_risk"]
         meta["excluded"] = len(b["selection_risk"]["excluded"])
@@ -334,3 +353,4 @@ def supplemental(m, b, book, asof):
         source_at=b["source_at"],
         ranks=sum(r["rank"] is not None for r in b["rows"]),
     )
+    return b["n"]
