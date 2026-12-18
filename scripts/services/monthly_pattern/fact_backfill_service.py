@@ -19,6 +19,8 @@ from collections import Counter, defaultdict
 from datetime import date
 from typing import Any, Callable
 
+from providers.adj_factor_evidence import interface_factors, positive_factor
+from providers.factor_reference import verified_reference
 from services.monthly_pattern import (
     indicator_watch,
     indicator_watch_service,
@@ -395,6 +397,41 @@ def _validate_monthly_quote_coverage(
     return receipts
 
 
+def _verify_month_anchor(conn, registry, code, end, as_of, daily, factors, raw):
+    """只在原始月末锚值不符时核对整月，仍由派生层核对量价与实际锚值。"""
+    if not daily or not factors or not raw or raw.get("adj_factor") is None:
+        return factors, raw, None
+    last = daily[-1]["trade_date"]
+    values = {r["trade_date"]: positive_factor(r["adj_factor"]) for r in factors}
+    month_value = positive_factor(raw["adj_factor"])
+    if last not in values or values[last] == month_value:
+        return factors, raw, None
+    if not all(row["trade_date"] in values for row in daily):
+        raise ValueError("月内日线缺少对应区间因子")
+    tp = registry.get_provider("tushare")
+    identity = tp._normalize_stock_code(code)
+    ref = verified_reference(tp, identity, end[:7] + "-01", end, daily)
+    evidence = {"source": "tushare:stk_factor_pro", "original_sha256": _canonical_hash(factors),
+                "original_last": values[last], "last_day": last, "last_factor": ref[last],
+                "month_end": end, "monthly_factor": month_value}
+    if last == end:
+        if ref[last] != month_value:
+            raise ValueError("技术指标日线与原始月末因子不一致")
+    else:
+        # 股票停牌或退出后月末仍有独立因子。分别验签两个时点，不能把
+        # 月末因子倒填到末根日线，也不能凭单一来源改写比较锚点。
+        if not last < end or values.get(end) != month_value or len(set(ref.values())) != 1:
+            raise ValueError("末次交易与月末因子无法分日核验")
+        for day, expected in ((last, ref[last]), (end, month_value)):
+            snapshot, source = interface_factors(day, as_of, connection=conn)
+            if snapshot.get(identity) != expected:
+                raise ValueError("末次交易或月末缺少一致的认证日因子")
+            evidence[day] = source
+        evidence["separate_month_end"] = True
+        ref[end] = month_value
+    return [dict(trade_date=d, adj_factor=v) for d, v in ref.items()], raw, evidence
+
+
 def _derive_fact(**kwargs) -> dict:
     """隔离派生算法 API，便于 schema/算法分支独立落地后只改这一层。"""
     try:
@@ -441,6 +478,7 @@ def _derive_fact(**kwargs) -> dict:
             daily_rows,
             factor_rows,
             raw_monthly=raw_monthly,
+            split_anchor=bool((kwargs.get("source_meta", {}).get("factor_verification") or {}).get("separate_month_end")),
             **kwargs,
         )
     )
@@ -724,6 +762,18 @@ def _build_receipt(
                 "query_end": end_date,
                 "all_reasons": reasons,
             }
+            try:
+                month_factors, raw_month, check = _verify_month_anchor(
+                    conn, registry, code, month_end, target_date, month_daily, month_factors, raw_month,
+                )
+            except Exception as exc:
+                items.append(dict(stock_code=code, month_end=month_end, reasons=reasons,
+                                  outcome="unresolved", error=f"月末因子核验失败（{type(exc).__name__}）"))
+                outcome_counts["unresolved"] += 1
+                continue
+            if check:
+                source_meta["factor_verification"] = check
+                source_meta["factor_source"] = check["source"]
             source_payload_hash = _canonical_hash(
                 {
                     "stock_code": code,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import sqlite3
 import time
@@ -66,6 +67,10 @@ def _raw_snapshot_maps(
         if date not in selected:
             continue
         payload = selected[date]
+        if (interface_name == "daily_basic" and payload.get("status") == "empty"
+                and payload.get("row_count") == 0 and not payload.get("rows")):
+            # 旧日空回包按缺日处理，只有非最近四日允许用同日收盘价补足。
+            continue
         rows = payload.get("rows") if payload.get("status") == "success" else None
         if not isinstance(rows, list) or len(rows) < min_market_rows:
             return None, f"{interface_name}_rows:{date}"
@@ -75,9 +80,22 @@ def _raw_snapshot_maps(
         for row in rows:
             code = _bare_code(row.get("ts_code") or row.get("code"))
             row_date = _normalize_trade_date(row.get("trade_date"))
-            if not re.fullmatch(r"\d{6}", code or "") or row_date != date or code in by_code:
+            if not re.fullmatch(r"\d{6}", code or "") or row_date != date:
+                return None, f"{interface_name}_duplicate_or_invalid:{date}"
+            if code in by_code:
+                value = _number(row.get("adj_factor"))
+                if (interface_name == "adj_factor" and row == by_code[code]
+                        and re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", str(row.get("ts_code")))
+                        and not isinstance(by_code[code].get("adj_factor"), bool)
+                        and not isinstance(row.get("adj_factor"), bool)
+                        and value is not None and math.isfinite(value) and value > 0):
+                    continue
                 return None, f"{interface_name}_duplicate_or_invalid:{date}"
             by_code[code] = row
+        if len(by_code) < min_market_rows:
+            return None, f"{interface_name}_rows:{date}"
+        if len(rows) != len(by_code):
+            logger.info("[bottom-rebreak] %s 同值因子合并 %d 行，保留 %d 只", date, len(rows)-len(by_code), len(by_code))
         out[date] = by_code
     return out, None
 
@@ -436,12 +454,22 @@ def _iter_fetched_with_budget(
     iterator = iter(universe)
     pending: dict[Future, dict] = {}
     completed_codes: set[str] = set()
+    next_request = time.monotonic()
 
     def submit_one() -> bool:
+        nonlocal next_request
         try:
             item = next(iterator)
         except StopIteration:
             return False
+        # 每票至少一次日线、一次因子。长名单给共享的每分钟 600 次限制留余量。
+        if len(universe) > 200:
+            pause = min(next_request, deadline) - time.monotonic()
+            if pause > 0:
+                time.sleep(pause)
+            if time.monotonic() >= deadline:
+                return False
+            next_request = time.monotonic() + 0.25
         pending[executor.submit(_fetch_one, registry, item, start, date)] = item
         return True
 
@@ -470,8 +498,7 @@ def _iter_fetched_with_budget(
             for future in pending:
                 future.cancel()
         executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
-    return ([item["code"] for item in universe if item["code"] not in completed_codes]
-            if timed_out else [])
+    return [item["code"] for item in universe if item["code"] not in completed_codes]
 
 
 def _dedupe_identical(rows: list[dict], *, value_keys: tuple[str, ...]) -> tuple[list[dict] | None, int]:

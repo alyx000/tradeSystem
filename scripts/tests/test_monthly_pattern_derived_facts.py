@@ -347,3 +347,19 @@ def test_malformed_source_date_is_rejected_even_if_outside_target_month() -> Non
             daily,
             _factors(),
         )
+
+
+def test_separate_month_end_requires_both_receipts_and_preserves_last_trade_price():
+    end = "2026-06-30"
+    last = "2026-06-20"
+    factors = _factors() + [dict(trade_date=end, adj_factor=3.0)]
+    raw = dict(_raw(), adj_factor=3.0)
+    proof = dict(last_day=last, month_end=end, last_factor=2.0, monthly_factor=3.0)
+    proof.update({last: "source-last", end: "source-end"})
+    kwargs = dict(raw_monthly=raw, split_anchor=True, source_meta=dict(factor_verification=proof))
+    fact = derived_facts.build_month_fact(CODE, end, _daily(), factors, **kwargs)
+    assert fact["last_trade_date"] == last and fact["anchor_adj_factor"] == 2.0
+    assert fact["close"] == 13.0 and raw["adj_factor"] == 3.0
+    del proof[end]
+    with pytest.raises(ValueError, match="锚点"):
+        derived_facts.build_month_fact(CODE, end, _daily(), factors, **kwargs)

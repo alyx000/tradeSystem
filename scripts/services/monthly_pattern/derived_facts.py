@@ -506,6 +506,7 @@ def build_month_fact(
     factor_rows: Sequence[Mapping[str, Any]],
     *,
     raw_monthly: Mapping[str, Any] | None = None,
+    split_anchor: bool = False,
     replacement_reason: str = "shape_unverifiable",
     stock_name: str | None = None,
     source_meta: Mapping[str, Any] | None = None,
@@ -543,6 +544,21 @@ def build_month_fact(
         )
     anchor_date = daily[-1]["trade_date"]
     anchor_factor = factor_map[anchor_date]
+    compare_factor = anchor_factor
+    if split_anchor:
+        # 原始月线带市场月末因子，而价格必须仍锚定个股末次交易日。
+        proof = (source_meta or {}).get("factor_verification") or {}
+        if not (
+            anchor_date < canonical_month_end and raw_monthly is not None
+            and proof.get("last_day") == anchor_date and proof.get("last_factor") == anchor_factor
+            and proof.get("month_end") == canonical_month_end
+            and proof.get("monthly_factor") == factor_map.get(canonical_month_end)
+            and proof.get("monthly_factor") == raw_monthly.get("adj_factor")
+            and proof.get(anchor_date) and proof.get(canonical_month_end)
+            and all(factor_map[r["trade_date"]] == anchor_factor for r in daily)
+        ):
+            raise ValueError("分日锚点证据不完整")
+        compare_factor = factor_map[canonical_month_end]
     aligned_factors: list[float] = []
     for row in daily:
         factor = factor_map[row["trade_date"]]
@@ -601,7 +617,7 @@ def build_month_fact(
         if normalized_raw["adj_factor"] is not None:
             crosscheck_fields.append("adj_factor")
             if not math.isclose(
-                anchor_factor,
+                compare_factor,
                 normalized_raw["adj_factor"],
                 rel_tol=0.0,
                 abs_tol=1e-10,
