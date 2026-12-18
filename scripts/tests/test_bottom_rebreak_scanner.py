@@ -433,3 +433,38 @@ def test_budget_exhausted_before_global_snapshot_fails_closed(monkeypatch):
     assert result["status"] == "source_failed"
     assert result["prefilter_count"] == 0
     assert "run_budget_exhausted_before_market_snapshot" in result["source_errors"][0]
+
+
+def test_coarse_duplicate_requires_exact_factor_and_sufficient_unique_count(monkeypatch):
+    from services.bottom_rebreak import scanner
+
+    row = dict(ts_code="600001.SH", trade_date=DATE, adj_factor=1.03)
+    payload = dict(biz_date=DATE, status="success", rows=[row, row.copy()], row_count=2)
+    monkeypatch.setattr(scanner.Q, "get_raw_interface_daily_payloads_for_dates", lambda *a, **kw: [payload])
+
+    def check(n):
+        return scanner._raw_snapshot_maps(None, interface_name="adj_factor",
+                                          expected_dates=[DATE], min_market_rows=n)
+
+    assert check(1) == ({DATE: {"600001": row}}, None)
+    assert check(2)[0] is None
+    payload["rows"][1]["adj_factor"] = 1.0301
+    assert check(1)[0] is None
+
+
+def test_coarse_empty_only_allows_earlier_close_recovery():
+    from services.bottom_rebreak import scanner
+
+    conn = _conn()
+    try:
+        days = scanner._recent_trade_dates(conn, DATE, 40)
+        conn.execute("UPDATE raw_interface_payloads SET status='empty',row_count=0,payload_json='{}'"
+                     " WHERE interface_name='daily_basic' AND biz_date=?", (days[0],))
+        result = scanner.run_daily(conn, _Registry(), DATE, min_market_rows=2)
+        assert result["source"]["coarse_filled_basic_dates"] == [days[0]]
+        conn.execute("UPDATE raw_interface_payloads SET status='empty',row_count=0,payload_json='{}'"
+                     " WHERE interface_name='daily_basic' AND biz_date=?", (DATE,))
+        result = scanner.run_daily(conn, _Registry(), DATE, min_market_rows=2)
+        assert result["status"] == "source_failed"
+    finally:
+        conn.close()

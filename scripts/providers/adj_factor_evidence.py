@@ -1,7 +1,7 @@
 """仅在单股区间复权因子冲突时，用同一事实日的独立查询口径核验。"""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, datetime, timezone
 import hashlib
 import json
@@ -52,10 +52,11 @@ def archived_factors(day, as_of, db_path=None):
         return {}
 
 
-def interface_factors(day, as_of, db_path=None, *, allow_legacy=False):
+def interface_factors(day, as_of, db_path=None, *, allow_legacy=False, connection=None):
     """核验按交易日原样入库的独立回包。旧回执的取得时间为上海本地时间。"""
     try:
-        with closing(get_readonly_connection(db_path)) as conn:
+        # 月线回放使用本次内存快照，不能跨库借用其他日因子。
+        with (closing(get_readonly_connection(db_path)) if connection is None else nullcontext(connection)) as conn:
             if allow_legacy:
                 columns = {r[1] for r in conn.execute("PRAGMA table_info(raw_interface_payloads)")}
                 # 兼容旧表结构，不允许现代回执因元数据损坏而走较宽松的旧校验。

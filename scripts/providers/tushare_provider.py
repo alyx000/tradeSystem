@@ -18,6 +18,7 @@ from time import monotonic
 from requests import HTTPError
 from .base import DataProvider, DataResult, DataType, Confidence, Timeliness
 from .adj_factor_evidence import FactorDayEvidence, positive_factor
+from .factor_reference import confirmed_cash_ex_date, verified_reference
 from .base import source_failure_kind
 
 logger = logging.getLogger(__name__)
@@ -411,19 +412,65 @@ class TushareProvider(DataProvider):
                 values.update(positive_factor(row.get("adj_factor")) for row in (previous, normalized))
             else:
                 raise ValueError(f"{api_name} 同日记录冲突: {ts_code} {day}")
+        verified = {}
+        unresolved = {}
         for day, alternatives in conflicts.items():
             try:
                 value, source = self._factor_day_evidence.for_stock(
                     self, day, _normalize_trade_date(end_date), ts_code,
                     allow_daily_archive=allow_daily_archive, archive_db_path=archive_db_path)
+                verified[day] = value
                 if value not in alternatives:
                     raise ValueError("同日证据与所有区间值均不一致")
             except ValueError as exc:
-                raise ValueError(f"{api_name} 同日记录冲突: {ts_code} {day}，{exc}") from exc
+                if str(exc) not in {"同日证据与所有区间值均不一致", "历史扫描日当时没有可见的同日因子证据",
+                                    "同事实日无可核验的唯一因子"} or allow_daily_archive or len(by_date) < 3:
+                    raise ValueError(f"{api_name} 同日记录冲突: {ts_code} {day}，{exc}") from exc
+                unresolved[day] = str(exc)
+                continue
             by_date[day] = {"trade_date": day, "ts_code": ts_code, "adj_factor": value}
             check = f"{ts_code} {day} 区间因子{sorted(alternatives)}，{source}核验为{value}"
             logger.info("%s", check)
             factor_checks.append(check)
+        if unresolved:
+            first = next(iter(unresolved))
+            try:
+                bars = self._stock_range_records("daily", ts_code, start_date, end_date)
+                ref = verified_reference(self, ts_code, _normalize_trade_date(start_date),
+                                         _normalize_trade_date(end_date), bars)
+                if not ref.keys() <= by_date.keys():
+                    raise ValueError("原因子窗口有缺日")
+                absent = unresolved.keys() - ref.keys()
+                if any(d >= max(ref) for d in absent):
+                    raise ValueError("末端缺少交易证据")
+                cash_checks = {}
+                for d in unresolved.keys() & ref.keys():
+                    if ref[d] != verified.get(d):
+                        proof = confirmed_cash_ex_date(self, ts_code, d, _normalize_trade_date(end_date),
+                                                       bars, ref, verified.get(d), conflicts[d])
+                        if not proof:
+                            raise ValueError("冲突日没有独立一致证据")
+                        cash_checks[d] = proof
+                # 两份交易序列都无记录的日子不参与价格复权。存在实质冲突时
+                # 使用整段核验序列，不将第三个值孤立插入原始序列。
+                if unresolved.keys() - absent:
+                    if any(ref[d] != verified[d] for d in (verified.keys() & ref.keys()) - cash_checks.keys()):
+                        raise ValueError("其他冲突日与归档不一致")
+                    if ref[max(ref)] != by_date[max(ref)]["adj_factor"]:
+                        raise ValueError("末根因子不一致")
+                    # 非交易日的无争议月末因子仍用于独立验签，不替代最后成交日。
+                    by_date.update({d: dict(ts_code=ts_code, trade_date=d, adj_factor=v)
+                                    for d, v in ref.items()})
+                for d in absent:
+                    del by_date[d]
+            except Exception as exc:
+                raise ValueError(f"{api_name} 同日记录冲突: {ts_code} {first}，{unresolved[first]}") from exc
+            for d in unresolved:
+                reason = ("双源无日线，未采用该日因子" if d in absent else
+                          f"{cash_checks.get(d, '与归档一致')}，整窗核验为{ref[d]}")
+                check = f"{ts_code} {d} 区间因子{sorted(conflicts[d])}，stk_factor_pro {reason}"
+                logger.info("%s", check)
+                factor_checks.append(check)
         if identical:
             logger.info("%s %s 合并 %d 条完全一致的重复记录",
                         api_name, ts_code, identical)
