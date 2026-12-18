@@ -13,6 +13,55 @@ _REDLINE = ("> 盘后只读观察清单 · 全部为 [判断] · "
 _SOURCE = ("> 口径出处：老师《形态篇（第一节技术课程）》（teacher_notes#444，认知 cog_3b32e660）。"
            "形态成立只说明「资金进场且空间未透支」，不等于应当买入；是否参与由用户判断。")
 
+_GAP_REASONS = (("bar_missing", "缺日线"), ("qfq_failed", "前复权失败"),
+                ("stale_last_bar", "末根行情过期"), ("insufficient_history", "历史样本不足"))
+
+
+def render_dingtalk(result: dict) -> str:
+    """钉钉只列已判定样本的结果和主要缺口，沿用扫描的成交额顺序。"""
+    lines = [f"**形态篇 · {result['date']} [判断]**"]
+    if result["status"] == "source_failed":
+        errors = result.get("source_errors") or []
+        reason = {
+            "sw_map": "行业数据缺失",
+            "mainline_coverage_empty": "主线范围无法核实",
+            "stock_daily_range_or_adj_factor_or_stale": "行情或复权数据不可用",
+        }.get(errors[-1] if errors else None, "主线数据不可用")
+        return "  \n".join([*lines, f"{reason}，未完成扫描"])
+
+    candidates = result["candidates"]
+    evaluated, total = result["evaluated_count"], result["universe_count"]
+    outcome = f"{len(candidates)} 只命中" if evaluated else "命中数待核"
+    lines.append(f"已判定 {evaluated}/{total} 只，{outcome}")
+    missing = result["unevaluated_count"]
+    if missing:
+        rejects = result["rejects"]
+        count, label = max((rejects.get(key, 0), label) for key, label in _GAP_REASONS)
+        if count == missing:
+            lines.append(f"{missing} 只因{label}未判定")
+        else:
+            detail = f"，其中 {count} 只{label}" if count else ""
+            lines.append(f"{missing} 只未判定{detail}")
+    if result.get("missing_concepts"):
+        lines.append("概念成分不全，仅统计已知范围")
+    mainline = result.get("mainline") or {}
+    if mainline.get("status") == "llm_fallback":
+        lines.append("主线改按成交额集中度选取")
+    elif mainline.get("source_errors"):
+        lines.append("主线数据不全")
+    if result.get("main_sector_degraded"):
+        lines.append("主线沿用最近一日数据")
+    if result.get("mainline_limited"):
+        lines.append("仅扫描指定范围")
+
+    preview = candidates[:5]
+    if len(preview) > 1:
+        lines.append("按成交额从高到低")
+    lines.extend(f"{c['name']} {c['code']}" for c in preview)
+    if len(candidates) > len(preview):
+        lines.append(f"另 {len(candidates) - len(preview)} 只见本地报告")
+    return "  \n".join(lines)
+
 
 def _fmt_pct(v) -> str:
     return f"{float(v):+.2f}%" if v is not None else "-"
@@ -89,9 +138,7 @@ def render_daily(result: dict) -> str:
         total, evaluated = result["universe_count"], result["evaluated_count"]
         lines.append(f"- 已判定 {evaluated}/{total} 只（{evaluated/total:.1%}），"
                      f"未判定 {result['unevaluated_count']} 只")
-        reasons = (("bar_missing", "缺日线"), ("qfq_failed", "前复权失败"),
-                   ("stale_last_bar", "末根行情过期"), ("insufficient_history", "历史样本不足"))
-        gaps = [f"{label} {result['rejects'][key]} 只" for key, label in reasons
+        gaps = [f"{label} {result['rejects'][key]} 只" for key, label in _GAP_REASONS
                 if result["rejects"].get(key)]
         if gaps:
             lines.append("- 未判定原因：" + "、".join(gaps))

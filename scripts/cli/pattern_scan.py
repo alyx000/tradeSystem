@@ -100,20 +100,20 @@ def _run_daily(config: dict, args: argparse.Namespace) -> None:
     except Exception:  # noqa: BLE001 - source_failed 即使落盘失败也要告警
         logger.exception("[pattern-scan daily] 报告落盘失败")
         if source_failed and not args.no_push:
-            _push_to_dingtalk(f"形态篇扫描数据源失败 · {date}", md)
+            _push_to_dingtalk(f"形态篇扫描数据源失败 · {date}", renderer.render_dingtalk(result))
         raise
     if source_failed:
         logger.error("[pattern-scan daily] %s 数据源失败，未完成扫描", date)
         if args.no_push:
             logger.info("[pattern-scan daily] --no-push：失败报告已落盘，未推送")
             raise SystemExit(1)
-        _push_to_dingtalk(f"形态篇扫描数据源失败 · {date}", md)
+        _push_to_dingtalk(f"形态篇扫描数据源失败 · {date}", renderer.render_dingtalk(result))
         raise SystemExit(1)
     if args.no_push:
         logger.info("[pattern-scan daily] --no-push：已落报告，未推送")
         return
     title = "形态篇扫描部分覆盖" if partial else "形态篇选股观察清单"
-    ok = _push_to_dingtalk(f"{title} · {date}", md)
+    ok = _push_to_dingtalk(f"{title} · {date}", renderer.render_dingtalk(result))
     if not ok:
         logger.error("[pattern-scan daily] %s 推送失败", date)
         raise SystemExit(1)

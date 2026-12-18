@@ -1,6 +1,11 @@
 """形态篇观察清单渲染单测：红线、出处、口径声明与三种结果分支。"""
 from __future__ import annotations
 
+from argparse import Namespace
+from unittest.mock import Mock
+
+import pytest
+
 from services.pattern_scan import constants as C
 from services.pattern_scan import renderer
 
@@ -178,6 +183,84 @@ class TestBranches:
         codes = [f"60{i:04d}" for i in range(30)]
         md = renderer.render_daily(_result(data_errors=codes))
         assert "另有 10 只未列出" in md
+
+
+def test_dingtalk_partial_result_fits_three_lines():
+    result = _result(
+        date="2026-12-17", status="partial", candidates=[], universe_count=295,
+        evaluated_count=68, unevaluated_count=227, data_errors=["000063"],
+        rejects=dict(not_main_sector=5584, bar_missing=6, qfq_failed=211,
+                     stale_last_bar=1, insufficient_history=9),
+    )
+    assert renderer.render_dingtalk(result).splitlines() == [
+        "**形态篇 · 2026-12-17 [判断]**  ",
+        "已判定 68/295 只，0 只命中  ",
+        "227 只未判定，其中 211 只前复权失败",
+    ]
+
+
+def test_dingtalk_preserves_order_and_limits_list():
+    rows = [_candidate(name=f"股票{i}", code=f"60000{i}") for i in range(7)]
+    text = renderer.render_dingtalk(_result(candidates=rows, evaluated_count=435, unevaluated_count=0))
+    assert "7 只命中" in text and "成交额" in text
+    assert text.index("股票0 600000") < text.index("股票4 600004")
+    assert "股票5" not in text and "另 2 只见本地报告" in text
+
+
+def test_dingtalk_missing_concept_qualifies_verified_universe():
+    text = renderer.render_dingtalk(_result(
+        status="partial", missing_concepts=["CPO"], evaluated_count=435, unevaluated_count=0,
+    ))
+    assert "1 只命中" in text and "形态A 600001" in text
+    assert "概念成分不全" in text
+
+
+def test_dingtalk_mainline_fallback_without_error_code():
+    text = renderer.render_dingtalk(_result(
+        mainline={"status": "llm_fallback", "source_errors": []},
+        evaluated_count=435, unevaluated_count=0,
+    ))
+    assert "主线改按成交额集中度选取" in text
+
+
+def test_dingtalk_without_evaluable_sample():
+    text = renderer.render_dingtalk(_result(
+        status="partial", evaluated_count=0, unevaluated_count=435,
+        candidates=[], rejects={"insufficient_history": 435},
+    ))
+    assert "命中数待核" in text and "历史样本不足" in text
+    assert "0 只命中" not in text
+
+
+@pytest.mark.parametrize("status", ["ok", "source_failed"])
+def test_cli_only_sends_short_message(monkeypatch, status):
+    from cli import pattern_scan
+
+    result = _result(status=status, candidates=[], evaluated_count=435, unevaluated_count=0)
+    if status == "source_failed":
+        result = dict(date=result["date"], status=status, source_errors=["sw_map"])
+    monkeypatch.setattr(pattern_scan, "get_connection", Mock())
+    monkeypatch.setattr("main.setup_providers", Mock())
+    monkeypatch.setattr("utils.trade_date.is_non_trading_day", lambda *_: False)
+    monkeypatch.setattr(pattern_scan.scanner, "run_daily", Mock(return_value=result))
+    save, send = Mock(), Mock(return_value=True)
+    monkeypatch.setattr(renderer, "write_report", save)
+    monkeypatch.setattr(pattern_scan, "_push_to_dingtalk", send)
+    args = Namespace(date=result["date"], dry_run=False, no_push=False, top_k=None, top_concepts=None)
+    if status == "source_failed":
+        with pytest.raises(SystemExit) as exc:
+            pattern_scan._run_daily({}, args)
+        assert exc.value.code == 1
+    else:
+        pattern_scan._run_daily({}, args)
+    save.assert_called_once_with(renderer.render_daily(result), args.date)
+    send.assert_called_once()
+    body = send.call_args.args[1]
+    assert "扫描口径" not in body and "过滤计数" not in body
+    if status == "source_failed":
+        assert "未完成扫描" in body and "命中" not in body and "sw_map" not in body
+    else:
+        assert "0 只命中" in body
 
 
 def test_write_report(tmp_path):

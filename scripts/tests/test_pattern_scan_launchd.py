@@ -145,7 +145,7 @@ def test_partial_cli_keeps_verified_report_and_labels_delivery(monkeypatch, tmp_
     from cli import pattern_scan
     import main
 
-    result = dict(status="partial", universe_count=580, evaluated_count=106, unevaluated_count=474,
+    result = dict(status="partial", candidates=[], universe_count=580, evaluated_count=106, unevaluated_count=474,
                   date="2026-11-26", rejects=dict(bar_missing=11, qfq_failed=450, insufficient_history=13))
     monkeypatch.setattr(pattern_scan, "get_connection", MagicMock())
     monkeypatch.setattr(main, "setup_providers", MagicMock())
@@ -160,5 +160,8 @@ def test_partial_cli_keeps_verified_report_and_labels_delivery(monkeypatch, tmp_
     push.assert_not_called()
     args.no_push = False
     pattern_scan._run_daily({}, args)
-    push.assert_called_once_with("形态篇扫描部分覆盖 · 2026-11-26", reports[-1])
+    push.assert_called_once_with("形态篇扫描部分覆盖 · 2026-11-26", pattern_scan.renderer.render_dingtalk(result))
+    body = push.call_args.args[1]
+    assert "106/580" in body and "450 只前复权失败" in body
+    assert "扫描口径" not in body and "扫描口径" in reports[-1]
     assert len(reports) == 2 and "106/580" in reports[-1] and "今日无命中" not in reports[-1]
