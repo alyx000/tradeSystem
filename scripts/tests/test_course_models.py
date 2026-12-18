@@ -512,6 +512,9 @@ def test_backtest_20cm_amplitude_computes_next_day_outcomes():
     assert bt["summary"]["tight_close_subgroup"]["hit_up_3pct_rate"] == 100.0
     assert bt["samples"][0]["outcome"]["high_pct"] == 6.0
     assert bt["samples"][0]["outcome"]["close_pct"] == 3.0
+    # 保留拆分前的整份输出，覆盖指标精度、列顺序、标签和换行。
+    expected = Path(__file__).parent / "fixtures" / "course_model_amp_backtest.md"
+    assert cli.render_backtest_markdown(bt) + "\n" == expected.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
