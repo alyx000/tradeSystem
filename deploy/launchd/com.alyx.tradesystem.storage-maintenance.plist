@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Sleep policy: 唤醒补触发只允许在上海周日维护窗口内执行，错过则下周处理。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.alyx.tradesystem.storage-maintenance</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/alyx/tradeSystem/deploy/launchd/storage-maintenance-runner.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key><integer>0</integer>
+    <key>Hour</key><integer>14</integer>
+    <key>Minute</key><integer>10</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>StandardOutPath</key><string>/tmp/tradesystem-storage-maintenance.log</string>
+  <key>StandardErrorPath</key><string>/tmp/tradesystem-storage-maintenance.log</string>
+</dict>
+</plist>

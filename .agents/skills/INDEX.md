@@ -129,6 +129,8 @@
 
 ## 统一入口约定
 
+仓库维护的[本地存储巡检](../../docs/storage-maintenance.md)使用 `scripts/project-python -B scripts/automations/storage_maintenance.py` 预览。主项目执行须显式 `--apply --input-by USER`，周日定时入口使用 `--input-by launchd`。
+
 从 2026-04 起，仓库优先使用根目录统一入口：
 
 - 检查优先用 `make check` / `make check-web` / `make check-scripts`

@@ -1,5 +1,9 @@
 # macOS launchd 部署（盘前/盘后 + 行业推荐定时推送）
 
+## 周日存储维护
+
+单独安装 `com.alyx.tradesystem.storage-maintenance.plist`，调用主项目 `storage-maintenance-runner.sh`。上海周日 14:10 运行，15:00 起不再启动新的文件交换。见[压缩范围、巡检与异常恢复](../../docs/storage-maintenance.md)。只在有异常时申请本机通知。安装后用 `launchctl start com.alyx.tradesystem.storage-maintenance` 核对 `/tmp/tradesystem-storage-maintenance.log`，窗口外应记录 `skipped`。不要重装其他任务。
+
 ### 运行入口与推送设置（2026-12-12）
 
 使用 `scripts/project-python`。盘后主报告、涨停溢价回填、严重异动反馈、关注池日报、两融与指数联动、板块相关性、宏观快讯、盘前简报均暂停钉钉自动推送，继续原有采集和本地归档。观察池异动提醒暂停，核心关注的到价提醒保留。手动补跑遵守相同偏好。两日及每周交易复盘仅在本地交付，账本明细不外发。相关配置优先于下方历史说明。

@@ -43,6 +43,8 @@
 
 ## 渐进式加载顺序
 
+[每周存储维护](docs/storage-maintenance.md)在主项目周日 14:10 独立运行。手工预览用 `scripts/project-python -B scripts/automations/storage_maintenance.py`。发现未完成交换须保留现场，不清理 `pending`。
+
 任意任务先读本文件。按下表加载匹配的基础文档，再读命中的技能和下方专题，跨任务取并集。专题规则与本入口共同生效。旧示例中的发送默认值、旧审查流程和过期监控不得覆盖现行约束。
 
 | 任务类型 | 必读文件 | 按需补读 |
