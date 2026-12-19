@@ -75,6 +75,66 @@ def _table_terms(label):
     return terms
 
 
+def _outside_notes(text):
+    """排除括号内的点评和对照对象。配对不完整时不拿残句作为证据。"""
+    stack, visible = [], []
+    for ch in text:
+        if ch in '（(':
+            stack.append('）' if ch == '（' else ')')
+        elif ch in '）)':
+            if not stack or stack.pop() != ch:
+                return ''
+        elif not stack:
+            visible.append(ch)
+    return '' if stack else ''.join(visible).strip()
+
+
+def numbered_theme_groups(entry):
+    """只取固定对象章节题材分组的直接子标题，保留两类显式证券行供事前名单核对。"""
+    depth = 0
+    rows = []
+    current = None
+    fence = None
+    names = set()
+    for line in entry['sections']['固定对象跨日反馈'].splitlines():
+        if fence:
+            if re.fullmatch(r' {0,3}' + fence[0] + '{' + str(len(fence)) + r',}\s*', line):
+                fence = None
+            continue
+        start = re.match(r' {0,3}(\x60{3,}|~{3,})', line)
+        if start:
+            fence = start[1]
+            continue
+        heading = re.fullmatch(r' {0,3}(#{1,6})\s+(.+?)\s*', line)
+        if heading:
+            current = None
+            level = len(heading[1])
+            if 3 <= level <= 5 and re.fullmatch(r'(?:\d+[）).、]\s*)?题材分组(?:与新增观察)?(?:（[^）]*）)?', heading[2]):
+                depth = level
+                continue
+            if level <= depth:
+                depth = 0
+            if not depth or level != depth + 1:
+                continue
+            title = re.fullmatch(r'\d+[.、]\s*(.+)', heading[2])
+            if not title:
+                continue
+            label = re.split(r'[⬆⬇↕↑↓]', title[1], 1)[0].strip()
+            name = _outside_notes(label)
+            if not name or re.search(r'[：:]', name):
+                continue  # 点评式标题不能用来推断题材
+            if name in names:
+                raise ValueError('前夜点名分组标题重复')
+            names.add(name)
+            current = {'name': name, 'label': label, 'quote': line, 'columns': {}}
+            rows.append(current)
+        elif current:
+            role = re.fullmatch(r'- \*\*(连板梯队|首板与领涨(?:（[^）]*）)?)\*\*[：:]\s*(.+)', line)
+            if role:
+                current['columns'].setdefault(role[1], []).append(role[2])
+    return rows
+
+
 def _requests(entry):
     """原文/次日条件显式指令优先；否则仅取既有题材分组的编号标题，正文不参与。"""
     mentions = {}
@@ -127,6 +187,11 @@ def _requests(entry):
                 add(term, row["quote"], "handwritten_theme_table")
         if mentions:
             return list(mentions.values()), "handwritten_theme_table"
+        for row in numbered_theme_groups(entry):
+            for term in _table_terms(row['label']):
+                add(_outside_notes(term), row['quote'], 'handwritten_theme_heading')
+        if mentions:
+            return list(mentions.values()), 'handwritten_theme_heading'
     if not found or not mentions:
         raise ValueError("前夜复盘没有可核验的跟踪题材或题材分组标题")
     return list(mentions.values()), "handwritten_theme_group"

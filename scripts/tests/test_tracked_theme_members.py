@@ -44,6 +44,67 @@ def test_existing_headings_and_explicit_directives():
     assert [r["requested"] for r in t._requests(entry)[0]] == ["人形机器人 885002.TI", "PCB"]
 
 
+def test_numbered_markdown_titles_preserve_scope_and_exclude_prose(monkeypatch):
+    from services import course_theme_roster as roster
+    section = """#### 8）其他
+##### 1. 排除甲
+#### 9）题材分组（12-16 复盘）
+##### 1. 人形机器人／物理 AI（点评与涨幅）⬆️⬆️
+- **核心催化**：**样本丙**
+- **连板梯队**：**三板** **样本甲**（与其他题材的 **样本丙** 对比），**重名**
+- **首板与领涨（≥+3%）**：**样本乙**、样本丙
+- **连板梯队**：**样本丙**（括号不完整
+- **分化或核杀**：**样本丙**
+##### 2. 大消费（零售／家电）↕️
+##### 3. 老高位退潮区：仅限点评
+#### 10）其他
+##### 4. 排除乙
+"""
+    entry = {'raw': '', 'sections': {'次日具体条件': '', '固定对象跨日反馈': section}}
+    requests, basis = t._requests(entry)
+    assert basis == 'handwritten_theme_heading'
+    assert [x['requested'] for x in requests] == ['人形机器人', '物理 AI', '大消费', '零售', '家电']
+    assert requests[1]['quote'].startswith('##### 1.')
+    names = {'样本甲': ['600001.SH'], '样本乙': ['600002.SH'], '样本丙': ['600003.SH'],
+             '重名': ['600004.SH', '600005.SH']}
+    monkeypatch.setattr(roster, '_previous_market', lambda *a: ({}, {}, names, {'identity_sha256': 'abc'}))
+    groups = roster.earlier_named_groups(None, PREV, NOW, entry, {}, requests)
+    group, = groups.values()
+    assert group['name'] == '人形机器人／物理 AI'
+    assert group['members'] == {'600001.SH': '样本甲', '600002.SH': '样本乙'}
+    assert group['kind'] == 'named_core_and_peers'
+    entry['raw'] = '次日跟踪题材：无'
+    assert t._requests(entry) == ([], 'user_handwritten')
+
+
+@pytest.mark.parametrize('end', ['  #### 10）其他', '# 新章节', '### 附录'])
+def test_heading_boundaries_comments_and_compound_titles(end):
+    text = ('#### 9）题材分组\n~~~example\n##### 1. 示例\n~~~\n'
+            '  ##### 1. 消费（评论）／科技（分支描述）⬆️\n'
+            f'##### 2. 题材丙（残缺\n{end}\n##### 3. 排除')
+    entry = {'raw': '', 'sections': {'次日具体条件': '', '固定对象跨日反馈': text}}
+    assert [r['requested'] for r in t._requests(entry)[0]] == ['消费', '科技']
+    group, = t.numbered_theme_groups(entry)
+    assert group['name'] == '消费／科技'
+
+
+def test_duplicate_heading_is_not_silently_dropped():
+    text = '#### 9）题材分组\n##### 1. 人形机器人\n##### 2. 人形机器人（其他点评）'
+    with pytest.raises(ValueError, match='重复'):
+        t._requests({'raw': '', 'sections': {'次日具体条件': '', '固定对象跨日反馈': text}})
+
+
+@pytest.mark.parametrize('content', [
+    '##### 1. 主题外标题',
+    '#### 9）题材分组\n###### 1. 层级不符',
+    '#### 9）题材分组\n##### 自由点评',
+    '#### 9）题材分组\n##### 1. 退潮区：点评',
+])
+def test_unverified_heading_is_not_an_empty_request(content):
+    with pytest.raises(ValueError, match='没有可核验'):
+        t._requests({'raw': '', 'sections': {'次日具体条件': '', '固定对象跨日反馈': content}})
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     db = calendar(tmp_path)
