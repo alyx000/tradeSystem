@@ -2,6 +2,8 @@
 
 ## 周日存储维护
 
+同一入口附带复盘临时文件比对和容量趋势，外部应用缓存只统计。手工只记录巡检可用 `scripts/project-python -B scripts/automations/storage_maintenance.py --inspect-only --input-by USER`。周日的 plist 和调用参数不变。
+
 单独安装 `com.alyx.tradesystem.storage-maintenance.plist`，调用主项目 `storage-maintenance-runner.sh`。上海周日 14:10 运行，15:00 起不再启动新的文件交换。见[压缩范围、巡检与异常恢复](../../docs/storage-maintenance.md)。只在有异常时申请本机通知。安装后用 `launchctl start com.alyx.tradesystem.storage-maintenance` 核对 `/tmp/tradesystem-storage-maintenance.log`，窗口外应记录 `skipped`。不要重装其他任务。
 
 ### 运行入口与推送设置（2026-12-12）
