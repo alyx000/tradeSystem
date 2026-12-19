@@ -41,6 +41,10 @@ class BusyFile(Exception):
     """复制期间新增了使用者。"""
 
 
+class NoSavings(Exception):
+    """副本与原件相同但没有节省空间，保留原件。"""
+
+
 def regular(s):
     require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == os.getuid()
             and s.st_size > 0 and not (getattr(s, 'st_flags', 0) & ~COMPRESSED),
@@ -86,7 +90,8 @@ def _swap(src_dir, name, work_dir):
         raise OSError(code, os.strerror(code))
 
 
-def repack(src: Path, work: Path, expected: str | None, busy: set[int]) -> tuple[str, int]:
+def repack(src: Path, work: Path, expected: str | None, busy: set[int], *,
+           selected=None, record_original=None) -> tuple[str, int]:
     """调用者持有全局锁。交换后若无法确认两份文件身份，保留现场并阻断下一次执行。"""
     with directory(src.parent) as parent, directory(work) as staging:
         def current():
@@ -101,6 +106,8 @@ def repack(src: Path, work: Path, expected: str | None, busy: set[int]) -> tuple
                     and stat.S_ISREG(actual.st_mode) and actual.st_nlink == 1)
 
         before = current()
+        if selected is not None and identity(before) != selected:
+            raise BusyFile()
         regular(before)
         require(not getattr(before, 'st_flags', 0) and before.st_ino not in busy, '文件占用或已压缩')
         require(not os.path.lexists(work / 'pending'), '存在待核实的上次交换文件')
@@ -111,14 +118,22 @@ def repack(src: Path, work: Path, expected: str | None, busy: set[int]) -> tuple
             require(identity(os.fstat(source.fileno())) == identity(before), '原文件已变更')
             sha = digest(source)
             require(expected is None or sha == expected, '与原收据哈希不一致')
+            require(identity(os.fstat(source.fileno())) == identity(before), '读取时原件改变')
+            if expected is None and record_original is not None:
+                record_original(sha)
             _copy(src, work / 'pending')
             candidate = pending()
             regular(candidate)
             require(metadata(candidate) == metadata(before), '副本大小、修改时间或权限有变化')
-            require(getattr(candidate, 'st_flags', 0) == COMPRESSED
-                    and 0 < candidate.st_blocks < before.st_blocks, '未实现透明压缩或无节省')
             with os.fdopen(os.open('pending', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=staging), 'rb') as copy:
                 require(digest(copy) == sha, '压缩副本回读失败')
+                if getattr(candidate, 'st_flags', 0) != COMPRESSED or candidate.st_blocks >= before.st_blocks:
+                    require(identity(current()) == identity(before) and identity(pending()) == identity(candidate)
+                            and identity(os.fstat(copy.fileno())) == identity(candidate)
+                            and not same_file(candidate, before), '无收益副本身份已变化')
+                    os.unlink('pending', dir_fd=staging)
+                    raise NoSavings()
+                require(candidate.st_blocks > 0, '压缩副本占用异常')
                 os.fsync(copy.fileno())
                 if not _alone(src, before.st_ino):
                     require(identity(pending()) == identity(candidate), '临时副本已变化')

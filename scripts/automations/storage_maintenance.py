@@ -20,8 +20,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 if __package__:
+    from . import storage_archives as archives
     from . import storage_files as files
 else:
+    import storage_archives as archives
     import storage_files as files
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +32,9 @@ SH = ZoneInfo('Asia/Shanghai')
 GIB = 1024 ** 3
 KINDS = ('tgb-wide-range', 'volume-buildup', 'intraday-events')
 NAMES = dict(zip(KINDS, ('宽幅震荡', '堆量', '盘中异动')))
+NAMES.update({'wide-cache': '宽幅震荡其他缓存', 'volume-cache': '堆量其他缓存',
+              'review-evidence': '历史复盘证据', 'research-digest': '研报归档',
+              'macro-flash': '宏观快讯', 'tradenote-prewrite': '老师笔记录入前后快照'})
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, subprocess.SubprocessError)
 
 
@@ -63,6 +68,10 @@ def cutoff(root, today):
 
 
 def candidates(root, kind):
+    if kind in archives.BASES:
+        yield from archives.candidates(root, kind)
+        return
+    files.require(kind in KINDS, '未知模块')
     base = root / 'data/reports' / kind
     if kind != 'intraday-events':
         base /= 'runs'
@@ -95,24 +104,36 @@ def receipt(path):
 
 def source_hash(kind, day, p):
     folder = p.parent
-    if kind == 'tgb-wide-range':
+    if kind in archives.UNRECEIPTED:
+        return None
+    if kind == 'macro-flash':
+        manifest = json.loads(receipt(folder / 'manifest.json'))
+        item = manifest['files'][{'flash_raw.json': 'flash_raw', 'digest.md': 'digest'}[p.name]]
+        files.require(manifest['run_date'] == day == folder.name and item['path'] == p.name, '快讯清单不符')
+        sha = item['sha256']
+    elif kind in ('tgb-wide-range', 'wide-cache'):
         run = folder if folder.name == day else folder.parent
         files.require(run.name == day and run.parent.name == 'runs', '宽幅震荡目录日期不符')
         sums = folder / 'SHA256SUMS'
         if day <= '2026-10-30' and not os.path.lexists(sums):
             return None
         hashes = [line.split('  ', 1)[0] for line in receipt(sums).decode().splitlines()
-                  if line.partition('  ')[2] == 'daily.pkl']
+                  if line.partition('  ')[2] == p.name]
         files.require(len(hashes) == 1, '日线清单缺项或重复')
         sha = hashes[0]
-    elif kind == 'volume-buildup':
-        raw = receipt(folder.parent / 'report.json')
+    elif kind in ('volume-buildup', 'volume-cache'):
+        base = folder.parent if folder.name == 'cache' else folder
+        raw = receipt(base / 'report.json')
         doc = json.loads(raw)
-        files.require(doc['date'] == day == folder.parent.name, '堆量日期不符')
-        run = json.loads(receipt(folder.parent / 'run-receipt.json'))
+        files.require(doc['date'] == day == base.name, '堆量日期不符')
+        run = json.loads(receipt(base / 'run-receipt.json'))
         files.require(run['artifact_sha256']['report.json'] == hashlib.sha256(raw).hexdigest()
                       and run['market_date'] == day, '堆量来源清单不符')
-        sha = doc['source_sha256'][str(p)]
+        if folder.name == 'cache':
+            sha = doc['source_sha256'][str(p)]
+        else:
+            sha = run['artifact_sha256'][p.name]
+            files.require(doc['source_sha256'].get(str(p), sha) == sha, '堆量报告与收据哈希冲突')
     else:
         doc = json.loads(receipt(folder / 'receipt.json'))
         files.require(doc['batch'] == folder.name and doc['trade_date'] == day == folder.parent.name,
@@ -128,6 +149,44 @@ def allocated(path):
         with os.scandir(path) as entries:
             return sum(allocated(Path(e.path)) for e in entries)
     return s.st_blocks * 512 if stat.S_ISREG(s.st_mode) else 0
+
+
+DEV_PREFIX = '开发工作区/'
+
+
+def development_usage(root):
+    """仅统计同级 Codex 项目开发依赖和临时文件，不进入回测、运行数据库或外部链接。"""
+    base = root.parent / '.codex/worktrees'
+    totals = Counter()
+    if not base.is_dir() or base.resolve() != base:
+        return totals
+    names = ('.runtime', 'web/node_modules', 'tmp')
+    for name in names:
+        totals[DEV_PREFIX + name] = 0
+    for child in base.iterdir():
+        if 'backtest' in child.name.lower() or '回测' in child.name or child.is_symlink():
+            continue
+        project = child / 'tradeSystem'
+        if not project.is_dir() or project.is_symlink():
+            continue
+        for name in names:
+            path = project / name
+            if path.is_dir() and path.resolve() == path:
+                totals[DEV_PREFIX + name] += allocated(path)
+    return totals
+
+
+def temporary_breakdown(root):
+    tmp = root / 'tmp'
+    if not tmp.is_dir() or tmp.resolve() != tmp:
+        return []
+    totals = Counter()
+    for p in tmp.iterdir():
+        group = next((key for key in ('tradenote-prewrite', 'qq-archive-', 'daily-review-')
+                      if p.name.startswith(key)), '其他')
+        totals[group] += allocated(p)
+    return ['', '## 主项目 tmp 明细（已包含在上表，仅统计）', ''] + [
+        f'- {key}  {size / 2**20:.1f} MiB' for key, size in totals.most_common()]
 
 
 def usage(root):
@@ -146,6 +205,7 @@ def usage(root):
         else:
             key = path.name if path.is_dir() else '数据库及独立文件'
             totals['data/' + key] += allocated(path)
+    totals.update(development_usage(root))
     return totals
 
 
@@ -154,9 +214,10 @@ def alerts(current, previous, free):
     if free < 40 * GIB:
         warnings.append('可用空间不足 40 GiB')
     if previous is not None:
-        if sum(current.values()) - sum(previous.values()) >= 5 * GIB:
+        comparable = {k: n for k, n in current.items() if k in previous or not k.startswith(DEV_PREFIX)}
+        if sum(comparable.values()) - sum(previous.values()) >= 5 * GIB:
             warnings.append('巡检范围内合计新增至少 5 GiB')
-        for key, size in current.items():
+        for key, size in comparable.items():
             if size - previous.get(key, 0) >= GIB:
                 warnings.append(f'{key} 新增至少 1 GiB')
     return warnings
@@ -165,13 +226,13 @@ def alerts(current, previous, free):
 def process(root, today, work=None, scheduled=False, log=print):
     keep = cutoff(root, today)
     busy = files.opened_inodes() if work else set()
-    stats = {k: Counter() for k in KINDS}
+    stats = {k: Counter() for k in (*KINDS, *archives.BASES)}
     problems = []
     for kind, counts in stats.items():
         for day, path in candidates(root, kind):
             s = path.lstat()
             files.regular(s)
-            if day >= keep:
+            if day >= keep or (kind in archives.BASES and datetime.fromtimestamp(s.st_mtime, SH).date().isoformat() >= keep):
                 counts['hot'] += 1
                 continue
             if getattr(s, 'st_flags', 0) & files.COMPRESSED:
@@ -199,15 +260,19 @@ def process(root, today, work=None, scheduled=False, log=print):
                 if scheduled and not in_window(datetime.now(SH)):
                     raise ValueError('运行窗口结束，余下文件保持原样')
                 files.require(shutil.disk_usage(work).free > 2 * s.st_size + GIB, '可用空间不足以安全交换')
-                log(f'prepare\t{path.relative_to(root)}\t{sha or "legacy"}\t{s.st_size}')
+                basis = 'original' if kind in archives.UNRECEIPTED else 'legacy'
+                log(f'prepare\t{path.relative_to(root)}\t{sha or basis}\t{s.st_size}')
                 try:
-                    actual, saved = files.repack(path, work, sha, busy)
-                except files.BusyFile:
-                    counts['skipped'] += 1
+                    actual, saved = files.repack(
+                        path, work, sha, busy, selected=files.identity(s),
+                        record_original=lambda digest: log(f'original_sha256\t{path.relative_to(root)}\t{digest}'))
+                except (files.BusyFile, files.NoSavings) as exc:
+                    reason = 'skipped' if isinstance(exc, files.BusyFile) else 'unchanged'
+                    counts[reason] += 1
                     counts['eligible'] -= 1
                     counts['before'] -= s.st_blocks * 512
                     counts['legacy'] -= int(sha is None)
-                    log(f'skipped\t{path.relative_to(root)}')
+                    log(f'{reason}\t{path.relative_to(root)}')
                     continue
                 counts['saved'] += saved
                 log(f'verified\t{path.relative_to(root)}\t{actual}\t{saved}')
@@ -217,12 +282,12 @@ def process(root, today, work=None, scheduled=False, log=print):
 def summary(result, applied):
     keep, stats, problems = result
     lines = [f'保留 {keep} 起的归档，按上海时间最近 10 个已结束的 SSE 开放日计算。', '',
-             '| 模块 | 保留期内 | 此前已压缩 | 本次处理 | 其中早期无清单 | 跳过 | 校验失败 | 处理前 MiB | 节省 MiB |',
-             '|---|---:|---:|---:|---:|---:|---:|---:|---:|']
+             '| 模块 | 保留期内 | 此前已压缩 | 本次处理 | 其中无原清单 | 无收益保留 | 跳过 | 校验失败 | 处理前 MiB | 节省 MiB |',
+             '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     for kind, c in stats.items():
         saved = f"{c['saved'] / 2**20:.1f}" if applied else '未执行'
         lines.append(f"| {NAMES[kind]} | {c['hot']} | {c['packed']} | {c['eligible']} | {c['legacy']} "
-                     f"| {c['skipped']} | {c['error']} | {c['before'] / 2**20:.1f} | {saved} |")
+                     f"| {c['unchanged']} | {c['skipped']} | {c['error']} | {c['before'] / 2**20:.1f} | {saved} |")
     return lines + [''] + problems
 
 
@@ -240,7 +305,8 @@ def inspection(work, current, free):
     keys = set(current) | set(previous or {})
     for k in sorted(keys, key=lambda x: (-current.get(x, 0), x)):
         size = current.get(k, 0)
-        delta = f'{(size - previous.get(k, 0)) / 2**20:+.1f}' if previous is not None else '未计算'
+        comparable = previous is not None and (k in previous or not k.startswith(DEV_PREFIX))
+        delta = f'{(size - previous.get(k, 0)) / 2**20:+.1f}' if comparable else '未计算'
         lines.append(f'| {k} | {size / 2**20:.1f} | {delta} |')
     return lines, warnings
 
@@ -283,6 +349,7 @@ def apply(root, now, operator):
             try:
                 current = usage(root)
                 detail, alerts_found = inspection(work, current, shutil.disk_usage(root).free)
+                detail.extend(temporary_breakdown(root))
                 if not issues:
                     baseline = current
                 issues.extend(alerts_found)
@@ -298,7 +365,7 @@ def apply(root, now, operator):
         tmp.replace(work / 'latest.md')
         if baseline is not None:
             save_baseline(work, baseline, stamp)
-        print(title, stamp, *lines[:7], sep='\n')
+        print(title, stamp, *lines[:4 + len(NAMES)], sep='\n')
         return 2 if issues else 0
 
 

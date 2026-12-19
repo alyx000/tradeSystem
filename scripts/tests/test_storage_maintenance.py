@@ -29,6 +29,139 @@ def test_hot_days_are_calendar_days_not_last_ten_files():
     assert job.boundary(axis(), date(2026, 12, 18)) == '2026-12-04'
 
 
+def archive_file(root, relative):
+    p = root / relative
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(RAW * 200)
+    os.utime(p, (1_700_000_000, 1_700_000_000))
+    return p
+
+
+@pytest.mark.parametrize('kind,relative', [
+    ('review-evidence', 'data/reports/review-evidence/2026-12-04-new-flow/tmp/assembly.pkl'),
+    ('research-digest', 'data/runs/research-digest/2026-12-04/candidates.json'),
+    ('tradenote-prewrite', 'tmp/tradenote-prewrite/2026-12-04-write-before.json'),
+    ('tradenote-prewrite', 'tmp/tradenote-prewrite/2026-12-04-210029/write-after.json'),
+])
+def test_new_scope_preserves_date_and_avoids_sensitive_neighbors(tmp_path, kind, relative):
+    p = archive_file(tmp_path, relative)
+    for neighbor in ['trade.db', 'other.py', 'backtest/analysis.json', '.hidden/old.json',
+                     'source.txt.bak', 'latest.log', 'report.json.lock', 'a\tb.json']:
+        archive_file(p.parent, neighbor)
+    archive_file(tmp_path, 'tmp/tradenote-prewrite/2026-12-04/teacher-history.json')
+    archive_file(tmp_path, 'data/reports/backtest/2026-12-04/old.json')
+    archive_file(tmp_path, 'data/runs/research-digest/drive-archive/candidates.json')
+    p.with_name('small.json').write_bytes(RAW)
+    assert list(job.candidates(tmp_path, kind)) == [(COLD, p)]
+    assert job.source_hash(kind, COLD, p) is None
+
+
+def test_archive_links_refused(tmp_path):
+    d = tmp_path / 'data/reports/review-evidence/2026-12-04'
+    d.mkdir(parents=True)
+    p = archive_file(tmp_path, 'data/reports/backtest/keep.json')
+    (d / 'tmp').symlink_to(p.parent)
+    with pytest.raises(ValueError):
+        list(job.candidates(tmp_path, 'review-evidence'))
+
+
+def test_cold_receipts_and_cache_scope(tmp_path):
+    m = archive_file(tmp_path, 'data/runs/macro-flash/2026-12-04/flash_raw.json')
+    proof = {'run_date': COLD, 'files': {'flash_raw': {'path': m.name, 'sha256': SHA}}}
+    manifest = m.with_name('manifest.json')
+    manifest.write_text(json.dumps(proof))
+    assert list(job.candidates(tmp_path, 'macro-flash')) == [(COLD, m)]
+    assert job.source_hash('macro-flash', COLD, m) == SHA
+    proof['files']['flash_raw']['path'] = 'another.json'
+    manifest.write_text(json.dumps(proof))
+    with pytest.raises(ValueError):
+        job.source_hash('macro-flash', COLD, m)
+    p = artifact(tmp_path, 'volume-buildup')
+    f = archive_file(p.parent.parent, 'limits-2026-12-03.pkl')
+    archive_file(p.parent.parent, 'attempts/1/limits-2026-12-03.pkl')
+    archive_file(p.parent.parent, 'unrelated.pkl')
+    assert list(job.candidates(tmp_path, 'volume-cache')) == [(COLD, f)]
+    rp = f.with_name('run-receipt.json')
+    receipt = json.loads(rp.read_bytes())
+    receipt['artifact_sha256'][f.name] = SHA
+    rp.write_text(json.dumps(receipt))
+    assert job.source_hash('volume-cache', COLD, f) == SHA
+    report = f.with_name('report.json')
+    report.write_bytes(report.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='清单'):
+        job.source_hash('volume-cache', COLD, f)
+    q = artifact(tmp_path, 'tgb-wide-range')
+    basic = archive_file(q.parent, 'basic.pkl')
+    q.with_name('SHA256SUMS').write_text(SHA + '  basic.pkl\n')
+    assert list(job.candidates(tmp_path, 'wide-cache')) == [(COLD, basic)]
+    assert job.source_hash('wide-cache', COLD, basic) == SHA
+
+
+def test_additional_archives_hot_busy_and_recent(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    monkeypatch.setattr(job, 'cutoff', lambda *a: HOT)
+    for kind in job.KINDS:
+        artifact(root, kind, HOT)
+    folder = root / 'data/reports/review-evidence'
+    archive_file(folder, HOT + '/keep.json')
+    old = archive_file(folder, COLD + '/market.json')
+    recent = archive_file(folder, COLD + '/recent.json')
+    stamp = datetime(2026, 12, 12, tzinfo=job.SH).timestamp()
+    os.utime(recent, (stamp, stamp))
+    busy = archive_file(folder, COLD + '/reader.json')
+    monkeypatch.setattr(files, 'opened_inodes', lambda: {busy.stat().st_ino})
+    called = []
+    def pack(p, work, expected, used, **kwargs):
+        assert kwargs['selected'] == files.identity(p.lstat())
+        called.append(p)
+        raise files.NoSavings()
+    monkeypatch.setattr(files, 'repack', pack)
+    _, stats, issues = job.process(root, TODAY, root)
+    assert called == [old] and not issues
+    row = stats['review-evidence']
+    assert (row['hot'], row['skipped'], row['unchanged'], row['eligible']) == (2, 1, 1, 0)
+
+
+def test_inspection_separates_development_from_runtime(tmp_path):
+    home = tmp_path.resolve()
+    root = home / 'tradeSystem'
+    env = archive_file(home, '.codex/worktrees/feature/tradeSystem/.runtime/python/bin/python')
+    archive_file(home, '.codex/worktrees/backtest-1212/tradeSystem/.runtime/python/compare/keep')
+    archive_file(home, '.codex/worktrees/another/repo/.runtime/keep')
+    archive_file(root, 'tmp/tradenote-prewrite/old.json')
+    link = home / '.codex/worktrees/feature/tradeSystem/web'
+    link.symlink_to(root / 'tmp')
+    stats = job.development_usage(root)
+    assert set(stats) == {'开发工作区/.runtime', '开发工作区/web/node_modules', '开发工作区/tmp'}
+    assert stats['开发工作区/web/node_modules'] == stats['开发工作区/tmp'] == 0
+    assert sum(stats.values()) == env.stat().st_blocks * 512
+    current = {'tmp': 100, **{k: 6*job.GIB for k in stats}}
+    assert not job.alerts(current, {'tmp': 100}, 100*job.GIB)
+    assert job.alerts(current, {'tmp': 100, **stats}, 100*job.GIB)
+
+
+def test_noncompressible_copy_discarded_only_after_verification(tmp_path, monkeypatch):
+    import shutil
+    p = artifact(tmp_path, 'volume-buildup')
+    monkeypatch.setattr(files, '_copy', shutil.copy2)
+    monkeypatch.setattr(files, '_swap', lambda *a: pytest.fail('原件必须保持不动'))
+    before = []
+    with pytest.raises(files.NoSavings):
+        files.repack(p, tmp_path, None, set(), record_original=before.append)
+    assert before == [SHA] and not (tmp_path / 'pending').exists() and p.read_bytes() == RAW
+
+
+def test_replacement_after_selection_preserved_even_without_receipt(tmp_path, monkeypatch):
+    p = archive_file(tmp_path, 'data/reports/review-evidence/2026-11-02/market.json')
+    selected = files.identity(p.lstat())
+    p.rename(p.with_name('original'))
+    p.write_bytes(RAW)
+    monkeypatch.setattr(files, '_copy', lambda *a: pytest.fail('不可复制新版本'))
+    with pytest.raises(files.BusyFile):
+        files.repack(p, tmp_path, None, set(), selected=selected)
+    assert p.read_bytes() == RAW and not (tmp_path / 'pending').exists()
+
+
 @pytest.mark.parametrize('mutate', [
     lambda rows: rows[:5] + rows[6:], lambda rows: rows[:-28],
     lambda rows: rows + [rows[3]], lambda rows: rows[:3] + [(rows[3][0], None)] + rows[4:],
@@ -181,7 +314,7 @@ def test_job_audit_and_failed_run_does_not_advance_baseline(tmp_path, monkeypatc
     monkeypatch.setattr(job, 'cutoff', lambda *a: HOT)
     monkeypatch.setattr(files, 'opened_inodes', lambda: set())
     monkeypatch.setattr(job.shutil, 'disk_usage', lambda p: type('Disk', (), {'free': 100 * job.GIB}))
-    def pack(p, work, expected, busy):
+    def pack(p, work, expected, busy, **kwargs):
         assert expected == SHA and work.name == 'storage-maintenance'
         return expected, 100
     monkeypatch.setattr(files, 'repack', pack)
