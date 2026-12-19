@@ -326,6 +326,8 @@ def test_job_audit_and_failed_run_does_not_advance_baseline(tmp_path, monkeypatc
     try:
         assert job.apply(root, now, 'USER') == 0
         assert next(work.glob('*.log')).read_text().count('verified') == 3
+        assert '容量趋势' in (work / 'latest.md').read_text()
+        week_before = (work / 'weeks.tsv').read_bytes()
         before = (work / 'baseline.tsv').read_bytes()
         with monkeypatch.context() as ctx:
             def fail_write(*args, **kwargs):
@@ -334,10 +336,12 @@ def test_job_audit_and_failed_run_does_not_advance_baseline(tmp_path, monkeypatc
             with pytest.raises(OSError, match='report failed'):
                 job.apply(root, now + timedelta(hours=1), 'USER')
         assert (work / 'baseline.tsv').read_bytes() == before
+        assert (work / 'weeks.tsv').read_bytes() == week_before
         (work / 'pending').write_bytes(RAW)
         assert job.apply(root, now + timedelta(days=1), 'USER') == 2
         assert '上次未完成' in (work / 'latest.md').read_text()
         assert (work / 'baseline.tsv').read_bytes() == before
+        assert (work / 'weeks.tsv').read_bytes() == week_before
     finally:
         os.umask(old)
 

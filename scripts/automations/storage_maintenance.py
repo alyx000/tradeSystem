@@ -22,9 +22,11 @@ from zoneinfo import ZoneInfo
 if __package__:
     from . import storage_archives as archives
     from . import storage_files as files
+    from . import storage_watch as watch
 else:
     import storage_archives as archives
     import storage_files as files
+    import storage_watch as watch
 
 ROOT = Path(__file__).resolve().parents[2]
 PRIMARY = Path.home() / 'tradeSystem'
@@ -35,7 +37,7 @@ NAMES = dict(zip(KINDS, ('宽幅震荡', '堆量', '盘中异动')))
 NAMES.update({'wide-cache': '宽幅震荡其他缓存', 'volume-cache': '堆量其他缓存',
               'review-evidence': '历史复盘证据', 'research-digest': '研报归档',
               'macro-flash': '宏观快讯', 'tradenote-prewrite': '老师笔记录入前后快照'})
-ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, subprocess.SubprocessError)
+ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error, sqlite3.Error, subprocess.SubprocessError)
 
 
 def in_window(now):
@@ -319,7 +321,7 @@ def save_baseline(work, current, stamp):
     tmp.replace(work / 'baseline.tsv')
 
 
-def apply(root, now, operator):
+def apply(root, now, operator, *, inspect_only=False):
     work = root / 'data/runs/storage-maintenance'
     files.require(root == PRIMARY == root.resolve() and work.parent.resolve(strict=True) == work.parent,
                   '只允许主运行目录执行')
@@ -330,6 +332,8 @@ def apply(root, now, operator):
         stamp = now.strftime('%Y-%m-%d_%H%M%S_%f')
         issues = []
         baseline = None
+        weeks = None
+        trends = []
         with (work / (stamp + '.log')).open('x', encoding='utf-8') as log:
             def record(text):
                 print(text, file=log, flush=True)
@@ -337,54 +341,85 @@ def apply(root, now, operator):
             record(f'{stamp}\t{operator}')
             try:
                 files.require(not os.path.lexists(work / 'pending'), '存在上次未完成的交换，保留现场待核对')
-                result = process(root, now.date(), work, operator == 'launchd', record)
-                lines = summary(result, True)
-                issues.extend(result[2])
-                if any(c['skipped'] for c in result[1].values()):
-                    issues.append('有近期变动或正在使用的文件，已跳过')
+                if inspect_only:
+                    lines = ['仅巡检，不执行压缩或清理，不推进压缩基线。']
+                else:
+                    result = process(root, now.date(), work, operator == 'launchd', record)
+                    lines = summary(result, True)
+                    issues.extend(result[2])
+                    if any(c['skipped'] for c in result[1].values()):
+                        issues.append('有近期变动或正在使用的文件，已跳过')
             except ERRORS as exc:
                 issues.append(f'维护中断，未处理项保留。{type(exc).__name__} {exc}')
                 record(issues[-1])
                 lines = ['处理进度见同名日志，未完成项不计为零。']
             try:
                 current = usage(root)
-                detail, alerts_found = inspection(work, current, shutil.disk_usage(root).free)
-                detail.extend(temporary_breakdown(root))
-                if not issues:
-                    baseline = current
+                free = shutil.disk_usage(root).free
+                detail, alerts_found = inspection(work, current, free)
+                complete = not issues
                 issues.extend(alerts_found)
+                detail.extend(temporary_breakdown(root))
             except ERRORS as exc:
                 issues.append(f'巡检未完成 {exc}')
                 detail = ['占用变化未核验。']
-        title = '需检查' if issues else '完成'
-        body = '\n'.join([f'# 存储巡检 · {title}', '', f'{stamp} 上海时间 · {operator}', '',
-                          *issues, '', *lines, '', '## 存储变化', '', *detail, ''])
-        (work / (stamp + '.md')).write_text(body, encoding='utf-8')
+            else:
+                if complete:
+                    try:
+                        weeks, trends, notices = watch.prepare(root, work, now, current, free, stamp)
+                        issues.extend(notices)
+                        if not inspect_only:
+                            baseline = current
+                    except (*ERRORS, RuntimeError) as exc:
+                        issues.append(f'扩展巡检未完成 {exc}')
+
+        def report():
+            title = '需检查' if issues else '完成'
+            body = '\n'.join([f'# 存储巡检 · {title}', '', f'{stamp} 上海时间 · {operator}', '',
+                              *issues, '', *lines, *trends, '', '## 存储变化', '', *detail, ''])
+            return title, body
+
+        title, body = report()
+        named = work / (stamp + '.md')
         tmp = work / (stamp + '.tmp')
+        named.write_text(body, encoding='utf-8')
         tmp.write_text(body, encoding='utf-8')
         tmp.replace(work / 'latest.md')
-        if baseline is not None:
-            save_baseline(work, baseline, stamp)
+        try:
+            if weeks is not None:
+                watch.save(work, weeks, stamp)
+            if baseline is not None:
+                save_baseline(work, baseline, stamp)
+        except ERRORS as exc:
+            issues.append(f'巡检记录保存未完成 {exc}')
+            title, body = report()
+            named.write_text(body, encoding='utf-8')
+            tmp.write_text(body, encoding='utf-8')
+            tmp.replace(work / 'latest.md')
         print(title, stamp, *lines[:4 + len(NAMES)], sep='\n')
         return 2 if issues else 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--apply', action='store_true', help='执行压缩并记录本地存储巡检')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--apply', action='store_true', help='执行压缩并记录本地存储巡检')
+    mode.add_argument('--inspect-only', action='store_true', help='只记录容量与复盘副本清单，不执行压缩或清理')
     parser.add_argument('--input-by', choices=('USER', 'launchd'))
     args = parser.parse_args(argv)
     if args.apply and not args.input_by:
         parser.error('执行维护须指定 --input-by')
+    if args.inspect_only and args.input_by != 'USER':
+        parser.error('手工巡检须指定 --input-by USER')
     now = datetime.now(SH)
     if args.input_by == 'launchd' and not in_window(now):
         print('skipped 上海周日 14:10 至 15:00 以外不执行')
         return 0
     try:
-        if args.apply:
+        if args.apply or args.inspect_only:
             previous = os.umask(0o077)
             try:
-                return apply(ROOT, now, args.input_by)
+                return apply(ROOT, now, args.input_by, inspect_only=args.inspect_only)
             finally:
                 os.umask(previous)
         result = process(ROOT, now.date())
