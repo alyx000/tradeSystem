@@ -289,4 +289,4 @@ make db-search KEYWORD=情绪 FROM=YYYY-MM-DD TO=YYYY-MM-DD
 | 当前持仓 | `make holdings` |
 | 预填充 | `GET /api/review/{date}/prefill`（含 `cognitions_by_step`） |
 | 读取 / 保存 | `GET` / `PUT /api/review/{date}` |
-| 按 category 查全部 active 认知（只读扩展） | `python3 main.py knowledge cognition-list --category <cat> --status active --json`（仅供排查，不在复盘主流程中使用） |
+| 按 category 查全部 active 认知（只读扩展） | `scripts/project-python scripts/main.py knowledge cognition-list --category <cat> --status active --json`（仅供排查，不在复盘主流程中使用） |

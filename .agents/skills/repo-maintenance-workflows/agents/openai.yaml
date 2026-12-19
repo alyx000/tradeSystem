@@ -1,4 +1,4 @@
 interface:
   display_name: "仓库维护"
-  short_description: "只读诊断、代码审查、跨入口语义对齐、文档同步与仓库验证"
-  default_prompt: "Use $repo-maintenance-workflows to inspect tradeSystem read-only first, then apply only authorized fixes and run proportional validation."
+  short_description: "排查跨入口、业务写入和调度异常，执行只读巡检或核对老师库受控迁移"
+  default_prompt: "请用 $repo-maintenance-workflows 只读核对同一操作在 CLI、API 和 Web 的结果，定位差异并列出证据。"

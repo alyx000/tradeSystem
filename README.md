@@ -93,6 +93,7 @@ make today-close # 跑今天的收盘后主流程
 - `make bootstrap`
 - `make doctor`
 - `make check`
+- `make check-agents` 只读核对 [AI 协作入口](AGENTS.md)、技能索引、规则及链接。需要对照运行目录时见[巡检说明](.agents/ai-workflow-audit.md)。
 - `make dev`
 
 ### 日常使用

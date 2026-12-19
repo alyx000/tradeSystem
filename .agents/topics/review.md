@@ -1,6 +1,6 @@
 # 复盘、情绪与风格统计
 
-按[协作入口](../../AGENTS.md)的现行运行、写入与推送约束执行。下文路径以仓库根目录为基准，旧例中的 `python3 main.py` 统一用 `scripts/project-python scripts/main.py`。
+按[协作入口](../../AGENTS.md)的现行运行、写入与推送约束执行。下文路径以仓库根目录为基准。
 
 > 一次性授权仅限所列日期与范围。正式复盘涉及成交榜、板块容量或择时时，另读[市场指标](market.md)。
 
@@ -16,9 +16,9 @@
 
 ## 手写复盘与影子评分
 
-2026-11-08 用户手写复盘独立归档：`python3 scripts/tools/handwritten_review.py import --date YYYY-MM-DD --source-file SOURCE.txt --supplement-file SUPPLEMENT.md --input-by USER`，随后 `build --input-by USER`。入口 `data/handwritten-review/index.html`；原文与事后整理分离、同内容幂等、拒绝覆盖不同旧档。每次daily-review按 `.agents/skills/daily-review/references/handwritten-review.md` 在⓪回收前日锚点、②／③／⑤持续交代固定对象、⑧写具体次日条件；未定义/缺源保留待核，不冒充自动评分。不写老师库、池、计划，不改历史正式报告或增加调度推送。
+2026-11-08 用户手写复盘独立归档：`scripts/project-python scripts/tools/handwritten_review.py import --date YYYY-MM-DD --source-file SOURCE.txt --supplement-file SUPPLEMENT.md --input-by USER`，随后 `build --input-by USER`。入口 `data/handwritten-review/index.html`；原文与事后整理分离、同内容幂等、拒绝覆盖不同旧档。每次daily-review按 `.agents/skills/daily-review/references/handwritten-review.md` 在⓪回收前日锚点、②／③／⑤持续交代固定对象、⑧写具体次日条件；未定义/缺源保留待核，不冒充自动评分。不写老师库、池、计划，不改历史正式报告或增加调度推送。
 
-- `python3 main.py review factor-score|factor-confirm|factor-evaluate|factor-metrics ...`（八步复盘三位一体影子评分：第 1 层固定四因子、仅在主因子成立时把该因子的受控证据卡传给最多 6 个 `core` 板块做第 2 层评分；`style_regime` 只认指数相对强弱/10、20、30cm 板型混合/已实现溢价/完整 `ok` 的断板次日赚钱效应，断板反馈 `partial/source_failed` 不计入，`leader_signal` 只认剔 ST 连板梯队/晋级实现/前高标回验，其中晋级实现仅绑定 outcome 评分日，前高标回验的来源日必须等于 `trade_calendar` 严格上一开放日（不得以 `prev_market` 最近行情替代），优先显式 `popularity_provenance`（存在但非法或错位即拒绝；仅键缺失的历史数据可用同一 `promotion` 日期元数据 fallback），Step 5 人工最票/自动 leader 仅作 `[判断]` context 且不抬高质量；LLM 只给相对重要度而非概率、胜率或建议，规则门与总分由程序控制；每个评分请求必须带 `--input-by`，逐次追加 `daily_review_factor_score_requests` 审计，cache hit 也记录但请求者不进入 cache key，旧 run diagnostics 保留首次请求信息；系统建议必须经人工 `accepted / overridden / undetermined` 确认，确认在原子事务内重建当前预填与第 1～6 步证据摘要，输入变化必须先重跑评分；确认后任何入口实际改写第 1～6 步会清除旧 `factor_decision` 及兼容镜像；评分、确认、回验只接受完整交易日历中的开放日，T+1 按来源快照与次日客观事实做四因子确定性比较；`factor-metrics` 优先采用人工决定引用的 canonical run，默认观察 20 个有效交易日；评分 run 与请求审计均追加写、显式 retry 建子 run，**全链路不生成、不更新 `TradeDraft` / `TradePlan`**）
+- `scripts/project-python scripts/main.py review factor-score|factor-confirm|factor-evaluate|factor-metrics ...`（八步复盘三位一体影子评分：第 1 层固定四因子、仅在主因子成立时把该因子的受控证据卡传给最多 6 个 `core` 板块做第 2 层评分；`style_regime` 只认指数相对强弱/10、20、30cm 板型混合/已实现溢价/完整 `ok` 的断板次日赚钱效应，断板反馈 `partial/source_failed` 不计入，`leader_signal` 只认剔 ST 连板梯队/晋级实现/前高标回验，其中晋级实现仅绑定 outcome 评分日，前高标回验的来源日必须等于 `trade_calendar` 严格上一开放日（不得以 `prev_market` 最近行情替代），优先显式 `popularity_provenance`（存在但非法或错位即拒绝；仅键缺失的历史数据可用同一 `promotion` 日期元数据 fallback），Step 5 人工最票/自动 leader 仅作 `[判断]` context 且不抬高质量；LLM 只给相对重要度而非概率、胜率或建议，规则门与总分由程序控制；每个评分请求必须带 `--input-by`，逐次追加 `daily_review_factor_score_requests` 审计，cache hit 也记录但请求者不进入 cache key，旧 run diagnostics 保留首次请求信息；系统建议必须经人工 `accepted / overridden / undetermined` 确认，确认在原子事务内重建当前预填与第 1～6 步证据摘要，输入变化必须先重跑评分；确认后任何入口实际改写第 1～6 步会清除旧 `factor_decision` 及兼容镜像；评分、确认、回验只接受完整交易日历中的开放日，T+1 按来源快照与次日客观事实做四因子确定性比较；`factor-metrics` 优先采用人工决定引用的 canonical run，默认观察 20 个有效交易日；评分 run 与请求审计均追加写、显式 retry 建子 run，**全链路不生成、不更新 `TradeDraft` / `TradePlan`**）
 
 ## 涨跌广度与连续跌停
 
@@ -30,7 +30,7 @@
 
 2026-11-10 连板股票池趋势：既有20:00 post复用涨停名单及日线，统计当日收盘涨停、连续≥2板、剔ST/退市/B股的数量与日线成交额合计（亿元），写入`raw_data.consecutive_pool`并随原信封双写。正式复盘③自动重算近20开放日数量/金额两幅趋势，逐日名单与口径折叠；缺失断线不补零、数量与金额覆盖分开，历史仅只读可核验归档。不新增调度/推送/池/计划。见`docs/consecutive-pool.md`。
 
-2026-11-10 用户授权开发完成后补采过去一个自然月连板池数据（2026-10-11至2026-11-10）：`python3 scripts/tools/consecutive_pool_backfill.py --start-date YYYY-MM-DD --end-date YYYY-MM-DD --input-by USER`，仅补`raw_data.consecutive_pool`并标准双写；完整SSE日历、备份原归档、保存来源/哈希/请求者回执，失败不覆盖，不推送。见`docs/consecutive-pool.md`。
+2026-11-10 用户授权开发完成后补采过去一个自然月连板池数据（2026-10-11至2026-11-10）：`scripts/project-python scripts/tools/consecutive_pool_backfill.py --start-date YYYY-MM-DD --end-date YYYY-MM-DD --input-by USER`，仅补`raw_data.consecutive_pool`并标准双写；完整SSE日历、备份原归档、保存来源/哈希/请求者回执，失败不覆盖，不推送。见`docs/consecutive-pool.md`。
 
 ## 昨日涨停、强势股与题材反馈
 
@@ -42,9 +42,9 @@
 
 ## 低价股统计、回填与必备趋势图
 
-- `python3 main.py post --date YYYY-MM-DD` 的盘后主报告同批采集 `raw_data.low_price_effect`：按当日未复权收盘价 `<=10` 元定义低价股并拆 `<=5` 元 / `5～10` 元，剔除 ST/退市与沪深 B 股，统计等权涨跌中位/均值、上涨率、`>=5%`/`<=-5%` 尾部、真实涨跌停率、成交额占比与相对全市场中位差；全市场日线唯一/有效行≥4000/有效率≥98%及非空 ST 名单为硬门，辅助涨跌停/成交额缺口标 `partial`，硬源失败标 `source_failed` 且不得报成样本0；随现有工作日20:00 `today-post` 单一调度落 `post-market.yaml`/`daily_market.raw_data` 并渲染报告，不新增独立 launchd/业务表，不写计划层/关注池，不输出买卖建议；每日复盘 HTML 的④风格区由正式组装器只读同日块自动注入 `data-style-low-price-effect`，`partial/source_failed` 显式进 `ops` 且不补0
+- `scripts/project-python scripts/main.py post --date YYYY-MM-DD` 的盘后主报告同批采集 `raw_data.low_price_effect`：按当日未复权收盘价 `<=10` 元定义低价股并拆 `<=5` 元 / `5～10` 元，剔除 ST/退市与沪深 B 股，统计等权涨跌中位/均值、上涨率、`>=5%`/`<=-5%` 尾部、真实涨跌停率、成交额占比与相对全市场中位差；全市场日线唯一/有效行≥4000/有效率≥98%及非空 ST 名单为硬门，辅助涨跌停/成交额缺口标 `partial`，硬源失败标 `source_failed` 且不得报成样本0；随现有工作日20:00 `today-post` 单一调度落 `post-market.yaml`/`daily_market.raw_data` 并渲染报告，不新增独立 launchd/业务表，不写计划层/关注池，不输出买卖建议；每日复盘 HTML 的④风格区由正式组装器只读同日块自动注入 `data-style-low-price-effect`，`partial/source_failed` 显式进 `ops` 且不补0
 
-- `python3 scripts/main.py low-price-effect backfill --end-date YYYY-MM-DD --days N --input-by USER [--refetch] [--json]` / `low-price-effect trend ...` 是该指标的历史专用入口：精确使用本地开放日历，只补四个必要日期源并原子更新既有盘后信封、复用 `daily_market` 双写，默认生成 CSV/JSON/PNG；完整旧事实默认幂等跳过且刷新降级不覆盖，图表仅连接 `complete` 点；不触发持仓、关注池、监管派生或推送
+- `scripts/project-python scripts/main.py low-price-effect backfill --end-date YYYY-MM-DD --days N --input-by USER [--refetch] [--json]` / `low-price-effect trend ...` 是该指标的历史专用入口：精确使用本地开放日历，只补四个必要日期源并原子更新既有盘后信封、复用 `daily_market` 双写，默认生成 CSV/JSON/PNG；完整旧事实默认幂等跳过且刷新降级不覆盖，图表仅连接 `complete` 点；不触发持仓、关注池、监管派生或推送
 
 2026-11-13 用户固定展示偏好：以后每份每日复盘 HTML 的④风格区，必须在低价股单日统计附近绘制并嵌入「低价股赚钱效应·近20个交易日趋势」，沿用2026-11-12图样：≤5元、>5且≤10元、全市场三组；上图为每日涨跌幅中位数（%），下图为每日上涨家数占比（%），分别标0%和50%参考线，三组颜色/线型保持一致。以报告事实日为截止，按已核验交易日历取最近20开放日，只读各事实日归档并核验日期、口径及样本；只连接完整有效点，缺失/失败断线并标覆盖，不补0、不插值、不用当前样本回填历史。明确每日按未复权收盘价重新分组，非固定组合或累计收益；保留来源与逐日样本可查，交付前核对图已嵌入、最新日期/数值与单日卡一致及中文标签可读。无足够历史时保留图位与缺口说明，不伪造趋势。此为Agent生成与交付固定要求，不宣称底层组装器已自动生成；不新增调度、推送或业务写入。
 

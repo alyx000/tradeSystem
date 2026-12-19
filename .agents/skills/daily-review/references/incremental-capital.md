@@ -52,4 +52,4 @@
 
 生成器校验唯一性、章节/可见性、日期、数值证据、来源类别、最低支持条件、反证与缺口结构；**不自动核实Agent填入的数字真实性、方向推理或投资者身份**。主会话须逐条对照原始素材，确认原始来源/字段/计算和反证匹配，保留查询记录，不能把结构校验通过称为事实复算完成。
 
-正文只加一句，不复制ETF/机构原始全表；详细证据引用既有来源，维持原正文与附录预算。测试：`python3 -m pytest scripts/tests/test_daily_review_incremental_capital.py scripts/tests/test_daily_review_html_report.py -q`及`make check-scripts`。新报告采用该流程；旧归档不改写，预览使用非canonical路径。
+正文只加一句，不复制ETF/机构原始全表；详细证据引用既有来源，维持原正文与附录预算。测试：`scripts/project-python -m pytest scripts/tests/test_daily_review_incremental_capital.py scripts/tests/test_daily_review_html_report.py -q`及`make check-scripts`。新报告采用该流程；旧归档不改写，预览使用非canonical路径。

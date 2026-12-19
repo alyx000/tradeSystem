@@ -21,37 +21,33 @@ version: "0.2"
 
 ## 运行健康与受限补采
 
-工作日 20:40 的既有「盘后采集校验 Agent」核对原批次、确认无并发后，先用 `scripts/project-python -B scripts/tools/ops_health.py --date YYYY-MM-DD` 查看运行健康。原任务的默认盘后接口定向补采统一调用一次 `scripts/project-python -B scripts/tools/ops_health.py --date YYYY-MM-DD --repair --input-by codex_automation`，以回读结果验收。跳过、失败或部分完成的接口不得再次逐项重试。保留原有专项归档检查、允许的独立指标补采、最终复验及禁推送边界。仅限当日上海时间 20:40 至 22:00 前，禁止补跑整批。见[运行健康](../../../docs/operations-health.md)。
+20:40 原任务严格按[协作入口](../../../AGENTS.md#既有自动化交接)和[运行健康](../../../docs/operations-health.md)操作。仅在已核实原批次、开放日、时窗及无并发后，先只读核对，再按授权统一补采一次并回读。不得整批补跑、再次逐项重试、全局重试或推送。
 
 ## 优先入口
 
-优先使用仓库根目录：
+先只读诊断，按需选一条。
 
 ```bash
-make ingest-run-post DATE=YYYY-MM-DD
-make ingest-run-interface NAME=block_trade DATE=YYYY-MM-DD
-make ingest-inspect DATE=YYYY-MM-DD
-make today-ingest-health
-make ingest-health DATE=YYYY-MM-DD DAYS=7
-make ingest-reconcile STALE_MINUTES=5
 make ingest-list
+make ingest-inspect DATE=YYYY-MM-DD
+make ingest-health DATE=YYYY-MM-DD DAYS=7
+scripts/project-python scripts/main.py ingest inspect --date YYYY-MM-DD --stage post_extended --interface margin
+scripts/project-python scripts/main.py ingest health --date YYYY-MM-DD --days 7 --stage post_extended
 ```
 
-需要细粒度参数时再退回：
+独立手工执行需明确授权并核对接口、时窗和并发，不能替代上述定时校验。示例中的 `USER` 替换为实际请求者。
 
 ```bash
-python3 main.py ingest run --stage post_core --date YYYY-MM-DD
-python3 main.py ingest run-interface --name block_trade --date YYYY-MM-DD
-python3 main.py ingest inspect --date YYYY-MM-DD --stage post_extended --interface margin
-python3 main.py ingest retry --stage post_extended --interface margin
-python3 main.py ingest health --date YYYY-MM-DD --days 7 --stage post_extended
-python3 main.py ingest reconcile --stale-minutes 5
+scripts/project-python scripts/main.py ingest run --stage post_core --date YYYY-MM-DD --input-by USER
+scripts/project-python scripts/main.py ingest run-interface --name block_trade --date YYYY-MM-DD --input-by USER
 ```
+
+`ingest retry` 与 `ingest reconcile` 当前缺少 `--input-by`。Agent 只报告失败记录或陈旧 `running` 的核对结果，不通过 Make 或其他入口绕过审计。
 
 ## 核心流程
 
 1. 先用 `inspect` / `health` 确认失败范围、stage、interface 和时间窗口。
-2. 再决定是补跑单接口、重试、还是清理陈旧 `running` 审计。
+2. 再核对是否有已授权、可审计的定向处理入口。
 3. 执行后回看 `inspect` / `runs` / `errors`，确认状态变化。
 4. 若问题指向 provider、service 或状态流转缺陷，再切到仓库维护工作流。
 
@@ -65,7 +61,7 @@ python3 main.py ingest reconcile --stale-minutes 5
 ## 最小验证
 
 - `make ingest-inspect DATE=YYYY-MM-DD` 能返回期望 stage / interface 状态。
-- 补跑后，`make ingest-health` 或 `python3 main.py ingest inspect ... --json` 能看到状态更新。
+- 补跑后，`make ingest-health` 或 `scripts/project-python scripts/main.py ingest inspect ... --json` 能看到状态更新。
 - 若执行了 `reconcile`，确认陈旧 `running` 已被处理。
 
 ## 切换条件

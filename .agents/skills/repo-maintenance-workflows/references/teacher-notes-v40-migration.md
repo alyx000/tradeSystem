@@ -10,11 +10,11 @@
 
 ## 标准入口
 
-从 `scripts/` 目录执行：
+从仓库根目录执行，按授权填写实际请求者。
 
 ```bash
-python3 main.py db backup --output ../data/backups/trade-v39-before-v40.db --input-by codex_automation --json
-python3 main.py db migrate --require-backup ../data/backups/trade-v39-before-v40.db --input-by codex_automation --json
+scripts/project-python scripts/main.py db backup --output data/backups/trade-v39-before-v40.db --input-by USER --json
+scripts/project-python scripts/main.py db migrate --require-backup data/backups/trade-v39-before-v40.db --input-by USER --json
 ```
 
 ## 强制门禁

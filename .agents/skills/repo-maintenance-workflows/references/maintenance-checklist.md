@@ -49,6 +49,8 @@
 
 ## 4. 每日固定巡检
 
+从已验证的主线快照运行 [协作规则检查](../../../ai-workflow-audit.md)，对照运行目录。此项只报告，失败、差异和未核验均不改变以下巡检及其原有授权。
+
 默认只读，至少覆盖：
 
 - CLI / API / Web 是否仍共用同一 service。
@@ -69,7 +71,7 @@
 
 ## 5. 文档与索引同步
 
-修改以下文件后检查 `.agents/rules/skills-sync.md`：
+按影响检查索引和规则，内容未变无需增补记录。修改以下文件后检查 `.agents/rules/skills-sync.md`：
 
 - `scripts/main.py`
 - `scripts/api/routes/*.py`
@@ -90,7 +92,7 @@
 
 1. 运行目标模块的最小有效测试，逻辑改动不得只跑 CLI smoke。
 2. 按影响范围运行 `make check-scripts`、`make check-web` 或 `make check`。
-3. 触碰 `post-dev-review.md` 所列高风险改动时触发 Codex MCP 单路只读审查（不可用时退回 1 名会话内审查者并说明原因），常规改动免强制审查。
+3. 按[开发后审查](../../../rules/post-dev-review.md)判断风险和复审范围。
 4. 运行 `git diff --check`。
 5. 再次运行 `git status --short --branch`，与初始基线对比。
 6. 检查 `data/`、`daily/`、`tracking/` 等运行时路径是否出现非预期修改。

@@ -1,6 +1,6 @@
 # 独立研究、老师资料与摘要
 
-按[协作入口](../../AGENTS.md)的现行运行、写入与推送约束执行。下文路径以仓库根目录为基准，旧例中的 `python3 main.py` 统一用 `scripts/project-python scripts/main.py`。
+按[协作入口](../../AGENTS.md)的现行运行、写入与推送约束执行。下文路径以仓库根目录为基准。
 
 ## 只读工具与可选本地归档
 
@@ -14,12 +14,30 @@
 
 ## 公众号老师观点
 
-- `python3 main.py wechat-teacher-feed should-run|doctor|collect|show ...`（微信公众号老师观点白名单采集：本机 WeRSS 仅绑定 loopback，固定“安静拆主线 / 股痴流沙河 / 爱在冰川”；post-market 仅目标日为开放日运行，pre-trading-eve 仅次日为开放日运行，日历缺失 fail-closed；collect 只写 `data/runs/wechat-teacher-feed/` 原文与 manifest，必须显式 `--input-by`，不写 `teacher_notes`、不入关注池；22:30 只读取绑定 digest 的候选确认稿，用户针对该批明确确认后才可用完整来源包调用 `db add-note --input-by codex_automation`；失败、缺源、正文缺失或 refresh 未验证不得伪装为 empty）
+- `scripts/project-python scripts/main.py wechat-teacher-feed should-run|doctor|collect|show ...`（微信公众号老师观点白名单采集：本机 WeRSS 仅绑定 loopback，固定“安静拆主线 / 股痴流沙河 / 爱在冰川”；post-market 仅目标日为开放日运行，pre-trading-eve 仅次日为开放日运行，日历缺失 fail-closed；collect 只写 `data/runs/wechat-teacher-feed/` 原文与 manifest，必须显式 `--input-by`，不写 `teacher_notes`、不入关注池；22:30 只读取绑定 digest 的候选确认稿，用户针对该批明确确认后才可用完整来源包调用 `db add-note --input-by codex_automation`；失败、缺源、正文缺失或 refresh 未验证不得伪装为 empty）
 
 ## 研报、业绩预告与认知
 
-- `python3 main.py research-digest daily ...`（每日研报速读：A股研报评级[巨潮 cninfo `get_research_report_list`] + 美股机构评级[yfinance `upgrades_downgrades`，仅方向变动 init/up/down/reinit] → 鞠磊框架「首次覆盖」加权 Top3 → MD 落盘 + 钉钉；`--dry-run` 仅打印、`--no-llm` 关美股叙事；红线只约束 LLM 叙事不约束取数；生产定时入口已迁移到 Codex 自动化「每日慧博研报速读（Computer Use）」每天 22:00 触发，先用 Computer Use 读取慧博终端当前 HotReport URL 并在慧博终端下载候选 PDF 到本地目录，再运行 JS workflow 读取本地 PDF；旧 `com.alyx.tradesystem.research-digest` launchd 已停用，避免绕过 Computer Use；`trend` 子命令=研报覆盖·申万一级行业趋势[数据底座 `raw_interface_payloads.research_report_list` 随 `cmd_post` post_extended 每日落库，近N有效日 vs 前N有效日占比Δpp、份额口径免疫月末脉冲、`status='empty'` 真空日不进分母，`--backfill` 幂等回补缺失/`empty` 日(完成态=非空 success,迟到回填自动吃进)；每行业另附 `streak_up` 连续上行有效日数[滚动 recent_n 窗份额逐窗严格递增的尾部步数，完整窗<2 为 null=数据不足不伪造 0]，供复盘作「覆盖持续上行」观察信号；全 [事实] 计数，复盘「2.板块」可引用，仍守「机构议程背景、禁作短线方向先验」定位]）
+- 慧博正式任务只按[研报附录](../skills/market-tasks/references/research-and-digests.md)执行。先 `should-run`，下载前跨日查重，私有云盘原件核实后清理临时副本。仅新篇经本轮终端逐篇核题下载。独立审计通过才可阅读和发布，部分发布须当次授权。核实配图和送达，禁止旧入口与断点续跑。
 
-- `python3 main.py earnings-digest daily ...`（业绩预告/快报速报：全市场 `forecast_vip`/`express_vip` 按公告日回看窗口[默认3自然日]采集落 `raw_interface_payloads` + 水位线增量[只认 success] + 次日缺口验证[下一交易日开盘跳空≥2% 触发，**市场投票方向取收盘涨跌**(收盘才是市场对预告的真实一票，高开低走自动翻为利好不及预期；收平昨收=中性)，2×2] + 五段渲染[命中/缺口/申万行业Top5/分类计数/净利中值≥5000万Top榜]+口径三券商一致预期[全年预测×H1占比折算,标 [判断]] → MD 落盘 + 钉钉；空窗口日不推送；`--dry-run` 仅打印[采集落库照常]、`--lookback-days` 手动补采、`--no-consensus` 关一致预期；工作日+周日 22:00 launchd 单源调度，不进 `schedule`/APScheduler）
+- `scripts/project-python scripts/main.py earnings-digest daily ...`（业绩预告/快报速报：全市场 `forecast_vip`/`express_vip` 按公告日回看窗口[默认3自然日]采集落 `raw_interface_payloads` + 水位线增量[只认 success] + 次日缺口验证[下一交易日开盘跳空≥2% 触发，**市场投票方向取收盘涨跌**(收盘才是市场对预告的真实一票，高开低走自动翻为利好不及预期；收平昨收=中性)，2×2] + 五段渲染[命中/缺口/申万行业Top5/分类计数/净利中值≥5000万Top榜]+口径三券商一致预期[全年预测×H1占比折算,标 [判断]] → MD 落盘 + 钉钉；空窗口日不推送；`--dry-run` 仅打印[采集落库照常]、`--lookback-days` 手动补采、`--no-consensus` 关一致预期；工作日+周日 22:00 launchd 单源调度，不进 `schedule`/APScheduler）
 
-- `python3 main.py cognition-digest recent3d|weekly|monthly ...`（交易认知沉淀只读汇总：只读认知三表[`trading_cognitions`/`cognition_instances`]按窗口算热度+共识+新增 Top-N + gemini 体系/方向建议[复用 gemini runner + `REDLINE_KEYWORDS` 红线护栏] → 钉钉；`--dry-run` 仅打印、`--no-llm` 模板兜底；3 个 per-task launchd[recent3d 日 18:30 / weekly 周日 20:00 / monthly 每月 1 号 09:00]，不写库不改 schema 不进 `schedule`/APScheduler）
+- `scripts/project-python scripts/main.py cognition-digest recent3d|weekly|monthly ...`（交易认知沉淀只读汇总：只读认知三表[`trading_cognitions`/`cognition_instances`]按窗口算热度+共识+新增 Top-N + gemini 体系/方向建议[复用 gemini runner + `REDLINE_KEYWORDS` 红线护栏] → 钉钉；`--dry-run` 仅打印、`--no-llm` 模板兜底；3 个 per-task launchd[recent3d 日 18:30 / weekly 周日 20:00 / monthly 每月 1 号 09:00]，不写库不改 schema 不进 `schedule`/APScheduler）
+
+## 课程与形态定时交接
+
+以下仅描述已部署的原任务，缺脚本或本机说明时标记未核验。保留课程附件原路径和原件，仅对本机核验清单中的缺件回源，查 `scripts/project-python -B scripts/tools/course_media_read.py status --input-by USER` 和运行目录 `docs/course-media.md`。
+
+- 课程三模式含涨停大阴线突破与变体。四个原任务提前 7 分钟唤醒，首次工具调用按原槽位只启动一次 `scripts/project-python -B scripts/automations/course_models_daily.py --slot 0935|1400|1450|2015 --save --input-by codex_automation --push`（槽位四选一）。仅轮询原进程。手工预览 `--no-push`，历史样卡实发须逐次明确授权，不补发、不写业务库。
+- [六组形态复核](../../docs/shape-pilot.md)复用 22:45 原任务，从 2026-12-14 起最多 20 个开放日。与 0408、0323 共用每月 40 美元上限。只存本地，核计费回执，`shape_pilot.py preview` 为历史预览，`summary` 查汇总，不补跑。
+- [形态复核](../../docs/shape-review.md)分查 09:40 过实体、课程过整根和 MACD 双突破。正式命中后由 GPT-6.3 Astra 逐股复核，查 `astra`、`shape_reviews` 与 `review`。存疑、失败、未核单列，意见不改原名单。手工单日仅显式 `--astra` 付费，历史禁推。
+
+以下课程只读正式批次和本地提醒，实采、补取与历史回放分存，不重启、不推送、不写关注池或计划。各模式详见运行目录 `docs/course-编号.md`，使用 `scripts/project-python -B` 调对应工具。
+
+| 模式 | 原任务与核验 |
+| --- | --- |
+| 0408 | `course_0408_monitor.py summary`，Astra 仅匿名复核，缺采不判弱 |
+| 0823 平台首破 | 复用课程 20:15、09:35、14:00。只取同日成分，正式盘后匿名复核量价，次日只跟踪通过项。`course_0823.py --date YYYY-MM-DD` 仅初筛，回放不调用模型 |
+| 0811 梯量与二波 | 原 20:15 任务冻结题材前五，半小时入口每五分钟复核。`course_0811.py --date YYYY-MM-DD --no-push` 回放 |
+| 0323 六项 | 复用半小时和 22:45 入口，区分首小时、MA4 二波、成交额前百、周线双突破、完成月与月内预览、低位业绩拐点及财报可见版本。仅正式盘后 Astra 核周线、完成月、MA4。`course_0323.py --status` 查实采，`--date YYYY-MM-DD --slot all` 免费回放 |
+| 0812 断板次日与指数共振 | 复用半小时入口每分钟时钟，开放日每五分钟复核。`course_0812.py --status` 只读回执 |

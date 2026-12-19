@@ -29,27 +29,26 @@ make holdings
 make watchlist
 ```
 
-写操作默认在 `scripts/` 目录使用底层命令：
+写操作从仓库根目录使用标准入口，`--input-by` 传实际请求者。`holdings-refresh`、`add-trade` 和 `blacklist-add` 当前不支持该参数，只说明人工入口，Agent 不直接执行这些写入。
 
 ```bash
-python3 main.py db holdings-add ... --entry-date 2026-07-01 --input-by manual [--thesis-id <id>]
-python3 main.py db holdings-remove ... --input-by manual
-python3 main.py db holdings-refresh --date YYYY-MM-DD   # 现价回填（原 make holdings-refresh）
-python3 main.py db holdings-import-yaml --input-by manual   # 遗留 YAML 一次性导入 DB
-python3 main.py db watchlist-add ... --input-by cursor
-python3 main.py db watchlist-sync-from-note --note-id <teacher_notes.id> --input-by cursor
-python3 main.py db watchlist-update ... --input-by cursor
-python3 main.py db add-trade ...
-python3 main.py db blacklist-add ...
+scripts/project-python scripts/main.py db holdings-add ... --entry-date 2026-07-01 --input-by manual [--thesis-id <id>]
+scripts/project-python scripts/main.py db holdings-remove ... --input-by manual
+scripts/project-python scripts/main.py db holdings-import-yaml --input-by manual   # 遗留 YAML 一次性导入 DB
+scripts/project-python scripts/main.py db watchlist-add ... --input-by cursor
+scripts/project-python scripts/main.py db watchlist-sync-from-note --note-id <teacher_notes.id> --input-by cursor
+scripts/project-python scripts/main.py db watchlist-update ... --input-by cursor
 ```
 
 券商成交流水（**事实层**，独立顶层组 `executions`）：
 
 ```bash
-python3 main.py executions import --file <path> --input-by broker_export [--account default] [--dry-run]
-python3 main.py executions list [--from YYYY-MM-DD --to YYYY-MM-DD --account ... --limit 50 --json --include-void]
-python3 main.py executions audit-export --from YYYY-MM-DD --to YYYY-MM-DD [--account ... --out tmp/audit-reports/<name>.md --include-void]
-python3 main.py executions repair-reconcile --from YYYY-MM-DD --to YYYY-MM-DD [--account default] [--dry-run|--apply] [--json]
+scripts/project-python scripts/main.py executions import --file <path> --input-by broker_export [--account default] [--dry-run]
+scripts/project-python scripts/main.py executions list [--from YYYY-MM-DD --to YYYY-MM-DD --account ... --limit 50 --json --include-void]
+# 仅人工导出（未传 --out 仍会写文件）
+scripts/project-python scripts/main.py executions audit-export --from YYYY-MM-DD --to YYYY-MM-DD [--account ... --out tmp/audit-reports/<name>.md --include-void]
+# 仅在隔离副本上预演，该入口会先检查并尝试迁移
+scripts/project-python scripts/main.py executions repair-reconcile --from YYYY-MM-DD --to YYYY-MM-DD [--account default] --dry-run [--json]
 ```
 
 ## 核心流程
@@ -89,12 +88,12 @@ python3 main.py executions repair-reconcile --from YYYY-MM-DD --to YYYY-MM-DD [-
    - **新开仓**：只问 ① 一句话买入理由 + 交易模式 ② 失效条件（破哪走）。
    - **加减仓 / 做 T**：只确认原逻辑是否变化、是否补备注。
    - **清仓**：只问 ① 按计划执行打分（`0/1/2`）② 卖出触发点 + 一句话教训。
-3. 将用户的大白话回复整理成结构化确认摘要（含拟写入的 `trade_mode`、`sector`、`planned_position_pct` 等）；用户回复「确认」后，依次通过标准 CLI 执行 `db thesis-open` / `db thesis-review` 及 `executions repair-reconcile --apply` 完成关联并回查结果。
+3. 将用户的大白话回复整理成结构化确认摘要（含拟写入的 `trade_mode`、`sector`、`planned_position_pct` 等）；用户明确确认后，按授权执行 `db thesis-open` 或 `db thesis-review`，带 `--input-by` 并回读。若流水仍待关联，报告差异，预演须满足下方隔离要求。
 
 ### 审计
-- 按需审计（如周/月/季回顾、报税前对账、出问题时追溯）：`executions audit-export --from --to [--account] [--out]` 生成跨批次 markdown（总览 / 各股明细 / 导入批次列表）。默认排除 `is_void=1` 作废重复流水；需要检查作废行时加 `--include-void`。无强制周期，由用户决定何时跑。
+- 按需审计（如周/月/季回顾、报税前对账、出问题时追溯）：`executions audit-export --from --to [--account] [--out]`（即使省略输出路径也写文件且不支持 `--input-by`，仅供人工） 生成跨批次 markdown（总览 / 各股明细 / 导入批次列表）。默认排除 `is_void=1` 作废重复流水；需要检查作废行时加 `--include-void`。无强制周期，由用户决定何时跑。
 - 单次回溯：`executions list --from --to [--account --json]`；默认排除作废重复流水，追溯作废行时加 `--include-void`。
-- 若历史流水先于 thesis 录入、或持仓/thesis 状态与券商余额不一致，先跑 `executions repair-reconcile --from --to --account ... --dry-run` 看预演；用户确认修复后再跑 `--apply`。该命令会标记语义重复流水 `is_void=1`、回填既有流水 `thesis_id`，并以券商最新 `balance_after` 修正 `holdings` 与 open thesis 状态，默认不删除原始流水。
+- 若历史流水先于 thesis 录入、或持仓/thesis 状态与券商余额不一致，先读现有证据。`executions repair-reconcile` 在预演前调用 `migrate(conn)`，不得假定不写库。Agent 仅可在已确认隔离的测试副本上用 `--dry-run`，不得用真实账本试跑。当前修复命令不支持 `--input-by`，`--apply` 仅供人工确认后执行。实际应用会标记语义重复流水 `is_void=1`、回填既有流水 `thesis_id`，并以券商最新 `balance_after` 修正 `holdings` 与 open thesis 状态，默认不删除原始流水。
 
 ### 禁止
 - 不要把 `executions import` 输出的"事实"再手工 `db add-trade` 到 `trades` 表（重复维度，且复盘字段为空）。
@@ -108,7 +107,7 @@ python3 main.py executions repair-reconcile --from YYYY-MM-DD --to YYYY-MM-DD [-
 ### 创建（严格模式 / 用户必经入口）
 
 ```bash
-python3 main.py db thesis-open \
+scripts/project-python scripts/main.py db thesis-open \
   --code 600519 --name 贵州茅台 --account A001 --opened-at 2026-05-14 \
   --entry-reason "板块共振+反包" --trade-mode break \
   --failure-condition "尾盘破板" --planned-position-pct 0.15 \
@@ -129,7 +128,7 @@ python3 main.py db thesis-open \
 | 命令 | 何时用 |
 |------|--------|
 | `db thesis-close --id N --closed-at DATE --input-by U` | 手动关闭（auto-close 已覆盖大多数场景，手动主要用于异常）|
-| `db thesis-fill --id N --notes "..."` | closed 后补备注（主字段冻结；要改主字段先 `thesis-reopen`）|
+| `db thesis-fill --id N --notes "..."` | 仅人工入口，当前不支持 `--input-by`。closed 后补备注（主字段冻结；要改主字段先 `thesis-reopen`）|
 | `db thesis-reopen --id N --reason "..." --reopened-at DATE --input-by U` | 重开 closed thesis；`reopen_count++` + notes 追加 `[reopen DATE] reason`；`>3` 在 list 自动标黄（plan R6） |
 | `db thesis-review --id N --executed-as-planned {0,1,2} --input-by U [--lessons --discipline-score --exit-trigger]` | upsert thesis_review（允许多次增量更新，未传字段保留原值） |
 | `db thesis-list [--status open/closed --account --code --filter placeholder --without-review --reopened --json]` | 列表查询；`--without-review` 看 closed 但无复盘的，`--reopened` 看异常重开的 |
@@ -159,11 +158,11 @@ Agent 录入持仓时，若用户提到「买入原因」或「进场逻辑」�
 
 `db holdings-add` / `db watchlist-add` 的 CLI **同时要求** `--code` 与 `--name`。若用户**只给了股票代码**或**只给了证券简称**，Agent **不得**凭记忆编造另一半，必须先通过**已配置的数据源（Provider）**查询、核对后再写入。
 
-**推荐做法（在 `scripts/` 目录下优先走统一 CLI `db stock-resolve`，底层会通过 `registry.call(...)` 调 Provider）：**
+**推荐做法（在仓库根目录下优先走统一 CLI `db stock-resolve`，底层会通过 `registry.call(...)` 调 Provider）：**
 
-1. **仅有代码、缺名称**：执行 `python3 main.py db stock-resolve --code 300750 --json`，从返回的 `resolved` 里取官方简称与规范代码。
-2. **仅有名称、缺代码**：执行 `python3 main.py db stock-resolve --name 天孚通信 --json`，在返回列表中按**证券简称精确命中**筛选；若进入 `ambiguous`，必须把候选列表展示给用户，**由用户选定唯一代码**后再执行 `db ...`。
-3. 查询结果与用户意图一致时，把**拟写入的 code + name** 写入确认摘要，**用户明示确认**后再跑 `python3 main.py db holdings-add ...` / `watchlist-add ... --input-by cursor`。
+1. **仅有代码、缺名称**：执行 `scripts/project-python scripts/main.py db stock-resolve --code 300750 --json`，从返回的 `resolved` 里取官方简称与规范代码。
+2. **仅有名称、缺代码**：执行 `scripts/project-python scripts/main.py db stock-resolve --name 天孚通信 --json`，在返回列表中按**证券简称精确命中**筛选；若进入 `ambiguous`，必须把候选列表展示给用户，**由用户选定唯一代码**后再执行 `db ...`。
+3. 查询结果与用户意图一致时，把**拟写入的 code + name** 写入确认摘要，**用户明示确认**后再跑 `scripts/project-python scripts/main.py db holdings-add ...` / `watchlist-add ... --input-by cursor`。
 
 **禁止**：在未做接口核对（或用户未从多候选中选定）时，用「猜」的名称或代码凑满 CLI 参数。
 
@@ -179,7 +178,7 @@ Agent 录入持仓时，若用户提到「买入原因」或「进场逻辑」�
 - 不要猜测股票代码、价格、股数、`tier` 或交易方向。
 - 用户只提供代码或只提供简称时，必须先按上文「证券代码与简称」用 Provider 查询补全并经确认，不得只补全一半却编造另一半。
 - 不要把多动作一句话直接当成一次写库，先拆分再确认。
-- 不要直接写 DB，必须通过 `python3 main.py db ...`。
+- 不要直接写 DB，必须通过 `scripts/project-python scripts/main.py db ...`。
 - 不要把关注池或持仓变更误写成计划确认流程。
 
 ## 最小验证

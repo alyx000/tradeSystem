@@ -1,6 +1,6 @@
 # 盘后复盘 HTML 报告模板
 
-2026-11-17 板块广度展示更正（优先于旧16面板要求）：撤掉“板块内部：上涨、平盘与下跌”独立大图，`sector-breadth`不再作为图形面板，固定图形为15个；原成员、上涨/平盘/下跌、无行情、涨停及来源仅保留在②默认收起的“板块涨跌明细与覆盖”。正文只在同一批股票、可比前日口径及覆盖已核验时概括上涨占比变化、核心与其余成员是否同步；缺少可比数据则不新增强弱判断。题材四列表、行业/题材热力图及其余图形保留，原始事实不删除，不新增采集或业务写入。
+正式图表的面板清单、停用项、缺口和验收见[图形规范](visuals.md)。板块涨跌保留折叠证据。
 
 2026-11-17 跨日验证、缺口及手机趋势图：`attach_visuals`自动内嵌`review_reading.js/.css`，只投影本页原始证据，无网络请求、业务写入或评分。⓪每份来源表独立按原条件结果汇总，待定义/待核验不算未满足；复合状态另组并保留原文。⑧按原验证时点分组，保留ID、日期、原条件、满足/失效标准及原表跳转，不自动回填结果或合并命中率。结构或表头无法识别时保留原表。
 
@@ -24,15 +24,9 @@
 
 2026-11-08 手写复盘闭环：按[执行规范](../handwritten-review.md)在⓪回收昨日条件ID，在②／③／⑤按唯一归属保留固定对象反馈，在⑧明确次日条件；长表折叠，不新增导航锚点，不替换固定图表。独立原文和事后整理见 `data/handwritten-review/index.html`。这是主会话生成及交付检查要求，未新增组装器自动行情回验；条件未定义、来源缺失、身份或数值冲突均显式待核，不把事后整理伪装成事前标准。
 
-2026-11-05 用户停用“板块核心联动”：当前11-04报告移除该模块，后续正式HTML与盘后Markdown不再生成卡片、明细或相关缺口提示。保留历史来源、分析器和旧归档核验能力，不改最票名单；该附加模块不属于固定16类图表，其他图表与题材反馈保留。此条优先于下方旧展示要求。
-
 2026-11-04 中字头赚钱效应：既有20:00 post复用全市场行情和事实日名称快照，统计简称以“中”开头的非ST/退市/B股；强势前三与上涨容量前三作为[判断]核心观察，同值并列、缺源暂停排名。随原盘后信封保存并在正式复盘④来源重算展示；不自动写人工最票/关注池/计划、不新增调度或推送。见 `docs/zhong-prefix-effect.md`。
 
 2026-11-03 板块延续与量能背景：②的既有`data-theme-feedback`同时对照昨日涨停分布、固定昨日样本今日反馈及当日题材成员量能，来源为`teacher_notes#1108`。正文最多3题材，完整对照折叠；市场/题材放缩量、成交份额、不同覆盖分母与两份成员日期分开。掉榜不判转弱，市场partial不判断全市场放缩量，量能缺源不抹掉有效反馈；来源签名同时绑定`theme_feedback`和`theme_launch`。不新增采集、评分或业务写入。见仓库`docs/theme-launch.md`。
-
-2026-11-02 图形化补充：用户要求板块核心联动与机构席位也用图。核心联动在原证据卡内按归档板块/角色展示股票状态卡与覆盖色块，严格区分已核验走弱、已核验未触发、待核验，不用未知填强弱。机构席位增加净买/净卖图，单日与多日累计分开切换，名称＋代码、完整买卖净与来源可查；只代表原主表展示样本，不是全机构合计。基础面板由15增至16（新增institution-flow，已删除的limit-timeline仍不生成），不增加导航锚点；长口径与明细默认折叠，手机可读。
-
-2026-11-02 最新展示偏好：用户删除“涨停时间轴：首次与最后封板”，今天及以后HTML均不再生成该面板；固定图表由16类改为15类，其余图形保留。题材启动、板块核心联动等模块默认先给实际结果；缺源/未计算只留简短中文说明，技术状态、计算口径和出处放可展开依据，不用长段方法说明冒充分析。此条优先于下文旧16面板/时间轴展示约定；来源事实及历史原始归档保留。
 
 2026-11-02 用户要求以后固定展示③“市场连续跌停股票”。由第3路核验后写入s3 chunk，默认摘要＋完整折叠名单，包含名称/代码、连续天数、起始日及来源；真实无名单和`partial/source_failed/not_computed`分开表达。主会话交付前必须检查，当前不是组装器自动计算或新增机器硬门；不增加图表/导航数量。见[连续跌停固定项](../consecutive-limit-down.md)。
 
@@ -40,17 +34,15 @@
 
 2026-11-02 用户固定要求：每日 HTML 必须生成“老师核心锚点”和“老师提到的指数关键点位”。第9路读取本次原文、主会话准备 `teacher_anchors_<REPORT_DATE>.html`；正式组装器核对所选数据库的 note ID、归档日和引文后，在老师章节生成默认可见的分组摘要；两张完整表与来源原文默认折叠（2026-11-03精简偏好）。保留确认条件、观点日期、不同老师分歧与转写待核；缺源明确显示，不把旧观点冒充今日事实。详见 [老师锚点与指数点位规范](teacher-anchors.md)。
 
-
-2026-11-02 周末/休市图形修复（优先于下方“同日报告日”旧描述）：正式组装器和分钟 sidecar 生成器通过 `services.review_visual_context` 只读核验完整 SSE 交易日历，区分报告日 R、最近事实日 F、成分快照日 C。开放日 F=R，来源失败不回退；只有逐自然日完整证明 F 开放、(F,R] 全休市，才展示 F 的历史行情。日历缺失不猜测。分钟/容量/板块/新高/反馈图按 F 校验，事件日历与待验证清单仍按 R。行业优先 F 快照，缺失才允许采用 R 快照回看并显式 partial/非历史成分回放；已存在的失败 F 快照不得被覆盖，当前名称不能补证历史梯队资格。正式归档与原始回执日期不改写。容量兼容带“收盘/MA5”等标签的均线数值，并显示名称＋代码。断板分布读取 F 盘后归档；风格图读取严格上一开放日的 premium_backfill 并核验其自身来源/反馈日期，不依赖人气股回执，缺失组不补零。交付需检查16面板实际数据和交互，不只检查面板数量；详见 `visuals.md` 的日期契约与验收。
-
+2026-11-02 周末/休市图形修复（优先于下方“同日报告日”旧描述）：正式组装器和分钟 sidecar 生成器通过 `services.review_visual_context` 只读核验完整 SSE 交易日历，区分报告日 R、最近事实日 F、成分快照日 C。开放日 F=R，来源失败不回退；只有逐自然日完整证明 F 开放、(F,R] 全休市，才展示 F 的历史行情。日历缺失不猜测。分钟/容量/板块/新高/反馈图按 F 校验，事件日历与待验证清单仍按 R。行业优先 F 快照，缺失才允许采用 R 快照回看并显式 partial/非历史成分回放；已存在的失败 F 快照不得被覆盖，当前名称不能补证历史梯队资格。正式归档与原始回执日期不改写。容量兼容带“收盘/MA5”等标签的均线数值，并显示名称＋代码。断板分布读取 F 盘后归档；风格图读取严格上一开放日的 premium_backfill 并核验其自身来源/反馈日期，不依赖人气股回执，缺失组不补零。交付需检查全部面板实际数据和交互，不只检查面板数量；详见 `visuals.md` 的日期契约与验收。
 
 2026-10-30 热门题材视角：五日热力图增加“申万行业／热门题材”切换，题材使用逐日 `limit_cpt_list` 原榜聚合，默认今日原榜前10。原始信封/哈希/日期/排名/计数对账；未收录≠0、失败≠部分覆盖；泛概念及少量行业保留原榜口径，不声称剔ST。无完整当日成员归档时不编股票名单；多标签不能跨行加总。详见模板 `visuals.md`，同步 `review_theme_visuals.py` 与专项/浏览器验收。
 
-2026-10-30 三图追加：正式HTML扩展为16类图形，②板块增加最近5开放日涨停数热力图、有效交易样本涨跌分布和首次/最后封板时间轴。五日U/ST回执优先读既有完整归档；统一报告日申万二级分类、缺源不补0、无行情不算平盘、ST名单与名称并集差异披露、五位封板时刻规范化，连线不表示持续封板。源契约见模板 `visuals.md`；同步 `review_sector_visuals.py` 与专项/浏览器验收，无业务写入或推送。
+②保留近五个开放日行业和题材涨停热力图，优先读取完整 U/ST 归档。板块涨跌分布只作折叠证据，无行情不算平盘，ST 名单与名称并集差异须披露，缺源不补零。
 
-2026-10-30（用于10-29复盘）：图形层由九类扩展为十三类，增加热门板块涨停数（首板/连板/前日对照）、断板个股分布、固定昨日梯队去向及新高身份变迁。主会话须保存双日涨停/ST、当日日线与同日申万二级成员原始回执 `visual_identity_sources_<日期>.json`；正式组装及验收与来源逐项对账，缺源/失败保留，详情见模板 `visuals.md`。同日分类用于两日对照，热门不等于主线；不新增采集、业务写入或推送。同步身份服务测试与13面板浏览器验收。
+2026-10-30（用于10-29复盘）：核对热门板块涨停数（首板/连板/前日对照）、断板个股分布、固定昨日梯队去向及新高身份变迁。主会话须保存双日涨停/ST、当日日线与同日申万二级成员原始回执 `visual_identity_sources_<日期>.json`；正式组装及验收与来源逐项对账，缺源/失败保留，详情见模板 `visuals.md`。同日分类用于两日对照，热门不等于主线；不新增采集、业务写入或推送。同步身份服务测试与浏览器验收。
 
-2026-10-29：正式组装器默认增加九类只读图形：市场宽度与量能、指数周期矩阵、板块涨跌与成交集中、风格隔夜反馈、容量健康、新高双日对照、七日事件时间轴、次日条件卡及来源覆盖。原始证据与校验不变，缺值不补零；顶部可内嵌同日报告目录的已校验 imagegen 摘要图。输入字段、图片命名及浏览器验收见 [图形层规范](visuals.md)。
+2026-10-29：正式组装器默认增加以下只读图形：市场宽度与量能、指数周期矩阵、板块涨跌与成交集中、风格隔夜反馈、容量健康、新高双日对照、七日事件时间轴、次日条件卡及来源覆盖。原始证据与校验不变，缺值不补零；顶部可内嵌同日报告目录的已校验 imagegen 摘要图。输入字段、图片命名及浏览器验收见 [图形层规范](visuals.md)。
 
 2026-10-26 数据缺口修复：板块增量归因与趋势证据在完整日历确认休市时读取最近开放日，并同时显示复核日与事实日；开放日缺源不回退。板块增量全行业折叠表只有与标准来源逐字对账后，才按实际表格行文增加证据容量，正文解释预算不变。历史曲线缺口必须逐日核验；当日连板高度与20日突破事件分别判定，历史窗不齐不能抹掉有完整当日涨停明细支持的高度。
 
@@ -73,7 +65,7 @@
 - 默认状态摘要＋带日期/数量元数据的折叠明细。`data-trend-review-evidence=<T>`由组装器唯一注入并按官方渲染结果对账；chunk自填、重复、错日或显示篡改拒绝。该模块不参与容量资格、候选排名或因子评分。
 - 同日快照/日报缺失标`missing-data`；损坏、错日、日报SHA不匹配标`source_failed`；行情/板块支持/财务不全与超出12只覆盖保留`partial`并进入ops。通常21:30扫描启动后产出；提前生成的静态HTML须在证据到齐后重新组装，不自动刷新或回退旧日。
 
-2026-09-16：②板块固定增加 `data-sector-adjustment-risk`：可见风险摘要＋折叠全量证据，读取同日盘后块，缺键或受控补采恢复时读取 `data/reports/sector-adjustment-risk/YYYY-MM-DD.json`，不跨日回退。恢复说明可见，组装器重算信号并核对输出，28板块最多29表格行单独预算；缺分钟只能日线预警，缺口进ops。技术与补采入口见 [说明](/Users/alyx/tradeSystem/docs/sector-adjustment-risk.md)。
+2026-09-16：②板块固定增加 `data-sector-adjustment-risk`：可见风险摘要＋折叠全量证据，读取同日盘后块，缺键或受控补采恢复时读取 `data/reports/sector-adjustment-risk/YYYY-MM-DD.json`，不跨日回退。恢复说明可见，组装器重算信号并核对输出，28板块最多29表格行单独预算；缺分钟只能日线预警，缺口进ops。技术与补采入口见 [说明](../../../../../docs/sector-adjustment-risk.md)。
 
 停牌核验：情绪日报和 HTML 共用 `emotion_leader/suspensions.py`，只读同日 `raw_interface_payloads.regulatory_suspend` 最新成功且日期、代码、计数一致的 `tushare:suspend_d` 快照；仅全天停牌可解释“目标日行情缺失或陈旧”，日内停牌、复牌、错日及其他错误不豁免。历史 JSON 保留原样，HTML 内存核验后区分有效行情/全天停牌/未解决缺失并展示原始记录编号。历史来源缺口与整日报告失败继续保留。趋势“触及区间高点”含持平；样本分母仍是全部活跃核心，停牌不补零。
 
@@ -112,20 +104,20 @@
 正式组装前先用官方 helper 生成指数分钟结构、容量与滚动新高 sidecar，再跑组装脚本。默认读取同一 scratchpad 下的 `index_intraday_`、`capacity_` 与 `new_high_` 三个同日报告文件：
 
 ```bash
-python3 .agents/skills/daily-review/references/html-report-template/build_index_intraday_manifest.py \
+scripts/project-python .agents/skills/daily-review/references/html-report-template/build_index_intraday_manifest.py \
   <REPORT_DATE> --output <scratchpad目录>/index_intraday_<REPORT_DATE>.json
 
-python3 .agents/skills/daily-review/references/html-report-template/build_capacity_manifest.py \
+scripts/project-python .agents/skills/daily-review/references/html-report-template/build_capacity_manifest.py \
   <REPORT_DATE> --as-of <TRADE_DATE> \
   --direction <申万二级方向1> [--direction <申万二级方向2>] [--direction <申万二级方向3>] \
   --output <scratchpad目录>/capacity_<REPORT_DATE>.json
 
-python3 .agents/skills/daily-review/references/html-report-template/build_new_high_structure_manifest.py \
+scripts/project-python .agents/skills/daily-review/references/html-report-template/build_new_high_structure_manifest.py \
   <REPORT_DATE> --as-of <TRADE_DATE> \
   --output <scratchpad目录>/new_high_<REPORT_DATE>.json
 
-python3 .agents/skills/daily-review/references/html-report-template/assemble_report.py <scratchpad目录> <YYYY-MM-DD>
-python3 .agents/skills/daily-review/references/html-report-template/assemble_report.py <scratchpad目录> <YYYY-MM-DD> \
+scripts/project-python .agents/skills/daily-review/references/html-report-template/assemble_report.py <scratchpad目录> <YYYY-MM-DD>
+scripts/project-python .agents/skills/daily-review/references/html-report-template/assemble_report.py <scratchpad目录> <YYYY-MM-DD> \
   --output data/reports/复盘_YYYY-MM-DD_compact.html
 ```
 
@@ -134,7 +126,7 @@ python3 .agents/skills/daily-review/references/html-report-template/assemble_rep
 sidecar 使用其他 helper 输出路径时显式传入；三个参数都只改变读取路径，不是跳过门禁：
 
 ```bash
-python3 .agents/skills/daily-review/references/html-report-template/assemble_report.py <scratchpad目录> <REPORT_DATE> \
+scripts/project-python .agents/skills/daily-review/references/html-report-template/assemble_report.py <scratchpad目录> <REPORT_DATE> \
   --capacity-manifest <容量sidecar路径> \
   --new-high-manifest <滚动新高sidecar路径> \
   --index-intraday-manifest <指数分钟结构sidecar路径> \
@@ -148,7 +140,7 @@ python3 .agents/skills/daily-review/references/html-report-template/assemble_rep
 - 每节默认「1 句裁决 + 最多 3 条证据 + 1 条证伪或缺口」；无新增只写一行，不生成空表。
 - `s1` 不能只交付境内大盘。它必须有唯一默认可见 `data-big-picture="verdict"`，以及折叠证据中的唯一 `data-cross-asset-context` 和 `data-rmb-fx-observation`；报告日休市时三者的 `data-as-of` 仍指向最近事实日，`data-reviewed-through` 等于报告日。缺源只能使用结构化 `missing-data` 并在 `ops` 可见，不得静默通过。
 - `s1` 还必须由组装器生成唯一 `data-rmb-fx-chart="v1|missing-data"`：至少8个有汇率观测日期、最多15个日期；即期买卖算术中值与1Y C-Swap全价共轴，掉期点单列Pips，三序列各自标最新日期/值。报价实线圆点、交易虚线方点；相邻非空点的来源切换以带 `data-source-transition="true"` 和来源说明的虚线连接，真实缺值断线，折叠表保留逐日来源/未计算；原始归档同日无效不得回退旧HTML同日值。chunk 自行注入、日期乱序、数值越界或价格语义缺失均拒绝生成。
-- 2026-10-26 历史掉期补缺：`python3 scripts/tools/fx_history.py --date YYYY-MM-DD [--date YYYY-MM-DD] --input-by USER` 从中国货币网 `FxCSwapHisory` 单日完整响应保存原文、SHA和真实抓取时点至 `data/reports/fx-history/`。组装器只读校验后，仅补缺失的1Y全价/掉期点；有效盘后事实优先，同日恢复源冲突拒用，未来来源日拒用。补采允许抓取日晚于定盘日，但不放宽原即期/盘后快照同日约束；补采时间在图表证据中披露。即期买卖中值不能以收盘价、中间价或全价减掉期点代替；单腿缺失分别标记。无业务库、旧YAML、计划或推送写入。
+- 2026-10-26 历史掉期补缺：`scripts/project-python scripts/tools/fx_history.py --date YYYY-MM-DD [--date YYYY-MM-DD] --input-by USER` 从中国货币网 `FxCSwapHisory` 单日完整响应保存原文、SHA和真实抓取时点至 `data/reports/fx-history/`。组装器只读校验后，仅补缺失的1Y全价/掉期点；有效盘后事实优先，同日恢复源冲突拒用，未来来源日拒用。补采允许抓取日晚于定盘日，但不放宽原即期/盘后快照同日约束；补采时间在图表证据中披露。即期买卖中值不能以收盘价、中间价或全价减掉期点代替；单腿缺失分别标记。无业务库、旧YAML、计划或推送写入。
 - `s1` 同时由组装器生成唯一 `data-index-intraday-structure="v1|missing-data"`：默认可见仅 1 句 15/30/60 分钟传导判断，折叠层固定六指数 × 三周期 18 行；缺源保留有效行并自动登记 `ops`，不允许静默省略。
 - `s3` 的情绪核心生命周期从同日 JSON 自动注入唯一 `data-emotion-leader="v2|none|missing-data"`；旧归档 v1 仍可校验。当期核心与历史核心退潮反馈（含修复）分区，各前12只；人工确认含确认日起5个交易日有效（age 0..4），最近10个交易日内涨停（age 0..9）、有效人工确认或已刷新核验的当日生命周期新高进入当期。组内先比较数据可判、历史最高板，再比较有效人工优先权、最近涨停日（缺失用启动日）、最大涨幅、创新高和当日绝对涨跌幅；不设正涨幅门槛。日历按逐自然日完整的 trade_calendar 验证，不用行情样本数计龄；缺日历/行情/确认日期单列待核验，不判为退潮。人工到期也适用超过20交易日且回撤≤−30%的归档规则，无涨停记录者从最后确认日计龄；归档缓存保留真实 metric_as_of，不作为今日反馈。 新日报保存 tracking_calendar 与 tracking_policy，HTML/Markdown 共用 services/emotion_leader/tracking.py；旧日报由正式 CLI 只读目标库日历后分区，源文件不改写。只有 ok 真空池允许 none，partial/source_failed 不得伪装为空池。
 - `s3` 紧随生命周期卡自动注入唯一 `data-emotion-change="v1|missing-data"` 五段卡，顺序固定为阶段结论、止跌信号、新周期确认、代表个股、数据状态。来源只读同日和严格 T-1 的 emotion-leader JSON 及盘后 YAML；逐项比较涨跌停/炸板/梯队/晋级率，核对 T-1 前12核心的负反馈修复与转弱，并展示断板股开收盘统计、低开转收涨代表及20开放日高度比较。阶段与两层信号均为受控 `[判断]`，逐股涨跌幅、反馈和市场数字均为 `[事实]`。严格 T-1 或任一来源不完整时必须显示 `partial/missing-data/未计算` 并登记 `ops`，不得退回更早基线、不得补0；chunk 手写同名模块直接拒绝生成。
@@ -187,7 +179,7 @@ python3 .agents/skills/daily-review/references/html-report-template/assemble_rep
 - `v1` 携带来源摘要 `data-source-sha256`、报告日/上一交易日、候选数量、来源状态、PK 状态与场次/未进池名单；每行保留代码、名称、行业、高度、断板涨幅、两套排名和分歧标记，并与可见值、原文快照完全对账。禁止重新推算或改写原始名次；加权分/PK 排名标 `[判断]`，不显示机械参考价位或买卖动作。
 - PK `not_run/skipped/melted` 保留加权榜、显示“PK未计算”，不能补 0 胜或伪造排名；`ok` 的未进池候选保留加权名次并注明未进池。维度缺口、主线降级、展示项缺失或 PK 熔断/无效场标 `partial` 并进入 `ops`；保持三源失败与真实空榜分离。
 - `none` 仅接受三项核心来源成功且明确健康空候选的原文；`missing-data + source_failed` 用于缺失/错日/损坏/核心源失败，候选数为 `unavailable`，并在 `ops` 显示“断板反包排名数据不完整”。`write_report` 对有效榜要求提供原文快照；`validate_report(..., board_break_report=原文)` 额外对账同一快照。
-- 新增验证入口：`python3 -m pytest scripts/tests/test_daily_review_board_break_ranking.py scripts/tests/test_daily_review_html_report.py -q`；回归产物仍必须使用非 canonical 输出路径。
+- 新增验证入口：`scripts/project-python -m pytest scripts/tests/test_daily_review_board_break_ranking.py scripts/tests/test_daily_review_html_report.py -q`；回归产物仍必须使用非 canonical 输出路径。
 
 ### 异动监管与断板股反馈硬门
 
@@ -327,10 +319,9 @@ python3 .agents/skills/daily-review/references/html-report-template/assemble_rep
 - 报告全程 `[事实]`/`[判断]` 分标；红线见 `multi-agent-review.md`。
 - 量能一律用镜像综指口径 `000001.SH + 399106.SZ` 自算；北向资金维度继续禁用，只读边界不变。
 
-2026-09-13：新增 `python3 scripts/tools/top20_feedback.py --input-by USER [--end-date YYYY-MM-DD]`，以严格上一 SSE 开放日归档成交额 Top20 为固定样本，按反馈日行情昨收计算开盘/收盘均值、中位数和收涨率。独立原子落 `data/reports/top20-feedback/` JSON/HTML；每日补齐最近20个交易日，完整缓存幂等复用，不写业务库/旧盘后归档、不推送。复盘组装器只读该来源自动注入 `data-top20-feedback-trend`；partial 空心虚线，缺值断线、不补零。
+2026-09-13：新增 `scripts/project-python scripts/tools/top20_feedback.py --input-by USER [--end-date YYYY-MM-DD]`，以严格上一 SSE 开放日归档成交额 Top20 为固定样本，按反馈日行情昨收计算开盘/收盘均值、中位数和收涨率。独立原子落 `data/reports/top20-feedback/` JSON/HTML；每日补齐最近20个交易日，完整缓存幂等复用，不写业务库/旧盘后归档、不推送。复盘组装器只读该来源自动注入 `data-top20-feedback-trend`；partial 空心虚线，缺值断线、不补零。
 
 2026-09-13 调度合并：Top20 次日反馈已并入 `main.py post` 的20:00盘后同批流程，复用 registry、严格日历和收盘闸门，只采当日并重画20日趋势；失败隔离。独立20:40 Codex自动化停用；手工 `scripts/tools/top20_feedback.py` 仍可补历史。共用编排 `services/top20_feedback_report.py`。
-
 
 ### 2026-09-29 外汇趋势图假日修复
 
@@ -342,7 +333,7 @@ python3 .agents/skills/daily-review/references/html-report-template/assemble_rep
 
 用户已确认：以后每日复盘默认沿用2026-10-29版多 Agent HTML 模板。此偏好优先于旧的入口选择说明；未明确要求其他形式时，走多 Agent HTML 流程，无需再次确认模板，不默认写入表单或计划层。
 
-- 固定保留16类图表（不含涨停时间轴）、现有章节与可展开证据；行业与热门题材视角都保留。每次组装前按 `visuals.md`（HTML模板目录）逐项读取/核验当日来源与严格开放日窗口，并准备 `visual_identity_sources_<报告日>.json`；不能因未准备来源而静默省略图表。
+- 固定保留现行图表（不含涨停时间轴）、现有章节与可展开证据；行业与热门题材视角都保留。每次组装前按 `visuals.md`（HTML模板目录）逐项读取/核验当日来源与严格开放日窗口，并准备 `visual_identity_sources_<报告日>.json`；不能因未准备来源而静默省略图表。
 - 涨停、梯队、新高及其他逐股明细默认展示“股票名称＋代码”。名称须与该事实日股票身份匹配；缺失或冲突写“名称待核”，不得只给裸代码而不说明缺口，也不得从旧日报复制名单。
 - 热门题材保留原榜数量，分别展示已确认成员、有效性未核验的关联、涨停原因涉及股票。部分名单、未收录、来源失败与真实0必须区分；每日重新核验，不为凑齐数量补猜。
-- 交付前核对16个图形面板及股票名称展示，保留来源跳转、搜索和手机布局检查。缺源时保留面板及明确状态，不宣称数据完整。摘要配图只使用对应报告日已生成且核验的图片，不复用旧日图；本偏好不新增定时任务或推送。
+- 交付前核对全部图形面板及股票名称展示，保留来源跳转、搜索和手机布局检查。缺源时保留面板及明确状态，不宣称数据完整。摘要配图只使用对应报告日已生成且核验的图片，不复用旧日图；本偏好不新增定时任务或推送。

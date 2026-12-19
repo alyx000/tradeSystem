@@ -60,7 +60,7 @@ exec ./scripts/project-python scripts/main.py <command> "$@"
 - 凡是 source `~/.config/tradeSystem.env` 后 Python 侧用 `os.getenv` 读取凭据的任务（钉钉 webhook、Discord webhook、Tushare token、broker API key 等），**必须**输出一行 `[env] VAR1=${VAR1:+set} VAR2=${VAR2:+set} ...`。
 - **绝对禁止** `echo "VAR=$VAR"` 或 `echo "VAR=${VAR:-(empty)}"` —— 会把真凭据写进 `/tmp/*.log`（可被本机任何用户读），等同泄漏。
 - `${VAR:+set}` 语义：若 `$VAR` 已 set 且非空，展开为字面量 `set`；否则展开为空串。读 log 时看到 `VAR=set` = 凭据注入成功；看到 `VAR=` = source 失败或 env 文件缺该变量。
-- 这行同时能间接证明 Python 侧 pusher 注册逻辑（如 `MultiPusher._register_dingtalk_from_env`）的 early return 分支不会触发——只要 log 里两个变量都 `set`，pusher 一定被注册。
+- 变量存在只说明已注入。渠道注册、实际发送、送达和去重状态须分别核验。
 
 ## plist 必须项
 
@@ -72,6 +72,8 @@ exec ./scripts/project-python scripts/main.py <command> "$@"
 - `RunAtLoad`：默认 `<false/>`，避免每次 launchctl load 就触发推送
 
 ## 安装与验证流程（强制）
+
+仅在有相应部署和触发授权时执行。若真实触发会写入、产生费用或发送测试通知，须先核对对应授权，真实推送测试须单独获准。未执行时报告已安装与未验收的范围，不擅自触发。
 
 ```bash
 # 1. 包装脚本可执行

@@ -1,5 +1,25 @@
 # AI 工作流离线巡检
 
+## 协作规则检查
+
+1. 在开发工作树运行 `make check-agents`。仅用标准库读当前目录的 `AGENTS.md`、`CLAUDE.md`、`.agents/` 下的 Markdown 和技能界面元数据、`.cursor/agent-context/` 以及两端软链接。核对技能清单、相对文件链接、规则表、审查入口和旧 Python 示例。检查不运行任何技能，不需要业务库、模型或密钥。
+2. 原每日代码巡检在验证远端 `main` 后，从该 SHA 的独立、完整、干净快照执行下列检查。快照没有虚拟环境时可复用运行目录的项目解释器。`RUNTIME` 指原任务的运行根目录。不要用运行目录本身作主线快照。核对当前文件内容及新增、缺失和异常链接，不按提交号或文件大小推断一致。
+3. 仅原巡检可选传自动化配置目录。只统计显式引用该项目的启用任务中的旧命令，不打印提示词正文。命中示例是待核提示，不能证明执行失败。未提供可选参数时只核对快照。
+
+```sh
+make check-agents PROJECT_PYTHON="$RUNTIME/scripts/project-python" AGENT_RUNTIME="$RUNTIME" AGENT_AUTOMATIONS_DIR="${CODEX_HOME:-$HOME/.codex}/automations"
+```
+
+脚本退出码 `0` 表示所选检查无异常（可能有提示），`2` 表示发现异常，`1` 表示有未核验项。Make 可能合并非零退出码，按输出的异常、未核验和提示分别汇报。入口超过 15 KB 提醒拆分。链接检查覆盖本地内联路径和常规 Markdown 标题，不访问外网，不校验自定义 HTML 锚点、实际任务结果或全部业务语义。
+
+### 日常维护与回滚
+
+- 保留原巡检的时间、代码修复、验证、合并、清理及中文报告流程。检查有差异或受阻时仅报告，不因此建修复 PR、覆盖运行目录、改任务或中止其他巡检。周日核对冲突与失效引用，每月首日查看体积、重复和历史条目。都在同一份报告中简述，无需新增任务。
+- 修改共享说明先在主线分支开发验证。获准同步时备份运行目录受影响文件，逐项核对本机特例、工作区未提交内容和运行版本。只同步本次确认的文件，再从主线快照复验。脚本、模板和业务数据不随规则复制。发生冲突保留双方内容，回滚时仅恢复仍与本次交付一致的文件，保留后来改动。
+- 下方综合巡检独立按需调用。协作规则检查不启动综合巡检、调度或业务任务。
+
+## 运行健康专项
+
 在仓库根目录按需运行。该检查只输出到终端，无需输入账户或密钥。它不运行采集、模型、MCP 服务、业务库连接、调度变更和消息发送。
 
 ```sh
@@ -43,9 +63,9 @@ scripts/project-python -B scripts/check_ai_workflows.py
 
 ### 调度与协作规则
 
-- 盘中监控使用 [独立运行模板](../.worktrees/intraday-monitor-runtime/deploy/launchd/com.alyx.tradesystem.intraday-monitor.plist)。核查独立工作树的本地变更，再判断是否可以重建。不要直接应用主工作区模板。详见[部署规则](rules/launchd-deploy.md)。
-- 主工作区的后端命令从根目录使用 `scripts/project-python`。例如 `python3 -B scripts/tools/example.py` 对应 `scripts/project-python -B scripts/tools/example.py`。只替换解释器，保留原归属、参数、执行窗口和发送限制。自动化提示词另行授权后才能修改。
-- 审查触发条件、独立审查与降级路径统一查阅[现行审查规则](rules/post-dev-review.md)。旧协作上下文中的双路要求不再适用。未获得代码外发许可时不得将代码发送给外部审查服务。
+- 盘中监控使用 独立运行模板 `.worktrees/intraday-monitor-runtime/deploy/launchd/com.alyx.tradesystem.intraday-monitor.plist`。核查独立工作树的本地变更，再判断是否可以重建。不要直接应用主工作区模板。详见[部署规则](rules/launchd-deploy.md)。
+- 主工作区的后端命令从根目录使用 `scripts/project-python`。只替换解释器，保留原归属、参数、执行窗口和发送限制。自动化提示词另行授权后才能修改。
+- 审查触发条件、独立审查与降级路径统一查阅[现行审查规则](rules/post-dev-review.md)。不得将代码发送给外部审查服务。
 
 ## 仅运行隔离测试
 

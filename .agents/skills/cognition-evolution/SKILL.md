@@ -59,7 +59,7 @@ version: "1.2"
 | 列表端点 `total` 字段语义 | 当前为「本页返回条数」（= `len(items)`），非符合条件的全量计数，分页场景下不可当作总命中数 | Phase 2 |
 | 复盘日期筛选语义 | `/api/cognition/reviews` 的 `date_from/date_to` 语义为「period_start ≥ date_from AND period_end ≤ date_to」（即完全落入窗口内），不是区间相交 | Phase 2 |
 
-若需上述能力，按 [`交易认知进化系统-v2` 方案](../../plans/交易认知进化系统-v2_10b8e3d2.plan.md) 推进 Phase 2+。
+上述待开发项仅供规划，执行前先核对当前 CLI、服务实现和测试，不把旧方案视为已上线。
 
 ## 核心流程
 
@@ -78,7 +78,7 @@ version: "1.2"
 
 ### 步骤 1：老师观点结构化提炼
 
-1. 读取目标 `teacher_notes`（通过 `python3 main.py db query-notes ...` 或 API `/api/teacher-notes`）
+1. 读取目标 `teacher_notes`（通过 `scripts/project-python scripts/main.py db query-notes ...` 或 API `/api/teacher-notes`）
 2. 按方案 §5.1 要求，为每条观点输出结构化项清单并交用户确认：
 
 | 项 | 必填 | 说明 |
@@ -122,8 +122,8 @@ version: "1.2"
 1. 列出可匹配的现有认知：
 
 ```bash
-python3 main.py knowledge cognition-list --category signal --status active --json
-python3 main.py knowledge cognition-show --id cog_a1b2c3d4 --json
+scripts/project-python scripts/main.py knowledge cognition-list --category signal --status active --json
+scripts/project-python scripts/main.py knowledge cognition-show --id cog_a1b2c3d4 --json
 ```
 
 2. 若能匹配现有 `active` 认知 → 直接跳到步骤 3 写实例
@@ -145,7 +145,7 @@ pattern：当{高位补涨分支退潮}且{主线核心驱动未破坏}且{存�
 确认后再执行：
 
 ```bash
-python3 main.py knowledge cognition-add \
+scripts/project-python scripts/main.py knowledge cognition-add \
   --category structure \
   --sub-category rotation \
   --title "高位分支退潮后，资金更容易回流同一大主题下的低位承接环节" \
@@ -168,7 +168,7 @@ python3 main.py knowledge cognition-add \
 单条实例：
 
 ```bash
-python3 main.py knowledge instance-add \
+scripts/project-python scripts/main.py knowledge instance-add \
   --cognition-id cog_a1b2c3d4 \
   --observed-date 2026-04-14 \
   --source-type teacher_note \
@@ -197,7 +197,7 @@ python3 main.py knowledge instance-add \
 同一次提炼产生多条时批量写入：
 
 ```bash
-python3 main.py knowledge instance-batch-add \
+scripts/project-python scripts/main.py knowledge instance-batch-add \
   --file instances_batch.json \
   --input-by cursor
 ```
@@ -211,13 +211,13 @@ python3 main.py knowledge instance-batch-add \
 1. 列出今日可验证实例：
 
 ```bash
-python3 main.py knowledge instance-pending --check-ready --date 2026-04-15 --json
+scripts/project-python scripts/main.py knowledge instance-pending --check-ready --date 2026-04-15 --json
 ```
 
 2. 对每条 `pending` 实例执行验证：
 
 ```bash
-python3 main.py knowledge validate \
+scripts/project-python scripts/main.py knowledge validate \
   --instance-id inst_e5f6g7h8 \
   --outcome validated \
   --outcome-fact-source "daily_market:2026-04-15" \
@@ -242,14 +242,14 @@ python3 main.py knowledge validate \
 1. 生成复盘草稿（支持三类窗口）：
 
 ```bash
-python3 main.py knowledge review-generate \
+scripts/project-python scripts/main.py knowledge review-generate \
   --period-type weekly \
   --scope calendar_period \
   --from 2026-04-13 \
   --to 2026-04-17 \
   --input-by cursor
 
-python3 main.py knowledge review-generate \
+scripts/project-python scripts/main.py knowledge review-generate \
   --period-type weekly \
   --scope event_window \
   --regime-label "清明假期风险窗" \
@@ -257,7 +257,7 @@ python3 main.py knowledge review-generate \
   --to 2026-04-08 \
   --input-by cursor
 
-python3 main.py knowledge review-generate \
+scripts/project-python scripts/main.py knowledge review-generate \
   --period-type monthly \
   --scope regime_window \
   --regime-label "修复右侧窗" \
@@ -269,13 +269,13 @@ python3 main.py knowledge review-generate \
 2. 查看生成的草稿：
 
 ```bash
-python3 main.py knowledge review-show --id rev_xxx --json
+scripts/project-python scripts/main.py knowledge review-show --id rev_xxx --json
 ```
 
 3. 用户补充 `user_reflection` / `action_items_json` 后确认：
 
 ```bash
-python3 main.py knowledge review-confirm \
+scripts/project-python scripts/main.py knowledge review-confirm \
   --id rev_xxx \
   --user-reflection "本周..." \
   --input-by manual
@@ -320,12 +320,12 @@ python3 main.py knowledge review-confirm \
 
 每轮闭环结束后逐项自检：
 
-- `python3 main.py knowledge cognition-list --status candidate --json` 能拿到候选清单（若本轮有新建）
-- `python3 main.py knowledge instance-add ...` 返回 `instance_id`；重复写入同一 `(cognition_id, observed_date, source_type, source_note_id)` 组合时 **返回 `status=validation_error` + `message` 含 `instance_exists`**，且已有实例的 `instance_id` 会附带在 message 中
-- 写入后 `python3 main.py knowledge cognition-show --id <id> --json` 的 `instance_count` 应 +1（触发器已维护）
-- `python3 main.py knowledge validate ...` 成功后，对应认知的 `validated_count` / `invalidated_count` / `confidence` 应相应刷新
-- `python3 main.py knowledge review-generate ... --json` 的 `review.evolving_views_json` 应含 `by_feedback_action` 与 `items`，能反查本期需要保留/精炼/弃用/观察的认知实例
-- 周期复盘生成后，`python3 main.py knowledge review-show --id <id> --json` 能读到 `status=draft` 且 `active_cognitions_json` / `validation_stats_json` 等快照字段已填
+- `scripts/project-python scripts/main.py knowledge cognition-list --status candidate --json` 能拿到候选清单（若本轮有新建）
+- `scripts/project-python scripts/main.py knowledge instance-add ...` 返回 `instance_id`；重复写入同一 `(cognition_id, observed_date, source_type, source_note_id)` 组合时 **返回 `status=validation_error` + `message` 含 `instance_exists`**，且已有实例的 `instance_id` 会附带在 message 中
+- 写入后 `scripts/project-python scripts/main.py knowledge cognition-show --id <id> --json` 的 `instance_count` 应 +1（触发器已维护）
+- `scripts/project-python scripts/main.py knowledge validate ...` 成功后，对应认知的 `validated_count` / `invalidated_count` / `confidence` 应相应刷新
+- `scripts/project-python scripts/main.py knowledge review-generate ... --json` 的 `review.evolving_views_json` 应含 `by_feedback_action` 与 `items`，能反查本期需要保留/精炼/弃用/观察的认知实例
+- 周期复盘生成后，`scripts/project-python scripts/main.py knowledge review-show --id <id> --json` 能读到 `status=draft` 且 `active_cognitions_json` / `validation_stats_json` 等快照字段已填
 - 若本轮用户先要求“提取候选”再确认写入：候选展示里应能清楚看到 `title / description / pattern / 适用边界 / 失效边界 / why_keep` 六项，不应只剩标题和一句话描述
 
 ## Web 查看入口（只读）
@@ -349,7 +349,7 @@ Phase 1b + 增量交付了只读 Web 看板，路径：`http://localhost:5173/co
 ### 范围与限制
 
 - **仅读**：所有写操作（`cognition-add / refine / deprecate / instance-add / validate / review-generate / confirm`）仍走 CLI，Web 不提供任何写入
-- **定时只读汇总走 `cognition-digest`**：认知三表的周期性热度+共识+新增 Top-N 推送由 `python3 main.py cognition-digest recent3d|weekly|monthly`（[`market-tasks/SKILL.md`](../market-tasks/SKILL.md)）承载——**只读、不写库、不改 schema**，与本 skill 的**手动写入闭环**（add/refine/validate/review）严格区分；本 skill 永不被定时推送触发写操作
+- **定时只读汇总走 `cognition-digest`**：认知三表的周期性热度+共识+新增 Top-N 推送由 `scripts/project-python scripts/main.py cognition-digest recent3d|weekly|monthly`（[`market-tasks/SKILL.md`](../market-tasks/SKILL.md)）承载——**只读、不写库、不改 schema**，与本 skill 的**手动写入闭环**（add/refine/validate/review）严格区分；本 skill 永不被定时推送触发写操作
 - **默认 limit**：API 与 Web 默认 `limit=100`（与 CLI `--limit 20` 差异有意为之，看板场景合理放大）
 - **JSON 字段**：API 层统一 `json.loads` 返回对象/数组，前端不再 parse
 - **未实现**（Phase 4 完整版再做）：认证中间件、instance-validate UI、conflict_group 自动告警、teacher_aliases 归一显示

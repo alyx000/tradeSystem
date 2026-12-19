@@ -40,7 +40,7 @@ version: "1.8"
 
 确认流程：先向用户展示与 [ingestion-rules 中的确认模板](references/ingestion-rules.md#用户确认模板) 等价的摘要（**须含「关注池」区块**），**得到用户明示同意后再执行** `db add-note`。禁止在用户未答复「是否入池」前使用 `--sync-watchlist-from-stocks`。
 
-**两步入池（可选）**：若第一次执行 `add-note` 时未带 `--sync-watchlist-from-stocks`，在用户二次确认入池后可执行 `python3 main.py db watchlist-sync-from-note --note-id <笔记id>`（从该笔记的 `mentioned_stocks` 写入关注池）。
+**两步入池（可选）**：若第一次执行 `add-note` 时未带 `--sync-watchlist-from-stocks`，在用户二次确认入池后可执行 `scripts/project-python scripts/main.py db watchlist-sync-from-note --note-id NOTE_ID --input-by USER`（从该笔记的 `mentioned_stocks` 写入关注池）。
 
 ### 微信公众号白名单候选
 
@@ -73,17 +73,17 @@ make notes-search KEYWORD=AI FROM=YYYY-MM-DD TO=YYYY-MM-DD
 make db-search KEYWORD=锂电 FROM=YYYY-MM-DD TO=YYYY-MM-DD
 ```
 
-写操作在 `scripts/` 目录执行：
+写操作在仓库根目录执行，`--input-by` 使用实际请求者。
 
 ```bash
-python3 main.py db stock-resolve --name 天孚通信 --json
-python3 main.py db add-note ... --input-by manual
+scripts/project-python scripts/main.py db stock-resolve --name 天孚通信 --json
+scripts/project-python scripts/main.py db add-note ... --input-by manual
 # 用户确认入池后（与 add-note 同次或稍后）：
-python3 main.py db add-note ... --stocks '[...]' --sync-watchlist-from-stocks --input-by manual
+scripts/project-python scripts/main.py db add-note ... --stocks '[...]' --sync-watchlist-from-stocks --input-by manual
 # 或先落笔记再同步：
-python3 main.py db watchlist-sync-from-note --note-id <id>
-python3 main.py db add-industry ... --input-by cursor
-python3 main.py db add-macro ... --input-by cursor
+scripts/project-python scripts/main.py db watchlist-sync-from-note --note-id <id> --input-by USER
+scripts/project-python scripts/main.py db add-industry ... --input-by cursor
+scripts/project-python scripts/main.py db add-macro ... --input-by cursor
 ```
 
 ## 核心流程

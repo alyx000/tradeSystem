@@ -28,8 +28,8 @@ version: "1.1"
 make review-prefill DATE=YYYY-MM-DD
 make market-envelope DATE=YYYY-MM-DD
 make notes-search KEYWORD=主线 FROM=YYYY-MM-DD TO=YYYY-MM-DD
-python3 main.py review factor-score --date YYYY-MM-DD --input-by USER [--json]
-python3 main.py review factor-metrics [--days 20] [--json]
+scripts/project-python scripts/main.py review factor-score --date YYYY-MM-DD --input-by USER [--json]
+scripts/project-python scripts/main.py review factor-metrics [--days 20] [--json]
 ```
 
 需要调试时再用 API：
@@ -39,7 +39,7 @@ python3 main.py review factor-metrics [--days 20] [--json]
 - `POST /api/review-factors/{date}/score`
 - `GET /api/review-factors/metrics?days=20`
 
-**定量板块联动证据**（定性推演的客观补充）：可调取 `python3 main.py sector-correlation matrix --date YYYY-MM-DD`（见 [`market-tasks`](../market-tasks/SKILL.md) 的 sector-correlation），拿板块×板块联动/跷跷板、板块×指数同向/逆向（双窗 20/60）。本 skill 的"节奏匹配 / 回流预期 / 连接点"判断可用相关性数据交叉印证，但二者方法论不同（此为定性推演、那为定量统计），不互相替代。
+**定量板块联动证据**（定性推演的客观补充）：可调取 `scripts/project-python scripts/main.py sector-correlation matrix --date YYYY-MM-DD`（见 [`market-tasks`](../market-tasks/SKILL.md) 的 sector-correlation），拿板块×板块联动/跷跷板、板块×指数同向/逆向（双窗 20/60）。本 skill 的"节奏匹配 / 回流预期 / 连接点"判断可用相关性数据交叉印证，但二者方法论不同（此为定性推演、那为定量统计），不互相替代。
 
 ## 核心流程
 
@@ -101,7 +101,7 @@ python3 main.py review factor-metrics [--days 20] [--json]
 - `make review-prefill DATE=YYYY-MM-DD` 能返回 `projection_candidates`。
 - 输出中至少区分了 1 个优先跟踪板块和 1 个不看板块；若当天没有，明确写“今日无高置信板块机会”。
 - 若用户提供的板块判断和系统事实冲突，明确指出冲突点，而不是直接顺着写。
-- 若使用三位一体评分，确认第 2 层仅在主因子成立时执行、候选最多 6 个 `core`；影子期用 `python3 main.py review factor-metrics --days 20 [--json]` 复核累计指标。
+- 若使用三位一体评分，确认第 2 层仅在主因子成立时执行、候选最多 6 个 `core`；影子期用 `scripts/project-python scripts/main.py review factor-metrics --days 20 [--json]` 复核累计指标。
 
 ## 切换条件
 

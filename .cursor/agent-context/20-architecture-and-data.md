@@ -112,16 +112,7 @@
 
 ## AI Agent 标准化写入接口
 
-OpenClaw/Copaw 通过 CLI 命令写入数据库：
-
-```bash
-python3 main.py db add-note --teacher "小鲍" --date 2026-04-01 --title "..." --input-by openclaw
-python3 main.py db query-notes --keyword "锂电"
-python3 main.py db watchlist-add --code 300750 --name "宁德时代" --tier tier1_core
-python3 main.py db init          # 初始化数据库 + 导入历史 YAML
-python3 main.py db sync          # 重试失败的写入
-python3 main.py db reconcile     # YAML 与 DB 对账
-```
+Agent 走[标准写入入口](../../AGENTS.md#标准写入语义)，先核对[请求者与确认](10-agent-collaboration.md)。查老师观点用 `scripts/project-python scripts/main.py db query-notes --keyword "锂电"`。写入、重试或迁移分别查对应的技能和[运行约束](../../.agents/topics/operations.md)，不要用初始化命令探测现有数据库。
 
 ## 数据质量规范
 

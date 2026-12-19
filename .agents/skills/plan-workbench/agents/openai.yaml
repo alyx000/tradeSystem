@@ -1,0 +1,4 @@
+interface:
+  display_name: "交易计划工作台"
+  short_description: "从资料、老师观点或复盘生成草稿，查看、确认、诊断和回写交易计划"
+  default_prompt: "请用 $plan-workbench 核对这条资料的来源，生成目标交易日的计划草稿，保留待确认项。"

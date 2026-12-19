@@ -1,8 +1,12 @@
 # 断板反包与盘中复核
 
-按[协作入口](../../AGENTS.md)的现行运行、写入与推送约束执行。下文路径以仓库根目录为基准，旧例中的 `python3 main.py` 统一用 `scripts/project-python scripts/main.py`。
+按[协作入口](../../AGENTS.md)的现行运行、写入与推送约束执行。下文路径以仓库根目录为基准。
 
 > 全候选 PK、行业优先及破平按下列专项规则执行。旧命令说明中的加权分仅供参考。手动重跑不推送。
+
+## 定时交接
+
+仅原三条定时任务首次调用工具时用 `scripts/project-python -B scripts/automations/board_break_tail_wait.py`，参数按原槽位。09:28 → 09:35 五分钟复核，09:33 → 09:40 十分钟复核，14:43 → 14:50 尾盘扫描。只轮询同一进程，迟到交原 CLI 判定。定时 `--push`，手动回验 `--no-push`。开盘核对严格上一开放日正式尾盘父批次和 SHA，09:40 对照 09:35。见[盘中复核](../../docs/board-break-intraday.md)。
 
 ## 盘中排名、依据与回执
 
@@ -20,4 +24,4 @@
 
 ## 命令、均线与归档
 
-- `python3 main.py board-break daily ...`（断板反包观察清单：昨日连板≥2 断板[≤6%未跌停，10cm 主板剔 ST] → 八维度加权打分[主线/增减持(减持按250日分位翻极性)/定增/公告/业绩/近10日涨幅/MACD，全 [判断] 附依据明细] + LLM 两两 PK 循环赛[熔断/红线过滤，`--no-llm` 关] → 双排序 MD 落盘 `data/reports/board-break/` + 钉钉；三档 裸/`--no-push`/`--dry-run` + `--date`；候选展示 **5/144/233 日均线位置**[`utils.ma_position`，出处课程第一课「同题材优先选站上三线的票」；纯 [事实] 算术标注，样本不足标 `·` 不硬算，**不计分/不进 PK 输入契约/不作硬过滤门槛**，前复权口径随打分依据明细末行展示，末根非 T 日与乖离/MACD 一并降级]；`source_failed` 落失败报告+推告警+非零退出；无池无状态，隔日交易归用户；工作日 21:20 per-task launchd[volume-watch 21:00/sector-correlation 21:15 之后、trend-leader 21:30 之前]，不进 `schedule`/APScheduler）
+- `scripts/project-python scripts/main.py board-break daily ...`（断板反包观察清单：昨日连板≥2 断板[≤6%未跌停，10cm 主板剔 ST] → 八维度加权打分[主线/增减持(减持按250日分位翻极性)/定增/公告/业绩/近10日涨幅/MACD，全 [判断] 附依据明细] + LLM 两两 PK 循环赛[熔断/红线过滤，`--no-llm` 关] → 双排序 MD 落盘 `data/reports/board-break/` + 钉钉；三档 裸/`--no-push`/`--dry-run` + `--date`；候选展示 **5/144/233 日均线位置**[`utils.ma_position`，出处课程第一课「同题材优先选站上三线的票」；纯 [事实] 算术标注，样本不足标 `·` 不硬算，**不计分/不进 PK 输入契约/不作硬过滤门槛**，前复权口径随打分依据明细末行展示，末根非 T 日与乖离/MACD 一并降级]；`source_failed` 落失败报告+推告警+非零退出；无池无状态，隔日交易归用户；工作日 21:20 per-task launchd[volume-watch 21:00/sector-correlation 21:15 之后、trend-leader 21:30 之前]，不进 `schedule`/APScheduler）

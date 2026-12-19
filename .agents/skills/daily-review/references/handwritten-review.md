@@ -7,8 +7,8 @@
 - 阅读器：`data/handwritten-review/index.html`。
 - 按记录日归档：`data/handwritten-review/YYYY-MM-DD/source.txt`（原文）、`supplement.md`（事后整理）、`receipt.json`（原文/整理稿SHA、录入时间、请求者、来源类型）。只还原粘贴换行/空格，不改称谓、单位、矛盾和原策略。
 - `source.txt` 是用户原文真源；`supplement.md` 是助手事后整理，绝不能将整理时间冒充观点形成时间。原文无年份时显式标明按会话年份归档。
-- CLI：`python3 scripts/tools/handwritten_review.py import --date YYYY-MM-DD --source-file SOURCE.txt --supplement-file SUPPLEMENT.md --input-by USER`；批次入档后运行 `python3 scripts/tools/handwritten_review.py build --input-by USER` 生成独立HTML及构建回执。自定义目录用子命令之前的 `--archive-dir PATH`。
-- 同日同内容幂等；同日不同内容拒绝覆盖。修订整理稿使用 `python3 scripts/tools/handwritten_review.py amend --date YYYY-MM-DD --supplement-file NEW.md --expected-sha256 CURRENT_SHA --reason 原因 --input-by USER`。通过load_entry取得当前摘要，版本过期拒绝；新稿和审计原子追加至该日`amendments/000001/`等目录，链式核验后展示最新整理稿，原文及此前稿全部保留。不支持修改原文，不手改回执。
+- CLI：`scripts/project-python scripts/tools/handwritten_review.py import --date YYYY-MM-DD --source-file SOURCE.txt --supplement-file SUPPLEMENT.md --input-by USER`；批次入档后运行 `scripts/project-python scripts/tools/handwritten_review.py build --input-by USER` 生成独立HTML及构建回执。自定义目录用子命令之前的 `--archive-dir PATH`。
+- 同日同内容幂等；同日不同内容拒绝覆盖。修订整理稿使用 `scripts/project-python scripts/tools/handwritten_review.py amend --date YYYY-MM-DD --supplement-file NEW.md --expected-sha256 CURRENT_SHA --reason 原因 --input-by USER`。通过load_entry取得当前摘要，版本过期拒绝；新稿和审计原子追加至该日`amendments/000001/`等目录，链式核验后展示最新整理稿，原文及此前稿全部保留。不支持修改原文，不手改回执。
 - 整理稿固定四个二级标题：`前日锚点逐条验证`、`固定对象跨日反馈`、`次日具体条件`、`原文待核事项`。不适用必须说明原因，不允许空章节。CLI不替代人工语义核验。
 - 读取前用 `services.handwritten_review.load_entry` 核验来源；损坏为source_failed，未提供为未提供，未核行情为待核，三者都不是0。
 
@@ -62,4 +62,4 @@
 - 数据／纯函数：原文逐字节回读、SHA校验、同日幂等/冲突拒绝、缺项和乱码拒绝；修订保留旧稿、版本比较及链式校验；日期形态的损坏文件/断链不能静默忽略。
 - CLI：显式input-by；无DB、市场采集或推送依赖；只写指定档案目录。
 - 展示：HTML转义、损坏隔离、桌面/手机表格横滚、原文展开、日期导航及来源标签。
-- 命令：`python3 -m pytest scripts/tests/test_handwritten_review.py scripts/tests/test_cli_smoke.py -q`；`make check-scripts`；`make commands-check`。完成标准为专项通过、无本改动引入的全量回归、独立审查问题处置完成，原文与四份整理稿可读。
+- 命令：`scripts/project-python -m pytest scripts/tests/test_handwritten_review.py scripts/tests/test_cli_smoke.py -q`；`make check-scripts`；`make commands-check`。完成标准为专项通过、无本改动引入的全量回归、独立审查问题处置完成，原文与四份整理稿可读。

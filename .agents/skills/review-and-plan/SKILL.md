@@ -1,6 +1,6 @@
 ---
 name: review-and-plan
-description: 协助用户完成「每日短线复盘（支持指定任意交易日，含多源数据核验、双线异动速查、实盘账本与主观思路整合、归档构建）」及「盘前完整交易预案（支持指定日期、防未来数据截断、隔夜外盘实时拉取、三套情景剧本与持仓执行清单）」。与重型 9 路 HTML 复盘（daily-review）解耦。
+description: 协助用户完成「每日短线复盘（支持指定任意交易日，含多源数据核验、双线异动速查、实盘账本与主观思路整合、归档构建）」、「盘前完整交易预案（支持指定日期、防未来数据截断、隔夜外盘实时拉取、三套情景剧本与持仓执行清单）」并默认同步交付「交互式 HTML 作战看板」。与重型 9 路 HTML 复盘（daily-review）解耦。
 ---
 
 # Skill: 短线复盘与预案（review-and-plan）
@@ -9,7 +9,7 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 
 1. **盘后短线复盘**（触发词：「生成今日复盘」「生成 `12-11` 复盘」「补做 `YYYY-MM-DD` 复盘」「生成今日手动复盘」「重新给我完整的一版」）
 2. **盘前完整预案**（触发词：「给我完整的预案」「生成今日盘前预案」「生成 `12-14` 预案」「今日交易预案」）
-3. **交互式 HTML 作战看板**（触发词：「画个 html」「做成交互看板」「在浏览器打开」，按 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 强制置顶节点、当日最票、跨日情绪核心与精简 5–8 大核心主线近 7 日每日方向追踪）
+3. **交互式 HTML 作战看板（默认自动同步交付）**：每次执行短线复盘或盘前预案时，**默认自动同步绘制 1 份独立交互式 HTML 作战看板 Artifact**（无需用户额外说「画 html」；也可按「画个 html / 做成交互看板 / 在浏览器打开」单独触发），按 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 强制置顶节点、当日最票、跨日情绪核心、次开放日观察锚与精简 5–8 大核心主线近 7 日每日方向追踪。
 
 > 与 `daily-review` 的边界：`daily-review` 负责 9 路多 Agent 正式 HTML（`data/reports/复盘_*.html`）及数据库八步表单；本 Skill 负责**人机协作的精炼短线复盘（落盘 `data/handwritten-review/`）**与**盘前实盘执行预案**，默认**不写** `daily_reviews`、`teacher_notes`、`trade_plans`、`watchlist`、`leader_tracking`、`trading_cognitions` 或 `cognition_instances`，**不触发任何钉钉推送**。
 
@@ -150,12 +150,12 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 
 ---
 
-## 场景三：交互式 HTML 复盘 × 盘前作战看板（按需触发）
+## 场景三：交互式 HTML 复盘 × 盘前作战看板（默认自动同步交付）
 
-当用户要求把短线复盘与盘前预案绘制成交互式 HTML 或在浏览器打开时，**必须同时读取并严格遵守 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 与 `generative_ui` 规范**：
+每次执行盘后短线复盘或盘前完整预案时，**默认自动同步生成 1 份独立交互式 HTML 作战看板 Artifact**（与 Markdown 复盘草稿/盘前预案一并交付；用户明确说“只要文字/不用画 html”时才跳过），**必须同时读取并严格遵守 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 与 `generative_ui` 规范**：
 
 - **首页（Tab 1）强制置顶五大灵魂模块（绝不可在压缩排版时删减）**：① **节点（本轮新周期时间轴＋前日最票反馈）**、② **当日最票（拟定 5 只＋备选＋完美交易）**、③ **跨日情绪核心（人工维护全名单＋增删筛选）**、④ **次开放日观察锚与具体条件（四大观察锚＋重点 5 股分时/收盘条件＋市场级 4 项条件）**、⑤ **5–8 个互不重叠核心主线近 7 个开放日每日向上/向下追踪矩阵**（严格取 Tushare 申万二级/同花顺概念实测，严禁堆叠 15+ 重叠板块）。
-- **交付与浏览器预览双轨**：Artifact 原件遵循 `generative_ui` 语义变量（不写 `:root` 颜色 fallback）；需浏览器打开时，另行在 `scratch/preview/` 派生带浅/深色主题变量的预览版并起本地 `127.0.0.1` 静态服务，委托内置 `browser` subagent 打开核验零报错。
+- 交付与浏览器适配统一按[看板规范](references/html-dashboard-rules.md)。原件可直接在外部浏览器打开，仅在用户明确要求内置预览时才可启动本地预览服务。
 - **零写入与全红线复检**：HTML 看板仅作本地盯盘与可视化展示，不写任何业务库、不替代 `handwritten_review.py` 正式归档，生成与每次编辑后须核查 0 相对时间词、0 异动夸大词、0 原始账户 ID 与代码黑话。
 
 ---

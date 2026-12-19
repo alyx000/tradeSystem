@@ -45,7 +45,6 @@
 
 <n> 个 TDD 微循环（R-G-R）：<简述 R 序列>。模块覆盖率 <N>%。
 
-Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>
 ```
 
 实战示例（行业推荐 G1 aggregator）：
@@ -74,14 +73,14 @@ T8 窗口上界 + T9 sectors 去重 + T10 snippets 倒序。模块覆盖率 95%�
 
 ## Push 之前的 pre-push hook
 
-项目已配 hooks（`make hooks-install`）在 `git push` 前自动跑 pytest 套件。**不要 `--no-verify`**：
+先核对当前 `core.hooksPath` 和实际安装情况。配置了仓库 pre-push 的工作树会执行 `check.sh`。保留所有钩子，按改动范围主动完成验证。
 
 - pytest 失败 = 推上去就破构建
-- 真要紧急跳过（如改文档却被 hook 误判）→ 先在 commit 后跑一次 `make check-scripts` 自证，再考虑是否绕
+- 验证受阻时排查原因，不能因缺少钩子宣称验证已通过。
 
 ## 配套规则
 
 - 单元测试覆盖与三阶段验证：`dev-workflow.md`
 - 实施前范围与验证方案：`implementation-plan.md`
-- 实施后代码审查：`post-dev-review.md`（仅高风险改动触发 Codex MCP 单路只读审查，不可用时退回 1 名会话内审查者；常规改动免强制审查）
+- 实施后按[开发后审查](post-dev-review.md)核对风险与处置。
 - 文档同步：`skills-sync.md`

@@ -36,7 +36,7 @@
 短文本可直接用：
 
 ```bash
-python3 main.py db add-note --teacher "老师" --date YYYY-MM-DD --title "标题" \
+scripts/project-python scripts/main.py db add-note --teacher "老师" --date YYYY-MM-DD --title "标题" \
   --raw-content "短文本" --input-by manual
 ```
 
@@ -51,7 +51,7 @@ python3 main.py db add-note --teacher "老师" --date YYYY-MM-DD --title "标题
 PDF / OCR / 超长原文优先用文件：
 
 ```bash
-python3 main.py db add-note \
+scripts/project-python scripts/main.py db add-note \
   --teacher "小鲍" \
   --date "2026-04-01" \
   --title "课件长文提炼" \
@@ -62,7 +62,7 @@ python3 main.py db add-note \
 若内容来自管道或前一步脚本，走 `stdin`：
 
 ```bash
-cat /tmp/ocr.txt | python3 main.py db add-note \
+cat /tmp/ocr.txt | scripts/project-python scripts/main.py db add-note \
   --teacher "小鲍" \
   --date "2026-04-01" \
   --title "课件长文提炼" \
@@ -114,7 +114,7 @@ cat /tmp/ocr.txt | python3 main.py db add-note \
 ## 关注池与 CLI 行为
 
 - **默认**：`db add-note` 带 `--stocks` 时只写入 `mentioned_stocks`，终端打印候选与 `WATCHLIST_CANDIDATES`；**不会**自动 `insert` 关注池。
-- **用户确认入池后**：在同一条命令追加 **`--sync-watchlist-from-stocks`**，或在已落笔记后执行 **`db watchlist-sync-from-note --note-id <id>`**。
+- **用户确认入池后**：在同一条命令追加 **`--sync-watchlist-from-stocks`**，或在已落笔记后执行 **`db watchlist-sync-from-note --note-id NOTE_ID --input-by USER`**。
 - 已在关注池（非 `removed`）的代码会被跳过，不覆盖原 tier/原因。
 - API `POST /api/teacher-notes`：默认不同步关注池；仅当 body 含 **`"sync_watchlist_from_mentions": true`**（且用户已在前端/协作流程中确认）时，在创建笔记后按 `mentioned_stocks` 写入关注池；响应中可能含 `watchlist_sync` 字段。
 - 仍可用 [`portfolio-manager`](../../portfolio-manager/SKILL.md) 的 `watchlist-add`（可带 `--source-note-id`）单条补录。
