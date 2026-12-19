@@ -9,8 +9,21 @@
 | 宽幅震荡 | `tgb-wide-range/runs/日期/daily.pkl`，包括同日 `retry-HHMMSS` 和 `repaired` 子目录 | 核对同目录 `SHA256SUMS`。截至 2026-10-30 的早期归档没有该清单时，日志显式记为 `legacy`，仅证明维护前后内容相同 |
 | 堆量 | `volume-buildup/runs/日期/cache/daily.pkl` | 核对运行回执、报告哈希、事实日和报告所列原路径的 SHA-256 |
 | 盘中异动 | `intraday-events/日期/批次/report.json` | 核对 32 位小写十六进制批次号、日期和回执 SHA-256 |
+| 历史复盘证据 | `review-evidence/日期[-修订标识]/` 下最多三层子目录的 JSON、PKL、HTML、MD、CSV 和 TXT | 以交换前的原件哈希核对副本 |
+| 宽幅震荡其他缓存 | 同一运行目录的 `basic.pkl`、`screened.pkl` 及带日期的 market、quote-raw、factor-raw PKL | 同上核对 SHA256SUMS 和日期边界 |
+| 堆量其他缓存 | 运行目录的 limits 日档、industries、universe、candidate-evidence 及 cache 中的 market、factors PKL | 校验当批报告及原始收据，保留缺运行收据的 2026-09-28 及以前批次，不进入 attempts |
 
-以上路径均相对于 `data/reports/`。保留报告、历史数据和收据。运行库只以只读模式查询 `trade_calendar`。不操作任何工作树、账户数据、附件、其他缓存或发送记录。现有每周缓存清理单独运行。
+上表相对于 `data/reports/`。另外允许处理以下项目根目录下的旧归档。
+
+| 模块 | 仅允许处理的文件 | 压缩前的核验 |
+|---|---|---|
+| 研报 | `data/runs/research-digest/日期/` 直属 JSON、MD 和 TXT | 以原件哈希核对副本 |
+| 宏观快讯 | `data/runs/macro-flash/日期/` 的 flash_raw.json、digest.md | 核验同目录 manifest.json 中的日期、路径及 SHA-256 |
+| 老师笔记录入快照 | `tmp/tradenote-prewrite/` 直属带日期的写前、写后快照，及日期批次下相同用途的 JSON | 以原件哈希核对副本，不处理笔记正文、原始附件或数据库 |
+
+上述六个扩展模块只处理至少 128 KiB 的文件，目录日期和文件修改日均须早于保留期。目录日期使用开头的上海日历日期。跳过隐藏项、回测命名项和控制字符文件名。没有统一原始清单的复盘证据、研报、笔记快照记为 `original`，与早期 `legacy` 分开记录。两者都只证明交换前后内容一致。PKL 只读取字节，不反序列化。未压缩或压缩无收益的副本在身份和哈希核验后释放，原件保持原样。
+
+保留报告、历史数据和收据。运行库只以只读模式查询 `trade_calendar`。不写工作树、账户数据、附件、其他缓存或发送记录。其他每周缓存清理独立运行。此次一次性整理的外部安装缓存和测试临时文件不进入周任务。
 
 ## 运行与验收
 
@@ -28,8 +41,8 @@ scripts/project-python -B scripts/automations/storage_maintenance.py --apply --i
 
 ## 报告与异常
 
-- 最新报告在 `data/runs/storage-maintenance/latest.md`。同目录保留按上海时间命名的报告和逐文件日志。日志列出相对路径、原件哈希来源、复验哈希和节省字节。巡检目录仅当前用户可读。
-- 首次成功只建立基线。以后按报告模块、数据子目录、每日归档、临时目录、主项目运行环境及项目内工作树，比较本次处理后与上次完整巡检的占用变化。按文件分配块计，链接不跟随，APFS 共享块和其他进程写入可能使磁盘净变化不同。
+- 最新报告在 `data/runs/storage-maintenance/latest.md`。同目录保留按上海时间命名的报告和逐文件日志。日志列出相对路径、原件哈希来源、复验哈希和节省字节。判定可处理后若文件身份变动则跳过。无原始清单的文件在加锁后、复制前另记 `original_sha256`。压缩不能节省空间时记为 `unchanged`，下次仍会核验这一原件。巡检目录仅当前用户可读。
+- 首次成功只建立基线。以后按报告模块、数据子目录、每日归档、临时目录、主项目运行环境及项目内工作树，比较本次处理后与上次完整巡检的占用变化。主项目 tmp 明细单列，不重复计入总量。只读统计同一用户 `.codex/worktrees/*/tradeSystem` 的 .runtime、web/node_modules 与 tmp，略过名称带 backtest 或回测的工作区，不进入链接。新增开发统计项首次出现只建立基线。按文件分配块计，APFS 共享块和其他进程写入可能使磁盘净变化不同。
 - 任何单项净增至少 1 GiB、合计净增至少 5 GiB，或磁盘可用不足 40 GiB 时提醒。退出码 `0` 表示完成或调度窗口外跳过，`2` 表示有告警、跳过项或未完成步骤，`1` 表示无法正常运行。出现未完成步骤不推进统计基线。定时入口异常时请求 macOS 本机通知，能否显示取决于本机权限。没有钉钉或其他外发。
 - 查看 `/tmp/tradesystem-storage-maintenance.log` 和最近一次巡检日志。若存在 `pending`，后续维护会停止。核对最后一条 `prepare` 记录、原路径、收据及两份文件的大小和哈希。在身份明确前保留两份，不覆盖原路径，不自动清除现场。交换后发现校验错误时，仅在两边仍为本次处理的对象时交换回原件。
 
