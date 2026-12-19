@@ -22,6 +22,37 @@ class TestQfq:
         assert out[0]["close"] == pytest.approx(10.0)   # 20 * 1.0 / 2.0
         assert out[1]["close"] == pytest.approx(10.5)   # T 日不变
 
+    @pytest.mark.parametrize("index", [0, -1], ids=["history", "anchor"])
+    @pytest.mark.parametrize("other", [2.0, 0.0, None, True, float("nan")])
+    def test_conflicting_factor_cannot_be_hidden_by_order(self, index, other):
+        bars = _bars(2)
+        factors = [dict(trade_date=b["trade_date"], adj_factor=1.0) for b in bars]
+        duplicate = dict(factors[index], adj_factor=other)
+        assert I.apply_qfq(bars, [duplicate, *factors]) is None
+        assert I.apply_qfq(bars, [*factors, duplicate]) is None
+
+    def test_equal_factor_duplicates_and_unused_dates_do_not_change_prices(self):
+        bars = _bars(2)
+        factors = [dict(trade_date=b["trade_date"], adj_factor=i + 1)
+                   for i, b in enumerate(bars)]
+        extra = [dict(factors[0], adj_factor="1.00"), dict(factors[1]),
+                 dict(trade_date="20251231", adj_factor=1),
+                 dict(trade_date="20251231", adj_factor=2)]
+        out = I.apply_qfq(bars, factors + extra, keys=("close",))
+        assert [row["close"] for row in out] == [5.0, 10.0]
+        assert out == I.apply_qfq(bars, extra + factors, keys=("close",))
+
+    @pytest.mark.parametrize("day", [None, "", "  "])
+    def test_missing_dates_cannot_match_each_other(self, day):
+        bars = [dict(trade_date=day, close=10.0)]
+        factors = [dict(trade_date=day, adj_factor=1.0)]
+        assert I.apply_qfq(bars, factors, keys=("close",)) is None
+
+    def test_oversized_factor_is_unusable(self):
+        bars = _bars(1)
+        factors = [dict(trade_date=bars[0]["trade_date"], adj_factor=10 ** 400)]
+        assert I.apply_qfq(bars, factors) is None
+
     def test_factor_missing_returns_none(self):
         bars = [{"trade_date": "20260702", "close": 10.0, "low": 9.8, "high": 10.2}]
         assert I.apply_qfq(bars, []) is None
