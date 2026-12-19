@@ -13,6 +13,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from db.connection import get_readonly_connection
+from providers.raw_payload_meta import verify_meta_matches_rows
 from services.monthly_pattern import repository
 
 
@@ -95,7 +96,8 @@ def interface_factors(day, as_of, db_path=None, *, allow_legacy=False, connectio
                 or payload["provider"] != "tushare:adj_factor" or meta["source"] != payload["provider"]
                 or json.loads(receipt["params_json"]) != params or payload["params"] != params
                 or not isinstance(rows, list) or not rows or len(rows) != receipt["row_count"]
-                or payload["summary"]["row_count"] != len(rows) or meta["data"] != rows):
+                or payload["summary"]["row_count"] != len(rows)
+                or not verify_meta_matches_rows(meta, rows, receipt["payload_hash"])):
             return {}, ""
         if "query" in meta and (meta["query"]["snapshot_date"] != day or meta["query"]["request"] != params):
             return {}, ""

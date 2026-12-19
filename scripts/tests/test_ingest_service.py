@@ -1250,3 +1250,85 @@ def test_health_streak_breaks_on_calendar_gap_without_truncating_totals(tmp_path
     assert result["top_failed_interfaces"][0]["consecutive_failure_days"] == 2
     hidden = service.health_summary(end_date="2026-04-06", days=7, limit=0)
     assert hidden["top_failed_interfaces"] == [] and hidden["total_failures"] == 4
+
+
+def test_store_payload_writes_compact_v2_source_meta_without_data(tmp_path):
+    db_path = tmp_path / "test.db"
+    rows = [{"ts_code": "885001.TI", "name": "AI应用", "up_num": 12, "amount": 52.3}]
+    registry = _FakeRegistry(
+        _FakeProvider(
+            {"get_limit_cpt_list"},
+            {"get_limit_cpt_list": DataResult(data=rows, source="fake:limit_cpt_list")},
+        )
+    )
+    service = IngestService(str(db_path), registry=registry)
+    res = service.execute_interface("limit_cpt_list", "2026-04-03", input_by="USER")
+    assert res["status"] == "success"
+
+    conn = get_connection(db_path)
+    raw = conn.execute(
+        "SELECT payload_hash, source_meta_json FROM raw_interface_payloads WHERE interface_name='limit_cpt_list'"
+    ).fetchone()
+    conn.close()
+
+    meta = json.loads(raw["source_meta_json"])
+    assert "data" not in meta
+    assert meta["meta_version"] == 2
+    assert meta["raw_data_type"] == "list"
+    assert meta["normalized_rows_equal_raw"] is True
+    assert meta["payload_hash"] == raw["payload_hash"]
+    assert meta["query"]["snapshot_date"] == "2026-04-03"
+
+
+def test_preserve_nonempty_on_empty_also_preserves_source_meta_and_inserted_at(tmp_path):
+    db_path = tmp_path / "test.db"
+    first_provider = _FakeProvider(
+        {"get_earnings_forecast"},
+        {
+            "get_earnings_forecast": DataResult(
+                data=[{"ts_code": "000001.SZ", "ann_date": "20260724", "type": "预增"}],
+                source="fake:earnings_forecast_v1",
+                fetched_at="2026-07-23T20:00:00+08:00",
+            )
+        },
+    )
+    IngestService(str(db_path), registry=_FakeRegistry(first_provider)).execute_interface(
+        "earnings_forecast", "2026-07-23", input_by="USER"
+    )
+    conn = get_connection(db_path)
+    conn.execute(
+        "UPDATE raw_interface_payloads SET inserted_at='2026-07-23 12:00:00' WHERE interface_name='earnings_forecast'"
+    )
+    before = conn.execute(
+        """
+        SELECT provider, stage, target_date, raw_table, payload_json, payload_hash, row_count, status, params_json, source_meta_json, inserted_at
+        FROM raw_interface_payloads WHERE interface_name='earnings_forecast'
+        """
+    ).fetchone()
+    conn.commit()
+    conn.close()
+
+    empty_provider = _FakeProvider(
+        {"get_earnings_forecast"},
+        {
+            "get_earnings_forecast": DataResult(
+                data=[],
+                source="fake:earnings_forecast_empty",
+                fetched_at="2026-07-23T21:00:00+08:00",
+            )
+        },
+    )
+    second = IngestService(str(db_path), registry=_FakeRegistry(empty_provider)).execute_interface(
+        "earnings_forecast", "2026-07-23", input_by="USER"
+    )
+    assert second["status"] == "empty"
+
+    conn = get_connection(db_path)
+    after = conn.execute(
+        """
+        SELECT provider, stage, target_date, raw_table, payload_json, payload_hash, row_count, status, params_json, source_meta_json, inserted_at
+        FROM raw_interface_payloads WHERE interface_name='earnings_forecast'
+        """
+    ).fetchone()
+    conn.close()
+    assert dict(after) == dict(before)

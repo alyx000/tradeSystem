@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from db.connection import get_readonly_connection
 from providers.margin_detail import summary, verified_receipt
+from providers.raw_payload_meta import verify_meta_matches_rows
 from utils.trade_date import verified_previous_session
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,14 @@ def _verified(row, day, as_of):
         if (payload["interface_name"] == "margin_detail" and payload["biz_date"] == day
                 and payload["provider"] == meta["source"] == row["provider"]
                 and payload["params"] == {"trade_date": day.replace("-", "")}
-                and row["row_count"] == len(payload["rows"]) and meta["data"] == payload["rows"]):
+                and row["row_count"] == len(payload["rows"])
+                and verify_meta_matches_rows(meta, payload["rows"], row["payload_hash"])):
+            if "query" in meta and (
+                not isinstance(meta["query"], dict)
+                or meta["query"].get("snapshot_date") != day
+                or meta["query"].get("request") != payload["params"]
+            ):
+                return None
             note = verified_receipt(payload["rows"], meta, day)
             state = "published" if row["status"] == "success" else "partial"
             if note and note["status"] == state:

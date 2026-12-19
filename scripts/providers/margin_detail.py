@@ -133,15 +133,26 @@ def preserve_previous_rows(raw, digest, previous_meta, rows, day):
         old = json.loads(raw)
         if old["provider"] != SOURCE or old["biz_date"] != day or old["interface_name"] != "margin_detail":
             return False
+        meta_obj = json.loads(previous_meta)
         previous = {_check_row(row, day): row for row in old["rows"]}
         incoming = {r["ts_code"]: r for r in rows}
         if (any("_invalid_rzche" in r for r in rows)
-                and receipt_is_published(old["rows"], json.loads(previous_meta), day)):
+                and receipt_is_published(old["rows"], meta_obj, day)):
             return True
         if loses_disclosed_fields(previous.values(), rows):
             return True
+        from providers.raw_payload_meta import verify_meta_matches_rows
         return (previous == incoming and bool(previous)
-                and bool(verified_receipt(old["rows"], json.loads(previous_meta), day)))
+                and bool(verified_receipt(old["rows"], meta_obj, day))
+                and verify_meta_matches_rows(meta_obj, old["rows"], digest)
+                and (
+                    "query" not in meta_obj
+                    or (
+                        isinstance(meta_obj["query"], dict)
+                        and meta_obj["query"].get("snapshot_date") == day
+                        and meta_obj["query"].get("request") == {"trade_date": day.replace("-", "")}
+                    )
+                ))
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return False
 

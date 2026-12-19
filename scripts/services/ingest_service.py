@@ -30,6 +30,7 @@ from ingest.labels import (
 )
 from ingest.registry import get_interface, list_interfaces
 from providers.base import DataResult
+from providers.raw_payload_meta import build_compact_source_meta
 
 
 @dataclass
@@ -694,22 +695,43 @@ class IngestService:
         # 覆盖语义，否则合法的「非空→空」修正（口径变更/坏导入纠错）会被永久挡住。
         # 下方 _payload_set 仅由该 bool 在两段固定字面量间二选一，无外部输入、无注入。
         if interface.get("preserve_nonempty_on_empty"):
-            _payload_set = """
-                    payload_json = CASE WHEN excluded.row_count = 0 AND raw_interface_payloads.row_count > 0
+            _keep_old = "excluded.row_count = 0 AND raw_interface_payloads.row_count > 0"
+            _upsert_set = f"""
+                    provider = CASE WHEN {_keep_old}
+                                    THEN raw_interface_payloads.provider ELSE excluded.provider END,
+                    stage = CASE WHEN {_keep_old}
+                                 THEN raw_interface_payloads.stage ELSE excluded.stage END,
+                    target_date = CASE WHEN {_keep_old}
+                                       THEN raw_interface_payloads.target_date ELSE excluded.target_date END,
+                    raw_table = CASE WHEN {_keep_old}
+                                     THEN raw_interface_payloads.raw_table ELSE excluded.raw_table END,
+                    payload_json = CASE WHEN {_keep_old}
                                         THEN raw_interface_payloads.payload_json ELSE excluded.payload_json END,
-                    payload_hash = CASE WHEN excluded.row_count = 0 AND raw_interface_payloads.row_count > 0
+                    payload_hash = CASE WHEN {_keep_old}
                                         THEN raw_interface_payloads.payload_hash ELSE excluded.payload_hash END,
-                    row_count = CASE WHEN excluded.row_count = 0 AND raw_interface_payloads.row_count > 0
+                    row_count = CASE WHEN {_keep_old}
                                      THEN raw_interface_payloads.row_count ELSE excluded.row_count END,
-                    status = CASE WHEN excluded.row_count = 0 AND raw_interface_payloads.row_count > 0
-                                  THEN raw_interface_payloads.status ELSE excluded.status END,"""
+                    status = CASE WHEN {_keep_old}
+                                  THEN raw_interface_payloads.status ELSE excluded.status END,
+                    params_json = CASE WHEN {_keep_old}
+                                       THEN raw_interface_payloads.params_json ELSE excluded.params_json END,
+                    source_meta_json = CASE WHEN {_keep_old}
+                                            THEN raw_interface_payloads.source_meta_json ELSE excluded.source_meta_json END,
+                    inserted_at = CASE WHEN {_keep_old}
+                                       THEN raw_interface_payloads.inserted_at ELSE datetime('now') END"""
         else:
-            _payload_set = """
+            _upsert_set = """
+                    provider = excluded.provider,
+                    stage = excluded.stage,
+                    target_date = excluded.target_date,
+                    raw_table = excluded.raw_table,
                     payload_json = excluded.payload_json,
                     payload_hash = excluded.payload_hash,
                     row_count = excluded.row_count,
-                    status = excluded.status,"""
-        source_meta = result.to_dict()
+                    status = excluded.status,
+                    params_json = excluded.params_json,
+                    source_meta_json = excluded.source_meta_json,
+                    inserted_at = datetime('now')"""
         if interface.get("params_policy") == "date_range_snapshot":
             effective_raw = str(params.get("end_date") or "").replace("-", "")
             effective_date = (
@@ -717,7 +739,7 @@ class IngestService:
                 if len(effective_raw) == 8
                 else target_date
             )
-            source_meta["query"] = {
+            query = {
                 "request": {
                     "start_date": params.get("start_date"),
                     "end_date": params.get("end_date"),
@@ -726,7 +748,8 @@ class IngestService:
                 "effective_trading_date": effective_date,
             }
         else:
-            source_meta["query"] = {"request": dict(params), "snapshot_date": target_date}
+            query = {"request": dict(params), "snapshot_date": target_date}
+        source_meta = build_compact_source_meta(result, rows, payload_hash, query)
         with get_db(self.db_path) as conn:
             migrate(conn)
             if self.repair_only:
@@ -766,14 +789,7 @@ class IngestService:
                 (interface_name, provider, stage, biz_date, target_date, raw_table, dedupe_key,
                  payload_json, payload_hash, row_count, status, params_json, source_meta_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(interface_name, dedupe_key) DO UPDATE SET
-                    provider = excluded.provider,
-                    stage = excluded.stage,
-                    target_date = excluded.target_date,
-                    raw_table = excluded.raw_table,{_payload_set}
-                    params_json = excluded.params_json,
-                    source_meta_json = excluded.source_meta_json,
-                    inserted_at = datetime('now')
+                ON CONFLICT(interface_name, dedupe_key) DO UPDATE SET{_upsert_set}
                 """,
                 (
                     interface["interface_name"],
