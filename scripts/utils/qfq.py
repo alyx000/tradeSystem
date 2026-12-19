@@ -21,7 +21,7 @@ def _to_float(value) -> float | None:
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -44,24 +44,34 @@ def apply_qfq(
 
     factors 缺 T 日因子，或 bars 中任一交易日在 factors 里找不到对应因子（对不齐），
     或**任一历史日因子 <=0 / 非有限数（NaN/inf）**，一律返回 None（不得用未复权价硬算）。
+    仅核对 bars 使用的日期。同日等值因子可合并，冲突时不能靠输入顺序选择。
     历史日 0 因子若不挡住，会把该日 OHLC 整体乘 0 清零，进而污染 250 日区间分位
     （range_low 被拉到 0）与减持位置极性判断（恒判"低位"，方向打反）。
     """
     if not bars or not factors:
         return None
 
-    factor_map = {f.get("trade_date"): f.get("adj_factor") for f in factors}
-    t_date = bars[-1].get("trade_date")
-    factor_t = _to_float(factor_map.get(t_date))
-    if factor_t is None or factor_t <= 0 or not math.isfinite(factor_t):
+    needed = {bar.get("trade_date") for bar in bars}
+    if any(day is None or (isinstance(day, str) and not day.strip()) for day in needed):
+        return None
+    factor_map = {}
+    for row in factors:
+        day = row.get("trade_date")
+        if day not in needed:
+            continue
+        raw = row.get("adj_factor")
+        factor = _to_float(raw)
+        if isinstance(raw, bool) or factor is None or not math.isfinite(factor) or factor <= 0:
+            return None
+        if factor_map.setdefault(day, factor) != factor:
+            return None
+    if factor_map.keys() != needed:
         return None
 
+    factor_t = factor_map[bars[-1]["trade_date"]]
     out = []
     for bar in bars:
-        raw_factor = factor_map.get(bar.get("trade_date"))
-        factor = _to_float(raw_factor)
-        if factor is None or factor <= 0 or not math.isfinite(factor):
-            return None  # 对不齐，或历史日因子非正/非有限（脏值污染）
+        factor = factor_map[bar["trade_date"]]
         ratio = factor / factor_t
         if not math.isfinite(ratio):
             return None  # 极端因子比值溢出（门2 S2 R2）
