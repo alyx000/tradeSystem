@@ -57,7 +57,7 @@ scripts/project-python -B scripts/tools/course_0823.py --date 2026-12-11
 
 ## 本地量化回测
 
-[每周存储维护](docs/storage-maintenance.md)保留最近 10 个已结束交易日的原始文件，较早的宽幅震荡、堆量日线与盘中异动明细由 macOS 透明压缩。历史回测沿用原路径和哈希。巡检结果见 `data/runs/storage-maintenance/latest.md`。
+[每周存储维护](docs/storage-maintenance.md)保留最近 10 个已结束交易日的原始文件。macOS 透明压缩较早的宽幅震荡、堆量、盘中异动、复盘证据、研报、快讯及老师笔记录入快照中的指定文件。历史回测沿用原路径和哈希。临时文件与开发环境占用见 `data/runs/storage-maintenance/latest.md`。
 
 本机看板 `data/reports/backtest/dashboard.html` 直达最新标准成绩。历史日期、回测实验、环境专题和模型接入从顶部进入。参见[固定看板](docs/backtest/scorecard.md#固定看板)与[新增选股模型](docs/backtest/strategy-guide.md)。
 
