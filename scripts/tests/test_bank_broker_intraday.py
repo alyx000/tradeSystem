@@ -103,6 +103,51 @@ def test_bad_receipt_duplicate_or_changed_frozen_groups(tmp_path, observe):
     assert observe()['observed_slots']==0
 
 
+def incomplete_mapping(r):
+    ctx = r['context']
+    ctx['known_industry_map'] = ctx['industry_map']
+    ctx['industry_map'] = {}
+    ctx['unmapped_codes'] = ['920001.BJ']
+    ctx['universe'] = [*CODES, '920001.BJ']
+    raw = ctx['sources']['universe']
+    raw['rows'].append({'ts_code': '920001.BJ', 'name': '新股'})
+    raw['sha256'] = digest(raw['rows'])
+
+
+def test_unclassified_keeps_verified_samples_without_complete_spread(tmp_path, observe):
+    batch(tmp_path, mutate=incomplete_mapping)
+    result = observe()
+    assert result['observed_slots'] == 1 and result['complete_slots'] == 0
+    point = next(p for p in result['points'] if p['slot'] == '14:02')
+    assert result['selection']['unmapped_codes'] == ['920001.BJ']
+    assert point['status'] == result['status'] == 'partial'
+    assert point['bank']['valid'] == 4 and point['broker']['valid'] == 1
+    assert point['bank']['expected'] is None and point['broker']['expected'] is None
+    assert point['broker_minus_bank_pp'] is None
+    service.save(tmp_path/service.FOLDER, result)
+    restored = service.load_review(tmp_path, DAY)
+    assert restored == result and '未归类' in service.standalone(restored)
+
+
+@pytest.mark.parametrize('bad', ['unknown', 'conflicting', 'missing', 'duplicate', 'full_lie'])
+def test_inconsistent_partial_mapping_fails_closed(tmp_path, observe, bad):
+    def change(r):
+        incomplete_mapping(r)
+        ctx = r['context']
+        if bad == 'unknown':
+            ctx['unmapped_codes'] = ['600030.SH']
+        elif bad == 'conflicting':
+            ctx['known_industry_map'][CODES[0]] = '证券Ⅱ'
+        elif bad == 'missing':
+            ctx.pop('known_industry_map')
+        elif bad == 'duplicate':
+            ctx['unmapped_codes'] *= 2
+        else:
+            ctx['industry_map'] = ctx['known_industry_map']
+    batch(tmp_path, mutate=change)
+    assert observe()['status'] == 'source_failed'
+
+
 def test_refuse_future_freeze(tmp_path, observe):
     batch(tmp_path,mutate=lambda r:r['context'].update(frozen_at=DAY+'T14:20:00+08:00'))
     assert observe()['status']=='source_failed'

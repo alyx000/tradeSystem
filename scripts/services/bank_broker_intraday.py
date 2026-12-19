@@ -41,34 +41,49 @@ def _membership(ctx, captured_at, day):
         raise ValueError('原始名单证券身份重复')
     universe = {code for code, name in identities if eligible(code, name)}
     mapping = ctx['industry_map']
-    if (not universe or universe != set(ctx['universe']) or universe != set(mapping)
+    if (not universe or universe != set(ctx['universe']) or not isinstance(mapping, dict)
             or len(ctx['universe']) != len(universe)):
         raise ValueError('冻结股票范围与行业名单不一致')
     labels_by_code = {}
+    seen = set()
     for raw_code, raw_row in raw.items():
         try:
             code = _code(raw_code)
         except ValueError:
             continue  # 原始行业目录还包含退市等观察范围外的代码
         if code in universe:
-            if code in labels_by_code:
+            if code in seen:
                 raise ValueError('原始行业证券身份重复')
-            labels_by_code[code] = raw_row.get('sw_l2') if isinstance(raw_row, dict) else raw_row
-    if labels_by_code != mapping or any(not label or label in ('未分类', 'UNCLASSIFIED') for label in mapping.values()):
+            seen.add(code)
+            label = raw_row.get('sw_l2') if isinstance(raw_row, dict) else raw_row
+            if isinstance(label, str) and label.strip() and label not in ('未分类', 'UNCLASSIFIED'):
+                labels_by_code[code] = label
+    missing = sorted(universe - labels_by_code.keys())
+    # 行业缺失时采样端有意清空全表。仅接受同一批原始映射、已归类表和缺口三者逐码一致。
+    if missing:
+        if mapping or ctx.get('unmapped_codes') != missing or not labels_by_code:
+            raise ValueError('未归类证券与行业来源不一致')
+        mapping = ctx.get('known_industry_map')
+    elif ctx.get('unmapped_codes'):
+        raise ValueError('行业来源完整但存在未归类证券')
+    if labels_by_code != mapping:
         raise ValueError('冻结行业与原始映射不一致')
     labels = {label: sorted(c for c, ind in mapping.items() if ind == label) for label in BANK + BROKER}
+    if missing and not any(labels.values()):
+        raise ValueError('未核验到任何银行或证券成员')
     return dict(frozen_at=frozen.isoformat(), source=source['source'], source_sha256=source['sha256'],
-                universe_source=identity['source'], universe_sha256=identity['sha256'], members_by_industry=labels)
+                universe_source=identity['source'], universe_sha256=identity['sha256'], members_by_industry=labels,
+                **({'unmapped_codes': missing} if missing else {}))
 
 
-def group_stats(names, labels, prices):
+def group_stats(names, labels, prices, *, unmapped=False):
     codes = sorted(c for label in names for c in labels[label])
     rows = {c: prices[c] for c in codes if c in prices}
     vals = [r['pct_chg'] for r in rows.values()]
     missing_industries = [label for label in names if not labels[label]]
-    complete = not missing_industries and len(rows) == len(codes)
+    complete = not unmapped and not missing_industries and len(rows) == len(codes)
     return dict(status='complete' if complete else 'partial', valid=len(rows),
-                expected=None if missing_industries else len(codes), missing_industries=missing_industries,
+                expected=None if missing_industries or unmapped else len(codes), missing_industries=missing_industries,
                 missing_codes=sorted(set(codes) - rows.keys()), quotes=rows,
                 up=sum(v > 0 for v in vals) if vals else None,
                 median_pct=round(median(vals), 5) if vals else None)
@@ -88,7 +103,8 @@ def _point(report, receipt, day):
         if abs(calculated - pct) <= 0.00501:
             prices[code] = dict(price=q['price'], pre_close=q['pre_close'], quote_at=q['quote_at'],
                                 pct_chg=round(calculated, 4))
-    stats = {key: group_stats(names, labels, prices) for key, names in GROUPS.items()}
+    stats = {key: group_stats(names, labels, prices, unmapped=bool(selection.get('unmapped_codes')))
+             for key, names in GROUPS.items()}
     complete = all(v['status'] == 'complete' for v in stats.values())
     spread = (round(stats['broker']['median_pct'] - stats['bank']['median_pct'], 5) if complete else None)
     value = dict(slot=_hhmm(slot), status='complete' if complete else 'partial', captured_at=sample['captured_at'],
@@ -124,6 +140,8 @@ def build(conn, root, day, actor, now=None):
                 slots[slot].append(None)
     if len(selections) == 1:
         result['selection'] = next(iter(selections.values()))
+        if missing := result['selection'].get('unmapped_codes'):
+            result['gaps'].append(f'申万二级未归类 {len(missing)} 只，仅展示已核验样本，分母与强弱差待核')
     elif len(selections) > 1:
         result['gaps'].append('同日多个批次的冻结行业或成分来源冲突')
     for slot in SLOTS:
@@ -161,7 +179,7 @@ def _verify_points(obj, day):
                 if (stamp.date() != captured.date() or not 0 <= (captured - stamp).total_seconds() <= 90
                         or round(change, 4) != q['pct_chg']):
                     raise ValueError('日档逐股价格或报价时刻不符')
-            if group_stats(industries, labels, quotes) != stats:
+            if group_stats(industries, labels, quotes, unmapped=bool(obj['selection'].get('unmapped_codes'))) != stats:
                 raise ValueError('日档统计与冻结成员及逐股行情不符')
         both = all(p[group]['status'] == 'complete' for group in GROUPS)
         spread = round(p['broker']['median_pct'] - p['bank']['median_pct'], 5) if both else None
@@ -248,6 +266,8 @@ def render(report, day, *, expanded=False):
             return f"{_shown(stats['median_pct'], '%')}、上涨 {n} 只（覆盖 {stats['valid']}/{expected}）"
         html.append(f"<p>[事实] {escape(day)} {at}，银行 {brief(latest['bank'])}，证券 {brief(latest['broker'])}。"
                     f"证券减银行的中位涨幅差 {_shown(latest['broker_minus_bank_pp'], ' 个百分点')}。</p>")
+    if missing := (report.get('selection') or {}).get('unmapped_codes'):
+        html.append(f'<p>申万二级未归类 {len(missing)} 只，统计仅限已核验样本。两组分母和强弱差待核。</p>')
     open_attr = ' open' if expanded else ''
     html.append(f'<details class="evidence" data-as-of="{escape(day)}" data-items="{len(points)}"{open_attr}>'
                 f"<summary>等权样本的 24 个采样时槽，完整 {report['complete_slots']}/24</summary>"

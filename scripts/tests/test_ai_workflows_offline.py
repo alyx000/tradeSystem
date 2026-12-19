@@ -173,6 +173,19 @@ def test_launchd_checks_runtime_tree_and_loaded_contract(tmp_path, monkeypatch, 
         assert '未核验' in message
 
 
+@pytest.mark.parametrize('text, expected', [('75: EX_TEMPFAIL', 75), ('1', 1), ('0', 0),
+                                            ('(never exited)', None), ('75 invalid', None)])
+def test_launchd_exit_code_with_symbolic_suffix(tmp_path, monkeypatch, text, expected):
+    label = audit.PREFIX + 'daily-leaders'
+    (tmp_path / (label + '.plist')).touch()
+    config = {'Label': label, 'StartInterval': 180, 'ProgramArguments': ['/runner.sh']}
+    monkeypatch.setattr(audit, 'read_plist', lambda _: config)
+    output = 'arguments = {\n/runner.sh\n}\nrun interval = 180 seconds\nlast exit code = ' + text + '\n'
+    monkeypatch.setattr(audit.subprocess, 'check_output', lambda *a, **kw: output)
+    row, = audit.launch_jobs(tmp_path, tmp_path)
+    assert row['exit_code'] == expected and row['check'] == '一致'
+
+
 def test_aggregate_keeps_unknown_and_suppresses_exception_details(monkeypatch, capsys):
     def unavailable(*args):
         raise ValueError('private-exception')
