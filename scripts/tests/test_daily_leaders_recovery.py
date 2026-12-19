@@ -50,6 +50,35 @@ def recover(archive, key='sector_concept', *, provider=None, input_by='launchd',
                                    daily_dir=path.parent.parent, now=now)
 
 
+@pytest.mark.parametrize('empty_first', [False, True])
+def test_concept_gap_is_auditable_but_still_blocks_publication(empty_first):
+    provider = TushareProvider()
+    provider.initialize = Mock(return_value=True)
+    provider.pro = Mock()
+    catalog = [{'ts_code': f'88{i:04d}.TI', 'name': f'概念{i}'} for i in range(40)]
+    provider.get_concept_catalog_snapshot = Mock(return_value=DataResult(data={'rows': catalog}, source='catalog'))
+    df = pd.DataFrame([dict(r, trade_date='20261126', pct_change=1) for r in catalog[:-1]])
+    provider.pro.ths_daily.return_value = pd.DataFrame() if empty_first else df
+    provider.pro.query.return_value = df
+    issue = R.SourceNotReady('缺来源', 'sector_concept', GAP, STAMP)
+    registry = Mock()
+    registry.get_provider.return_value = provider
+    assert recovery._fetch(registry, DAY, issue.key, issue) is None
+    assert '39/40' in issue.recovery_reason and '880039.TI' in issue.recovery_reason
+    assert provider.pro.query.call_count == int(empty_first)
+
+
+def test_concept_diagnostic_never_exposes_raw_response():
+    provider = Mock()
+    provider.get_sector_rankings.return_value = DataResult(
+        data=None, source='tushare:ths_daily', error='概念日线未完整覆盖目录 39/40，缺 880039.TI secret-url')
+    registry = Mock()
+    registry.get_provider.return_value = provider
+    issue = R.SourceNotReady('缺来源', 'sector_concept', GAP, STAMP)
+    assert recovery._fetch(registry, DAY, issue.key, issue) is None
+    assert 'secret' not in issue.recovery_reason
+
+
 def snapshots(archive):
     conn, path = archive
     return (yaml.safe_load(path.read_text())['raw_data'],

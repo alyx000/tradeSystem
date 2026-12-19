@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 MARKET_DAY_MIN_CODES = 5000
 
 
+class _ConceptCoverageGap(ValueError):
+    """只含已验证的目录代码和覆盖数，不携带上游请求或原始响应。"""
+
+
 def _normalize_trade_date(raw) -> str | None:
     """index_global 的 trade_date 规范化为 YYYY-MM-DD；脏值返回 None。
 
@@ -1470,18 +1474,24 @@ class TushareProvider(DataProvider):
             return DataResult(data=None, source=self.name, error=str(e))
 
     @staticmethod
-    def _dated_ranking_universe(df, day, universe):
+    def _dated_ranking_universe(df, day, universe, *, concept=False):
         required = {"ts_code", "trade_date", "pct_change"}
         if not universe or not required.issubset(df.columns):
             raise ValueError("排名缺少板块范围、交易日或涨跌幅")
         frame = df.loc[df["ts_code"].isin(universe)].copy()
-        if frame["ts_code"].duplicated().any() or set(frame["ts_code"]) != set(universe) or len(frame) < 35:
+        missing = set(universe) - set(frame["ts_code"])
+        if frame["ts_code"].duplicated().any() or (not concept and (missing or len(frame) < 35)):
             raise ValueError("板块日线未完整覆盖目录或不足以生成涨前30及跌前5")
         if not frame["trade_date"].map(lambda value: str(value).replace("-", "") == day).all():
             raise ValueError("排名交易日错位")
         frame["pct_change"] = frame["pct_change"].map(float)
         if not frame["pct_change"].map(math.isfinite).all():
             raise ValueError("排名包含无效涨跌幅")
+        if concept and missing and all(isinstance(c, str) and re.fullmatch(r"[0-9]{6}\.TI", c) for c in missing):
+            sample = "、".join(sorted(missing)[:5])
+            raise _ConceptCoverageGap(f"概念日线未完整覆盖目录 {len(frame)}/{len(universe)}，缺 {sample}")
+        if missing or len(frame) < 35:
+            raise ValueError("板块日线未完整覆盖目录或不足以生成涨前30及跌前5")
         return frame
 
     def _sector_rankings_sw(self, d: str, require_dated=False) -> DataResult:
@@ -1542,7 +1552,7 @@ class TushareProvider(DataProvider):
         else:
             if primary is not None and not primary.empty:
                 # 非空但错日、重复或缺码的榜保留原缺口，不用另一份回包掩盖冲突。
-                return self._dated_ranking_universe(primary, day, catalog), "trade_date"
+                return self._dated_ranking_universe(primary, day, catalog, concept=True), "trade_date"
             primary_gap = "目标日无数据"
         try:
             frame = self.pro.query("ths_daily", start_date=day, end_date=day, limit=3000,
@@ -1551,7 +1561,9 @@ class TushareProvider(DataProvider):
                 raise ValueError("无同花顺指数日线数据")
             if len(frame) >= 3000:
                 raise ValueError("概念日线回包触及上限")
-            return self._dated_ranking_universe(frame, day, catalog), "start_date=end_date"
+            return self._dated_ranking_universe(frame, day, catalog, concept=True), "start_date=end_date"
+        except _ConceptCoverageGap as exc:
+            raise ValueError(f"trade_date={primary_gap} | start_date=end_date={exc}") from exc
         except Exception as exc:
             raise ValueError(f"trade_date={primary_gap} | start_date=end_date={source_failure_kind(exc)}") from exc
 

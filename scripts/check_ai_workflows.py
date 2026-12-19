@@ -214,7 +214,8 @@ def launch_jobs(repo, directory, *, only=None):
             else:
                 row['check'] = '一致'
             state = re.search(r"^\s*state = (.+)$", output, re.M)
-            last = re.search(r'^\s*last exit code = (-?\d+)\s*$', output, re.M)
+            # launchctl 会把部分退出码打印为 “75: EX_TEMPFAIL”，未运行仍为未知。
+            last = re.search(r'^[ \t]*last exit code = (-?\d+)(?::[ \t]*EX_[A-Z_]+)?[ \t]*$', output, re.MULTILINE)
             if state:
                 row['state'] = {'running': '运行中', 'not running': '空闲',
                                 'waiting': '等待'}.get(state[1].strip(), '未核验')

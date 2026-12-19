@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from pathlib import Path
 
@@ -73,10 +74,14 @@ def _fetch(registry, date, key, issue):
         if result.success and result.source:
             return {'_source': result.source, 'data': result.data}
     issue.recovery_reason = source_failure_kind(result.error)
-    if isinstance(result.error, str) and result.error.startswith('trade_date='):
+    if isinstance(result.error, str):
         kinds = '(连接失败|目标日无数据|日期或目录覆盖未通过|来源不可用)'
-        import re
-        if re.fullmatch(r'trade_date=' + kinds + r' \| start_date=end_date=' + kinds, result.error):
+        pair = r'trade_date=' + kinds + r' \| start_date=end_date='
+        coverage = r'概念日线未完整覆盖目录 [0-9]{1,5}/[0-9]{1,5}，缺 [0-9]{6}\.TI(?:、[0-9]{6}\.TI){0,4}'
+        if re.fullmatch(pair + kinds, result.error) or (
+            key == 'sector_concept' and result.source == RANKING_SOURCES[key]
+            and re.fullmatch('(?:' + pair + ')?' + coverage, result.error)
+        ):
             issue.recovery_reason = result.error
     return None
 
