@@ -30,6 +30,7 @@
 | `make check` | run web + scripts checks |
 | `make check-web` | run web checks only |
 | `make check-scripts` | run scripts checks only |
+| `make check-agents` | 只读检查 AI 协作规则及可选的运行目录 |
 | `make hooks-install` | enable repo-local git hooks |
 
 ## 开发与页面

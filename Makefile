@@ -2,7 +2,7 @@ PYTHON_BASE ?= python$(shell cat .python-version)
 PROJECT_PYTHON := $(CURDIR)/scripts/project-python
 COMMANDS_PYTHON ?= $(PROJECT_PYTHON)
 
-.PHONY: help bootstrap bootstrap-python doctor check check-web check-scripts hooks-install dev dev-api dev-web commands-doc commands-check dashboard-open search-open commands-open plan-open knowledge-open ingest-open teachers-open holdings-open watchlist-open calendar-open industry-open db-init db-sync db-reconcile holdings holdings-refresh watchlist notes-search db-search market-open market-json market-envelope review-open review-prefill pre post regulatory ingest-list ingest-run-post ingest-run-interface ingest-inspect ingest-health ingest-reconcile wechat-teacher-should-run wechat-teacher-doctor wechat-teacher-collect wechat-teacher-show plan-draft plan-show-draft plan-confirm plan-diagnose plan-review knowledge-list knowledge-add-note knowledge-draft-from-asset knowledge-draft-from-teacher-note today-open today-close today-pre today-post today-regulatory today-evening today-watchlist today-obsidian today-ingest-inspect today-ingest-health recommend-daily recommend-daily-dry recommend-weekly recommend-weekly-dry recommend-trace volume-watch-daily volume-watch-daily-dry volume-watch-trend macro-flash macro-flash-dry macro-flash-show macro-flash-doctor morning-brief-daily morning-brief-daily-dry value-watch-daily value-watch-daily-dry value-watch-report new-high-daily new-high-daily-dry new-high-trend new-high-backfill string-yang-daily string-yang-daily-dry pattern-scan-daily pattern-scan-daily-dry research-digest research-digest-dry earnings-digest earnings-digest-dry
+.PHONY: help bootstrap bootstrap-python doctor check check-web check-scripts check-agents hooks-install dev dev-api dev-web commands-doc commands-check dashboard-open search-open commands-open plan-open knowledge-open ingest-open teachers-open holdings-open watchlist-open calendar-open industry-open db-init db-sync db-reconcile holdings holdings-refresh watchlist notes-search db-search market-open market-json market-envelope review-open review-prefill pre post regulatory ingest-list ingest-run-post ingest-run-interface ingest-inspect ingest-health ingest-reconcile wechat-teacher-should-run wechat-teacher-doctor wechat-teacher-collect wechat-teacher-show plan-draft plan-show-draft plan-confirm plan-diagnose plan-review knowledge-list knowledge-add-note knowledge-draft-from-asset knowledge-draft-from-teacher-note today-open today-close today-pre today-post today-regulatory today-evening today-watchlist today-obsidian today-ingest-inspect today-ingest-health recommend-daily recommend-daily-dry recommend-weekly recommend-weekly-dry recommend-trace volume-watch-daily volume-watch-daily-dry volume-watch-trend macro-flash macro-flash-dry macro-flash-show macro-flash-doctor morning-brief-daily morning-brief-daily-dry value-watch-daily value-watch-daily-dry value-watch-report new-high-daily new-high-daily-dry new-high-trend new-high-backfill string-yang-daily string-yang-daily-dry pattern-scan-daily pattern-scan-daily-dry research-digest research-digest-dry earnings-digest earnings-digest-dry
 
 help:
 	@echo "Available targets:"
@@ -12,6 +12,7 @@ help:
 	@echo "  make check         - run web + scripts checks"
 	@echo "  make check-web     - run web checks only"
 	@echo "  make check-scripts - run scripts checks only"
+	@echo "  make check-agents  - 只读检查 AI 协作规则及可选的运行目录"
 	@echo "  make commands-doc  - regenerate docs/commands.md from Makefile"
 	@echo "  make commands-check - verify docs/commands.md is up to date"
 	@echo "  make dev           - run api + web dev servers"
@@ -108,6 +109,9 @@ check-web:
 
 check-scripts:
 	bash check.sh --scripts
+
+check-agents:
+	@"$(PROJECT_PYTHON)" -I -B scripts/check_agents.py $(if $(AGENT_RUNTIME),--runtime "$(AGENT_RUNTIME)") $(if $(AGENT_AUTOMATIONS_DIR),--automations-dir "$(AGENT_AUTOMATIONS_DIR)")
 
 commands-doc:
 	"$(COMMANDS_PYTHON)" scripts/generate_command_index.py

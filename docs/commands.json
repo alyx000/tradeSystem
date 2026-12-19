@@ -82,6 +82,11 @@
           "description": "run scripts checks only"
         },
         {
+          "target": "check-agents",
+          "command": "make check-agents",
+          "description": "只读检查 AI 协作规则及可选的运行目录"
+        },
+        {
           "target": "hooks-install",
           "command": "make hooks-install",
           "description": "enable repo-local git hooks"

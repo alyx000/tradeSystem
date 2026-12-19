@@ -25,6 +25,7 @@ CATEGORY_ORDER = [
         "check",
         "check-web",
         "check-scripts",
+        "check-agents",
         "hooks-install",
     ]),
     ("开发与页面", [
