@@ -52,6 +52,8 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 
 - `scripts/cli/backtest.py`、`backtest`、`scripts/backtest/`、`/api/backtest/` 与 `web/src/pages/BacktestWorkbench.tsx` — `market-tasks`、[回测协议](../../docs/backtest/README.md)、`test_cli_smoke.py` 及 `scripts/tests/backtest`。核对 JSON 限长、重复键、模式默认值、本次回执、归档版本、时点、本机访问、禁推和禁写业务数据。改动 `backtest scorecard`、`/api/backtest/scorecards`、`/api/backtest/scorecards/{score_id}` 或 `/api/backtest/scorecards/{score_id}/report` 时，同步核对归档全量验签、环境可见性、日期与时槽、名单缺口和页面脚本限制。固定查看入口与策略目录改动须同步检查报告目标、标准成绩选择、派生页失败回执、模型接入说明及 `test_report_home.py`。`backtest signals` 和 `--sync-signals` 同步核对独立研究库、原档与复算、历史版本、T+10、`test_signal_history.py` 和 `test_signal_reader.py` 及 [历史库说明](../../docs/backtest/signals.md)。核对 CLI 和 API 策略目录的 `standard_scorecard`，研究、组合、优化及计分均须验证 `signal_source`、按日回读、缺档与未来反馈隔离。另查主项目晚间入口、同日钉钉摘要、原名单与复算分列、重复发送保护和真实送达状态，手工验证禁推。
 
+调整 [存储维护](../../docs/storage-maintenance.md) 的范围、交易日窗口或周日时钟时，同步维护索引、launchd 模板、运行说明及 `test_storage_maintenance.py`。
+
 ## 必须执行的检查清单
 
 1. 对照实际命令、路由、Skill 和附录，查遗漏、重复、归属及链接。固定测试样例不能代替索引核对。

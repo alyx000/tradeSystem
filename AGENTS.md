@@ -28,6 +28,8 @@
 3. [本地量化回测](docs/backtest/README.md)读[统一信号历史库](docs/backtest/signals.md)。手工生成须 `--input-by USER --no-push`，CLI 和工作台不发送、不补采、不写业务表。仅主项目 23:20 原任务先导入再计分，收尾可按开放日发一条[钉钉摘要](docs/backtest/scorecard.md#钉钉日报)。
 4. 每日盘后情绪变化与核心生命周期分析按 `market-tasks` 的 `emotion-leader` 固定流程，仅本地增量、禁补跑。每日慧博研报速读完整读取本文件、[市场任务](.agents/skills/market-tasks/SKILL.md)和[研报附录](.agents/skills/market-tasks/references/research-and-digests.md)，保留原任务的查重、独立审计和发布条件。
 
+[每周存储维护](docs/storage-maintenance.md)在主项目周日 14:10 独立运行。手工预览用 `scripts/project-python -B scripts/automations/storage_maintenance.py`。发现未完成交换须保留现场，不清理 `pending`。
+
 ## 渐进式加载顺序
 
 先读本文件，原定时任务明确要求首次调用先计时的除外。按下表加载匹配的基础文档，再读命中的技能和下方专题，跨任务取并集。专题规则与本入口共同生效。自动化明确要求全文读取的文件仍须完整读取。

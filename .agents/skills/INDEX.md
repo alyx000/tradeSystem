@@ -246,6 +246,8 @@
 | 板块与复盘 | [题材启动](../../docs/theme-launch.md)、[量能与缺口](../../docs/review-volume-gap.md)、[增量与趋势](../../docs/sector-increment-and-trend-evidence.md)、[调整风险](../../docs/sector-adjustment-risk.md)、[核心联动仅查旧档](../../docs/sector-core-linkage.md) |
 | 走势与研究 | [容量趋势](../../docs/capacity-trend.md)、[波段证据](../../docs/wave-evidence.md)、[涨停回撤](../../docs/limit-pullback-evidence.md)、[主升研究](../../docs/trend-leader-research-evidence.md) |
 
+仓库维护的[本地存储巡检](../../docs/storage-maintenance.md)使用 `scripts/project-python -B scripts/automations/storage_maintenance.py` 预览。主项目执行须显式 `--apply --input-by USER`，周日定时入口使用 `--input-by launchd`。
+
 ## 自动化检查
 
 `make check-agents` 只读核对规则、引用与可选的运行目录，见[巡检说明](../ai-workflow-audit.md)。按[同步规则](../rules/skills-sync.md)核对真实命令、路由、受影响的 Skill 与链接。`make commands-check` 校验 Make 命令索引，`scripts/project-python -B -m pytest scripts/tests/test_cli_smoke.py scripts/tests/test_agent_symlinks.py` 校验命令样例与软链接。两者均不逐行解析本表。后端改动另跑 `make check-scripts`，命令索引确需更新且获授权后才跑 `make commands-doc`。
