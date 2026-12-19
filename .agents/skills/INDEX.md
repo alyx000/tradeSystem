@@ -246,7 +246,7 @@
 | 板块与复盘 | [题材启动](../../docs/theme-launch.md)、[量能与缺口](../../docs/review-volume-gap.md)、[增量与趋势](../../docs/sector-increment-and-trend-evidence.md)、[调整风险](../../docs/sector-adjustment-risk.md)、[核心联动仅查旧档](../../docs/sector-core-linkage.md) |
 | 走势与研究 | [容量趋势](../../docs/capacity-trend.md)、[波段证据](../../docs/wave-evidence.md)、[涨停回撤](../../docs/limit-pullback-evidence.md)、[主升研究](../../docs/trend-leader-research-evidence.md) |
 
-仓库维护的[本地存储巡检](../../docs/storage-maintenance.md)使用 `scripts/project-python -B scripts/automations/storage_maintenance.py` 预览。主项目执行须显式 `--apply --input-by USER`，周日定时入口使用 `--input-by launchd`。
+仓库维护的[本地存储巡检](../../docs/storage-maintenance.md)使用 `scripts/project-python -B scripts/automations/storage_maintenance.py` 预览。主项目手工仅记录巡检用 `--inspect-only --input-by USER`，执行压缩用 `--apply --input-by USER`，周日定时入口保持 `--apply --input-by launchd`。
 
 ## 自动化检查
 
