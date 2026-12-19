@@ -29,7 +29,7 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 
 1. **严格区分 `[事实]` 与 `[判断]`**，证据不足标待核，不补零、不跨日拼接、不给买卖建议或价格目标、不替用户判断是否看得懂。
 2. **两阶段人工确认门禁（盘后复盘）**：先输出完整草稿并列出待确认项（节点归属、跨日情绪核心增删、当日最票 5 只增删、完美交易），**必须等用户明确回复「确认录入」**后，才允许跑 Lint 并执行 `handwritten_review.py import` 与 `build`。
-3. **同花顺 TZZB 隐私红线**：实盘交易与持仓数据仅作本地复盘与盘前预案使用，**严禁在任何输出、归档文本或外部渠道暴露原始账户 ID（如 `fundKey`）**。
+3. **同花顺 TZZB 隐私红线与私人云端例外边界**：实盘交易与持仓数据仅作本地复盘与盘前预案使用，**严禁在任何输出、归档文本或外部渠道暴露原始账户 ID（如 `fundKey`）**；**仅在用户明确回复「确认录入」或事后修订后**，允许按用户授权：① 将已通过静态校验的完整复盘定稿（`YYYY-MM-DD.md`）与总阅读器（`index.html`）同步至本人未共享私有 Google Drive 目录「交易复盘归档」（`1IKkTHaX0zK-iZ05wpTLZ-HH26Cyibwgt`，脚本强核 `shared=false` 与零原始账户 ID）；② 将**零账本明细的手机端盯盘速查卡**（红线警报、跨日情绪核心、当日最票、重点 5 股折叠强弱线、市场级 4 项可勾选红线、当日关键时点与 Drive 原文链接）同步至本人私有 Notion 数据库「短线次日观察锚」（`data_source_id`: `43bb3083-d661-8180-8032-000b0324a83a`），绝不扩散至其他外发渠道。
 4. **全文时间与表述红线**：全文所有事件一律写 **「具体日期＋北京时间」**（如 `12-10（周四）21:30 北京时间`），彻底禁用 `明晚 / 明晨 / 今夜 / 今早 / 明早 / 明日 / 明后天 / 本周五 / 下周一 / 下周 / 昨晚` 等相对时间词；异动空间一律写 **具体百分比与约束线**，禁用 `彻底松绑 / 涨停安全 / 彻底绕完 / 全面解绑` 等过度表述。
 5. **主营与概念标签严区分**：连板股与热门高标必须通过 Tushare `stock_company` 核对主营业务，明确区分主业与未核概念标签（如白色家电股挂「量子科技」标签），未核依据单列进「原文待核事项」；写任何「新高」必须经 2 年／10 年前复权历史高点核验。
 6. **大白话与高结构化防拥挤交付**：面向人阅读的正文、标题与表格一律使用「跨日情绪核心」「当日最票」「申万二级行业」「通达信直连」「交易所披露」「个人交易思路」「已录入交易认知」等自然中文金融表达，**严禁暴露晦涩缩写（`L1 / L2 / SW L2`）及底层程序类名、数据表/字段名、内部认知编号、接口或文件名（如 `TdxProvider`、`limit_list_d`、`trade_thesis`、`thesis_review`、`trading_cognitions`、`cog_xxx`、`feeTotal`、`executed_as_planned`、`stop_hit`、`source_failed`、`market-alerts.csv`、`TZZB MCP` 等）**；同时生成盘后复盘与盘前预案（或单份篇幅较长）时，**拆成独立 Markdown 文档（Artifact）输出**，不在聊天气泡堆砌长文与窄宽表；严格执行两份附录中的防拥挤分表与卡片化排版规范。
@@ -96,7 +96,20 @@ scripts/project-python scripts/tools/handwritten_review.py build --input-by USER
 cat data/handwritten-review/YYYY-MM-DD/receipt.json
 ```
 
-> 若同日已归档且用户要求事后修订整理稿，**严禁覆盖原文**，改用 `handwritten_review.py amend --date YYYY-MM-DD --supplement-file NEW.md --expected-sha256 CURRENT_SHA --reason 原因 --input-by USER` 后重新 `build`。
+4. **自动同步至本人私有 Google Drive 与 Notion 盯盘数据库（仅在 Step 4.3 本地归档与构建成功后执行）**：
+
+   - **4a. Google Drive 完整归档备份**（原地更新 `YYYY-MM-DD.md` 与 `index.html` 至未共享私有目录 `1IKkTHaX0zK-iZ05wpTLZ-HH26Cyibwgt`，核验 `shared=false` 与零账户 ID）：
+
+```bash
+scripts/project-python .agents/skills/review-and-plan/scripts/sync_review_gdrive.py \
+  --date YYYY-MM-DD --input-by USER
+```
+
+   - **4b. Notion 手机端盯盘卡同步**（替代 Google Docs，零账本明细）：通过 `notion_notion` MCP 将次开放日观察锚写入私有数据库 **「短线次日观察锚」**（数据库 `https://app.notion.com/p/43bb3083d66181a09b1eca1b7f9a260f`，`data_source_id`: `43bb3083-d661-8180-8032-000b0324a83a`；若同观察日记录已存在则原地更新，否则新建）：
+     - 固定手机端美学结构：顶部 `<callout icon="🚨" color="red_bg">` 红线警报 → `<callout icon="🧭" color="blue_bg">` 情绪核心与最票速览 → 重点 5 股 `<toggle heading="h3">` 折叠卡片（**标题直接写 `标的｜锚价 · 强 ≥X · 弱 <Y`**，展开看换手与空间）→ 市场级 4 项 `- [ ]` 可勾选红线 → `<callout icon="⏰" color="yellow_bg">` 当日关键时点（仅列次开放日当天）→ 底部附 Drive 完整 `.md` 链接；**严格零账本/持仓金额与零原始账户 ID**。
+   - 若云端接口瞬时限流或失败，**不影响本地归档成功状态**，如实回报本地回执与云端补传命令。
+
+> 若同日已归档且用户要求事后修订整理稿，**严禁覆盖原文**，改用 `handwritten_review.py amend --date YYYY-MM-DD --supplement-file NEW.md --expected-sha256 CURRENT_SHA --reason 原因 --input-by USER` 后重新 `build`，随后重跑 `sync_review_gdrive.py` 并原地更新对应观察日的 Notion 页面。
 
 ---
 
@@ -147,3 +160,4 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 | [references/html-dashboard-rules.md](references/html-dashboard-rules.md) | 交互式 HTML 作战看板必填清单（首页置顶节点/最票/情绪核心 + 5–8 大主线近 7 日方向追踪）与预览规范 |
 | [scripts/collect_review_plan.py](scripts/collect_review_plan.py) | 只读数据采集器（`post` / `pre` 双模式，支持任意 `--date` 与防未来数据截断） |
 | [scripts/lint_review_doc.py](scripts/lint_review_doc.py) | 归档前静态校验脚本（标题、相对时间词、异动夸大词、敏感字段、箭头上限） |
+| [scripts/sync_review_gdrive.py](scripts/sync_review_gdrive.py) | 确认录入后 Drive 自动备份脚本（核验私有未共享与零账户 ID，原地同步 `YYYY-MM-DD.md` 与 `index.html`；另配 Notion MCP 同步零账本手机盯盘卡） |

@@ -393,7 +393,7 @@
 | `market-tasks` | [market-tasks/references/market-observability.md](market-tasks/references/market-observability.md) | 市场统计、历史新高、相关性、择时与两融联动契约 |
 | `market-tasks` | [market-tasks/references/stock-scanners.md](market-tasks/references/stock-scanners.md) | 股票扫描、观察池与候选确认契约 |
 | `market-tasks` | [market-tasks/references/research-and-digests.md](market-tasks/references/research-and-digests.md) | 研报、业绩与认知摘要契约 |
-| `review-and-plan` | [review-and-plan/references/review-template-rules.md](review-and-plan/references/review-template-rules.md) | 盘后短线复盘 15 条永久规则（含防拥挤高结构化排版、大白话术语、双线异动与核验口径）；配套只读采集 `collect_review_plan.py` 与静态校验 `lint_review_doc.py` |
+| `review-and-plan` | [review-and-plan/references/review-template-rules.md](review-and-plan/references/review-template-rules.md) | 盘后短线复盘 15 条永久规则（含防拥挤高结构化排版、大白话术语、双线异动与核验口径）；配套只读采集 `collect_review_plan.py`、静态校验 `lint_review_doc.py` 及确认录入后 Drive 备份脚本 `sync_review_gdrive.py`（核验未共享私有目录与零账户 ID，原地同步 `YYYY-MM-DD.md` 与 `index.html`，配合 Notion MCP 同步零账本手机端次日观察锚数据库） |
 | `review-and-plan` | [review-and-plan/references/premarket-plan-rules.md](review-and-plan/references/premarket-plan-rules.md) | 盘前完整预案 6 大板块模板、盯盘作战手册排版与持仓对齐规范 |
 | `review-and-plan` | [review-and-plan/references/html-dashboard-rules.md](review-and-plan/references/html-dashboard-rules.md) | 交互式 HTML 作战看板必填清单（首页置顶节点/当日最票/跨日情绪核心 + 5–8 大核心主线近 7 日方向追踪）与浏览器预览规范 |
 
