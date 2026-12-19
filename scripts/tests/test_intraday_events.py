@@ -942,3 +942,32 @@ def test_weekday_launch_calendar_matches_market_and_auction_slots():
     assert {(i['Weekday'], i['Hour'], i['Minute']) for i in intervals} == expected
     assert not plist['KeepAlive'] and not plist['RunAtLoad'] and 'StartInterval' not in plist
     assert Path(plist['ProgramArguments'][0]).name == 'intraday-events-runner.sh'
+
+
+def test_encode_is_compact_and_preserves_legacy_indented_sha_reads(service_env, tmp_path):
+    import hashlib
+    result = svc.run(None, root=tmp_path, input_by='USER', clock=lambda: NOW)
+    report_path = Path(result['report_path']).with_name('report.json')
+    raw = report_path.read_text(encoding='utf-8')
+    assert raw.endswith('\n') and '\n  ' not in raw
+    payload = json.loads(raw)
+    assert raw == json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':')) + '\n'
+    expected_sha = hashlib.sha256(raw.encode('utf-8')).hexdigest()
+    receipt = json.loads(report_path.with_name('receipt.json').read_text(encoding='utf-8'))
+    latest = json.loads((tmp_path / payload['trade_date'] / 'latest.json').read_text(encoding='utf-8'))
+    assert receipt['sha256'] == latest['sha256'] == expected_sha
+    loaded, loaded_receipt = svc.load_latest(tmp_path, payload['trade_date'])
+    assert loaded == payload and loaded_receipt['sha256'] == expected_sha
+
+    legacy_dir = tmp_path / '2026-11-04' / 'legacybatch01'
+    legacy_dir.mkdir(parents=True)
+    legacy_payload = dict(payload, trade_date='2026-11-04')
+    legacy_raw = json.dumps(legacy_payload, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + '\n'
+    (legacy_dir / 'report.json').write_text(legacy_raw, encoding='utf-8')
+    legacy_sha = hashlib.sha256(legacy_raw.encode('utf-8')).hexdigest()
+    (legacy_dir.parent / 'latest.json').write_text(
+        json.dumps(dict(batch='legacybatch01', sha256=legacy_sha, trade_date='2026-11-04')),
+        encoding='utf-8',
+    )
+    loaded_legacy, loaded_legacy_receipt = svc.load_latest(tmp_path, '2026-11-04')
+    assert loaded_legacy == legacy_payload and loaded_legacy_receipt['sha256'] == legacy_sha

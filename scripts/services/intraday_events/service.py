@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[3] / 'data/reports/intraday-events'
 
 
 def encode(obj):
-    return json.dumps(obj, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2)+'\n'
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(',', ':'))+'\n'
 
 
 def render(payload, *, level_link=True):
