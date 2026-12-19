@@ -39,6 +39,7 @@ opencode.json
 
 # 文档/课件（本地保留，不入仓库；模板例外）
 docs/*
+!docs/storage-maintenance.md
 !docs/templates/
 !docs/templates/**
 !docs/capacity-trend.md
