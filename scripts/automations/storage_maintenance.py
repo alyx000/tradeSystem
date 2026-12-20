@@ -295,12 +295,29 @@ def summary(result, applied):
 
 def inspection(work, current, free):
     baseline = work / 'baseline.tsv'
-    previous = None
-    label = '首次巡检，变化量未计算'
-    if baseline.exists():
-        with baseline.open(encoding='utf-8') as f:
-            label = '对比 ' + f.readline().strip()
-            previous = {k: int(n) for k, n in csv.reader(f, delimiter='\t')}
+    try:
+        info = baseline.lstat()
+    except FileNotFoundError:
+        return _usage_details(current, free, '首次巡检，变化量未计算', None)
+    files.require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, '基线文件异常')
+    previous = {}
+    with baseline.open(encoding='utf-8', newline='') as f:
+        # save_baseline 每行都写入换行符，末行数字截断时也不能拿来比较。
+        files.require(info.st_size and os.pread(f.fileno(), 1, info.st_size - 1) == b'\n', '基线不完整')
+        rows = csv.reader(f, delimiter='\t', strict=True)
+        header = next(rows, [])
+        files.require(len(header) in (1, 2) and header[0].strip(), '基线缺少时间标识')
+        for key, value in rows:
+            files.require(key and key not in previous, '基线目录为空或重复')
+            files.require(re.fullmatch('[0-9]{1,20}', value) and int(value) < 2**64, '基线字节数异常')
+            previous[key] = int(value)
+    files.require(previous, '基线缺少容量记录')
+    if len(header) == 2:  # 旧基线只有时间标识。
+        files.require(header[1] == f'rows={len(previous)}', '基线记录数不符')
+    return _usage_details(current, free, '对比 ' + header[0], previous)
+
+
+def _usage_details(current, free, label, previous):
     warnings = alerts(current, previous, free)
     lines = [f'磁盘可用 {free / GIB:.2f} GiB。{label}。', '',
              '| 目录或模块 | 当前占用 MiB | 净变化 MiB |', '|---|---:|---:|']
@@ -316,7 +333,7 @@ def inspection(work, current, free):
 def save_baseline(work, current, stamp):
     tmp = work / (stamp + '.tsv')
     with tmp.open('x', encoding='utf-8', newline='') as f:
-        f.write(stamp + '\n')
+        f.write(f'{stamp}\trows={len(current)}\n')
         csv.writer(f, delimiter='\t', lineterminator='\n').writerows(sorted(current.items()))
     tmp.replace(work / 'baseline.tsv')
 
@@ -356,7 +373,11 @@ def apply(root, now, operator, *, inspect_only=False):
             try:
                 current = usage(root)
                 free = shutil.disk_usage(root).free
-                detail, alerts_found = inspection(work, current, free)
+                try:
+                    detail, alerts_found = inspection(work, current, free)
+                except (OSError, ValueError, csv.Error) as exc:
+                    issues.append(f'存储基线读取失败，保留原记录。{exc}')
+                    detail, alerts_found = _usage_details(current, free, '变化量未计算', None)
                 complete = not issues
                 issues.extend(alerts_found)
                 detail.extend(temporary_breakdown(root))

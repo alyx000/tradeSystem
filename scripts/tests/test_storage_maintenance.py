@@ -303,7 +303,50 @@ def test_full_inspection_and_warning(tmp_path):
     current['reports/model'] += job.GIB
     lines, issues = job.inspection(tmp_path, current, 20 * job.GIB)
     assert len(issues) == 2 and '+1024.0' in lines[-1]
-    assert (tmp_path / 'baseline.tsv').read_text().startswith('new\n')
+    assert (tmp_path / 'baseline.tsv').read_text().startswith(f'new\trows={len(current)}\n')
+
+
+@pytest.mark.parametrize('content', [
+    '', 'old\n', 'old\trows=2\ndata/runs\t4096\n', '\ntmp\t0\n', 'tmp\t1\ndata\t0\n', 'old\ntmp\t12',
+    'old\n\t0\n', 'old\ntmp\t1\ntmp\t0\n', 'old\ntmp\t-1\n',
+    f'old\ntmp\t{2**64}\n', 'old\ntmp\t' + '9' * 400 + '\n', 'old\ntmp\t"0\n',
+])
+def test_invalid_baseline_keeps_usage_and_does_not_advance_history(tmp_path, monkeypatch, content):
+    root = tmp_path.resolve()
+    work = root / 'data/runs/storage-maintenance'
+    work.mkdir(mode=0o700, parents=True)
+    baseline = work / 'baseline.tsv'
+    baseline.write_text(content)
+    monkeypatch.setattr(job, 'PRIMARY', root)
+    monkeypatch.setattr(job, 'process', lambda *a: (HOT, {}, []))
+    monkeypatch.setattr(job, 'usage', lambda root: {'tmp': 6 * job.GIB})
+    monkeypatch.setattr(job.shutil, 'disk_usage', lambda p: type('Disk', (), {'free': 20 * job.GIB}))
+
+    assert job.apply(root, datetime(2026, 12, 19, 15), 'USER') == 2
+    report = (work / 'latest.md').read_text()
+    assert '基线' in report and '可用空间不足' in report
+    assert '| tmp | 6144.0 | 未计算 |' in report and '新增至少' not in report
+    assert baseline.read_text() == content and not (work / 'weeks.tsv').exists()
+
+
+def test_baseline_detects_loss_of_entire_last_record(tmp_path):
+    current = {'data/runs': 4096, 'tmp': 6 * job.GIB}
+    job.save_baseline(tmp_path, current, 'old')
+    path = tmp_path / 'baseline.tsv'
+    path.write_bytes(path.read_bytes().rsplit(b'\n', 2)[0] + b'\n')
+    with pytest.raises(ValueError, match='记录数'):
+        job.inspection(tmp_path, current, 100 * job.GIB)
+
+
+def test_legacy_baseline_rejects_links_but_accepts_explicit_zero(tmp_path):
+    path = tmp_path / 'baseline.tsv'
+    path.write_text('old\ntmp\t0\n')
+    lines, issues = job.inspection(tmp_path, {'tmp': job.GIB}, 100 * job.GIB)
+    assert '+1024.0' in lines[-1] and issues == ['tmp 新增至少 1 GiB']
+    other = path.rename(tmp_path / 'other.tsv')
+    path.symlink_to(other)
+    with pytest.raises(ValueError):
+        job.inspection(tmp_path, {'tmp': job.GIB}, 100 * job.GIB)
 
 
 def test_job_audit_and_failed_run_does_not_advance_baseline(tmp_path, monkeypatch):
