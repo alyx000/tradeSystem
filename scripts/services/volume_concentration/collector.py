@@ -54,6 +54,14 @@ def _coerce_stock_list(raw) -> list:
     return []
 
 
+def _unique_stocks(stocks):
+    if not isinstance(stocks, list) or not stocks:
+        return False
+    codes = [r.get("code") for r in stocks if isinstance(r, dict)]
+    return (len(codes) == len(stocks) and all(isinstance(c, str) and c for c in codes)
+            and len(set(codes)) == len(codes))
+
+
 def load_top20(conn, registry, date: str, top_n: int = 20, refetch: bool = False) -> list[dict]:
     """read-through 取当日 top20:先读 daily_market.top_volume_stocks(命中即用,零重拉),
     缺失/空则 registry.call('get_top_volume_stocks') 自愈重拉(dec-1 C 方案)。
@@ -65,10 +73,10 @@ def load_top20(conn, registry, date: str, top_n: int = 20, refetch: bool = False
         row = queries.get_daily_market(conn, date)
         if row is not None:
             stocks = _coerce_stock_list(row.get("top_volume_stocks"))
-            if stocks:
+            if _unique_stocks(stocks):
                 return stocks
     result = registry.call("get_top_volume_stocks", date, top_n)
-    return result.data if (result.success and result.data) else []
+    return result.data if (result.success and _unique_stocks(result.data)) else []
 
 
 def _fetch_market_total(conn, registry, date: str):
@@ -219,7 +227,7 @@ def build_gain_universe(registry, date: str, top_n: int = TOP_VOLUME_UNIVERSE_N)
     """
     res = registry.call("get_top_volume_stocks", date, top_n)
     stocks = res.data if (getattr(res, "success", False) and res.data) else []
-    if not stocks:
+    if not _unique_stocks(stocks):
         return []
     labeled = label_industries(stocks, registry)["stocks"]
     return enrich_interval_gains(labeled, date, registry)

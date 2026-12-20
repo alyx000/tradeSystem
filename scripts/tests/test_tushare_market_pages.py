@@ -14,7 +14,8 @@ def row(n):
 
 
 @pytest.fixture(params=["daily", "daily_basic"])
-def snapshot(request):
+def snapshot(request, monkeypatch):
+    monkeypatch.setattr(TushareProvider, "_check_market_members", lambda *_: None)
     tp = TushareProvider({})
     tp.pro = Mock()
     api = request.param

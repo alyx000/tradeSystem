@@ -1335,7 +1335,7 @@ class TestTushareMarketBreadth:
 
         pcts = [5.0, 3.0, -1.0, -2.0, 0.0, 0.0, 1.5, -0.5]
         mock_df = pd.DataFrame([{"ts_code": f"0{i}.SZ", "pct_chg": p} for i, p in enumerate(pcts)])
-        provider.pro.daily = MagicMock(return_value=mock_df)
+        provider.get_market_daily_quotes = MagicMock(return_value=MagicMock(success=True, data=mock_df.to_dict("records")))
 
         result = provider.get_market_breadth("2026-03-27")
         assert result.success
@@ -1359,7 +1359,7 @@ class TestTushareMarketBreadth:
             {"ts_code": "02.SZ", "pct_chg": 3.0},
             {"ts_code": "03.SZ", "pct_chg": 0.0},
         ])
-        provider.pro.daily = MagicMock(return_value=mock_df)
+        provider.get_market_daily_quotes = MagicMock(return_value=MagicMock(success=True, data=mock_df.to_dict("records")))
 
         result = provider.get_market_breadth("2026-03-27")
         assert result.data["advance_ratio"] == float("inf")

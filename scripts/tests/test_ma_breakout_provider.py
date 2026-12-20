@@ -8,6 +8,7 @@ from providers.tushare_provider import TushareProvider
 
 
 def test_market_daily_quotes_include_amount_fields_for_ma_breakout(monkeypatch):
+    monkeypatch.setattr(TushareProvider, "_check_market_members", lambda *_: None)
     monkeypatch.setattr("providers.tushare_provider.MARKET_DAY_MIN_CODES", 1)
     provider = TushareProvider(config={"token": "x"})
     provider.pro = MagicMock()

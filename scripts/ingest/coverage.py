@@ -1,5 +1,6 @@
 """对照当前默认盘后清单、SSE 日历、最新运行及原始回包。只读，不补历史。"""
 import hashlib
+import re
 import json
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -8,7 +9,7 @@ from zoneinfo import ZoneInfo
 from .registry import list_interfaces
 
 
-def _payload_status(row):
+def _payload_status(row, *, securities=None):
     day, _, name, state, count, provider, raw, digest = row
     try:
         if hashlib.sha256(raw.encode()).hexdigest() != digest:
@@ -16,10 +17,43 @@ def _payload_status(row):
         data = json.loads(raw)
         if (data["biz_date"] == day and data["interface_name"] == name and data["provider"] == provider
                 and isinstance(data["rows"], list) and len(data["rows"]) == count == data["summary"]["row_count"]):
+            if name == "daily_basic" and count:
+                codes = set()
+                for item in data["rows"]:
+                    code = item["ts_code"]
+                    if (not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", code) or code in codes
+                            or item.get("code", code) != code
+                            or str(item["trade_date"]).replace("-", "") != day.replace("-", "")):
+                        return None
+                    codes.add(code)
+                # 历史回包没有独立的逐证券验收回执，检查分市场明显截断。
+                from utils.market_coverage import check_exchanges
+                check_exchanges(day.replace("-", ""), codes)
+            if securities is not None and count and state == "success":
+                if name == "daily_basic":
+                    securities.setdefault(day, {})[name] = codes
+                elif name in ("adj_factor", "regulatory_suspend"):
+                    rows = data["rows"]
+                    if all(str(r.get("trade_date")).replace("-", "") == day.replace("-", "") for r in rows):
+                        members = {r["ts_code"] for r in rows if name == "adj_factor" or
+                                   (r.get("suspend_type") == "S" and r.get("suspend_timing", "?") in ("", None))}
+                        securities.setdefault(day, {})[name] = members
             return state, count, provider
     except (KeyError, AttributeError, TypeError, ValueError):
         pass
     return None
+
+
+def _market_gap(evidence):
+    if not {"daily_basic", "adj_factor", "regulatory_suspend"} <= evidence.keys():
+        return False
+    # 因子表还可能有已退市证券，不能将零星多余因子当成日线缺行。
+    tradable = evidence["adj_factor"] - evidence["regulatory_suspend"]
+    if evidence["daily_basic"] - tradable:
+        return True
+    missing = Counter(code[-2:] for code in tradable - evidence["daily_basic"])
+    totals = Counter(code[-2:] for code in tradable)
+    return any(n > totals[ex] * .01 for ex, n in missing.items())
 
 
 def audit(conn, start, end, stage, name, *, now=None):
@@ -49,11 +83,12 @@ def audit(conn, start, end, stage, name, *, now=None):
             WHERE biz_date BETWEEN ? AND ? ORDER BY started_at,rowid""", (start, end)):
         runs[tuple(row[:3])] = tuple(row[3:])
     payloads = {}
+    securities = {}
     for r in conn.execute(
         """SELECT biz_date,stage,interface_name,status,row_count,provider,payload_json,payload_hash FROM raw_interface_payloads
            WHERE biz_date BETWEEN ? AND ? AND target_date=biz_date ORDER BY id""", (start, end)):
-        if (r[1], r[2]) in expected:
-            payloads[tuple(r[:3])] = _payload_status(r)
+        if (r[1], r[2]) in expected or r[2] in ("adj_factor", "regulatory_suspend"):
+            payloads[tuple(r[:3])] = _payload_status(r, securities=securities)
     issues = []
     for day in due:
         for phase, interface in expected:
@@ -85,6 +120,8 @@ def audit(conn, start, end, stage, name, *, now=None):
                     reason = "待披露"
                     if due[-1] > day and started[:10] <= day:
                         reason = "缺次日复查"
+            elif interface == "daily_basic" and _market_gap(securities.get(day, {})):
+                reason = "每日指标与同日复权因子、全天停牌名单未对齐"
             elif payload != ("success", count, provider) or count <= 0:
                 reason = "回包不一致"
             else:

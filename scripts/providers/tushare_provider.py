@@ -680,6 +680,34 @@ class TushareProvider(DataProvider):
         timeout = getattr(self.pro, "_timeout", None)
         return min(timeout, 30) if type(timeout) in (int, float) else 30
 
+    def _check_market_members(self, day, codes, deadline):
+        """上市名单按事实日过滤。仅有明确的全天停牌记录才允许少行情。"""
+        from utils.market_coverage import check_exchanges
+        check_exchanges(day, codes)
+        universe = self.get_stock_universe_as_of(day, exact_day=True, deadline=deadline)
+        if not universe.success or not universe.data:
+            raise ValueError("日线覆盖缺上市证券清单")
+        active = set()
+        for row in universe.data:
+            end = str(row.get("delist_date") or "").replace("-", "")
+            if not end or end > day:
+                active.add(row["ts_code"])
+        halted = set()
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("证券范围核对超时")
+        rows = self._query_records("suspend_d", trade_date=day, suspend_type="S", _request_timeout=remaining)
+        for row in rows:
+            if str(row.get("trade_date")).replace("-", "") != day:
+                raise ValueError("停牌日期错位")
+            if row.get("suspend_type") == "S" and row.get("suspend_timing", "?") in ("", None):
+                halted.add(row["ts_code"])
+        missing = active - halted - codes
+        extra = codes - (active - halted)
+        if missing or extra:
+            detail = " ".join(f"{ex}缺{sum(c.endswith(ex) for c in missing)}" for ex in ("SH", "SZ", "BJ"))
+            raise ValueError(f"{day} 证券范围不符 {detail} 多出{len(extra)}")
+
     def _market_day_records(self, api: str, day: str, *, fields: str = "") -> DataResult:
         """取同日整表，按实际原始页长翻页。仅合并所有字段都相同的重复行。"""
         source = f"tushare:{api}"
@@ -712,6 +740,16 @@ class TushareProvider(DataProvider):
                             raise ValueError(f"{api} {day} 再次分页恰好满页，覆盖无法确认")
                         previous = unique
                         break
+                    if offset and day >= "20250101":
+                        try:
+                            self._check_market_members(day, set(unique), deadline)
+                        except ValueError:
+                            if previous is not None:
+                                raise
+                            previous = unique
+                            break
+                        if monotonic() >= deadline:
+                            raise TimeoutError(f"{api} {day} 证券范围核对超时")
                     note = f"{day} 原始 {offset} 行，唯一证券 {len(unique)} 只"
                     if previous is not None:
                         note += f"，首批 {len(previous)} 只，已重新分页核验"
@@ -1041,14 +1079,15 @@ class TushareProvider(DataProvider):
     def get_market_breadth(self, date: str) -> DataResult:
         """全市场涨跌家数统计"""
         try:
-            d = self._date_fmt(date)
-            df = self.pro.daily(trade_date=d, fields="ts_code,pct_chg")
-            if df is None or df.empty:
-                return DataResult(data=None, source=self.name, error=f"无全市场行情数据: {date}")
-            pcts = df["pct_chg"].dropna()
-            advance = int((pcts > 0).sum())
-            decline = int((pcts < 0).sum())
-            flat = int((pcts == 0).sum())
+            result = self.get_market_daily_quotes(date)
+            if not result.success or not result.data:
+                return DataResult(None, self.name, error=result.error or "缺全市场日线")
+            pcts = [float(r["pct_chg"]) for r in result.data]
+            if not all(map(math.isfinite, pcts)):
+                raise ValueError("全市场涨跌幅非法")
+            advance = sum(v > 0 for v in pcts)
+            decline = sum(v < 0 for v in pcts)
+            flat = sum(v == 0 for v in pcts)
             total = advance + decline + flat
             ratio = round(advance / decline, 2) if decline > 0 else float("inf")
             data = {
@@ -1087,27 +1126,22 @@ class TushareProvider(DataProvider):
     def get_top_volume_stocks(self, date: str, top_n: int = 20) -> DataResult:
         """全市场按成交额降序取 Top N 个股（用于成交量集中度分析与次日人气股追踪）"""
         try:
-            d = self._date_fmt(date)
-            df = self.pro.daily(
-                trade_date=d,
-                fields="ts_code,name,close,amount,pct_chg",
-            )
-            if df is None or df.empty:
-                return DataResult(data=None, source=self.name,
-                                  error=f"无全市场行情数据: {date}")
-            df = df.dropna(subset=["amount"])
-            df = df.sort_values("amount", ascending=False).head(top_n).reset_index(drop=True)
+            result = self.get_market_daily_quotes(date)
+            if not result.success or not result.data:
+                return DataResult(data=None, source=result.source, error=result.error or "缺全市场日线")
+            rows = sorted(result.data, key=lambda r: (-float(r["amount"]), r["ts_code"]))
+            if (len({r["ts_code"] for r in rows}) != len(rows)
+                    or any(not math.isfinite(float(r["amount"])) or float(r["amount"]) < 0 for r in rows)):
+                raise ValueError("成交额榜代码重复或金额异常")
             stocks = []
-            for rank, (_, row) in enumerate(df.iterrows(), start=1):
+            for rank, row in enumerate(rows[:top_n], start=1):
                 stocks.append({
-                    "rank": rank,
-                    "code": str(row["ts_code"]),
-                    "name": str(row.get("name", "")),
-                    "close": round(float(row.get("close", 0) or 0), 2),
-                    "amount_billion": round(float(row["amount"]) / 1e5, 2),  # 千元 → 亿
-                    "change_pct": round(float(row.get("pct_chg", 0) or 0), 2),
+                    "rank": rank, "code": row["ts_code"], "name": row.get("name") or "",
+                    "close": round(float(row["close"]), 2),
+                    "amount_billion": round(float(row["amount"]) / 1e5, 2),
+                    "change_pct": round(float(row["pct_chg"]), 2),
                 })
-            return DataResult(data=stocks, source="tushare:daily")
+            return DataResult(data=stocks, source=result.source, note=result.note)
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
@@ -2742,7 +2776,7 @@ class TushareProvider(DataProvider):
             d = self._date_fmt(date)
             result = self._market_day_records(
                 "daily", d,
-                fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount",
+                fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount,name",
             )
             for item in result.data:
                 item.setdefault("code", item.get("ts_code"))
@@ -2753,17 +2787,11 @@ class TushareProvider(DataProvider):
 
     def get_market_daily_changes(self, date: str) -> DataResult:
         """全市场个股当日涨跌幅。"""
-        try:
-            d = self._date_fmt(date)
-            df = self.pro.daily(trade_date=d, fields="ts_code,name,pct_chg")
-            if df is None or df.empty:
-                return DataResult(data=[], source="tushare:daily")
-            records = self._df_to_records(df)
-            for item in records:
-                item.setdefault("code", item.get("ts_code"))
-            return DataResult(data=records, source="tushare:daily")
-        except Exception as e:
-            return DataResult(data=None, source=self.name, error=str(e))
+        result = self.get_market_daily_quotes(date)
+        if not result.success:
+            return result
+        return DataResult([{k: row[k] for k in ("ts_code", "code", "name", "pct_chg") if k in row}
+                           for row in result.data], source=result.source, note=result.note)
 
     def get_stock_daily_range(
         self, stock_code: str, start_date: str, end_date: str
@@ -2933,7 +2961,7 @@ class TushareProvider(DataProvider):
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
-    def get_stock_universe_as_of(self, date: str, *, exact_day: bool = False) -> DataResult:
+    def get_stock_universe_as_of(self, date: str, *, exact_day: bool = False, deadline: float | None = None) -> DataResult:
         """返回目标月份曾上市的 A 股宇宙，历史月份包含后来退市股票。
 
         月线 API 会返回当月内曾交易、随后月中退市的股票，因此退市日只需不早于
@@ -2965,6 +2993,11 @@ class TushareProvider(DataProvider):
                             if len(pages[list_status]) >= 16:
                                 raise ValueError(f"stock_basic {list_status} 未在16页内到达末页")
                             params.update(limit=page_size, offset=offset)
+                        if deadline is not None:
+                            remaining = deadline - monotonic()
+                            if remaining <= 0:
+                                raise TimeoutError("证券名单分页超时")
+                            params["_request_timeout"] = remaining
                         df = self.pro.stock_basic(**params)
                         if df is None:
                             raise RuntimeError(f"stock_basic list_status={list_status} 返回 None")
