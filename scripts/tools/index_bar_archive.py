@@ -18,7 +18,7 @@ from services.intraday_monitor.guards import shanghai_now
 
 
 def _opening_rows(item, day):
-    if item["code"] not in INDEX_NAMES or item.get("status") != "complete":
+    if "kline_endpoint" in item or item["code"] not in INDEX_NAMES or item.get("status") != "complete":
         return None
     rows = [r for r in item["source_bars"] if r["trade_time"].startswith(day + " ")]
     expected = ["09:35", "09:40", "09:45", "09:50", "09:55", "10:00"]

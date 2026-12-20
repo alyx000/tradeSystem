@@ -54,7 +54,7 @@ def _opening_amounts(end, attempts, previous, disputed):
         path = f"{end.date()}/{receipt['_filename']}"
         for item in items:
             code = item["code"]
-            if (item.get("status") != "complete" or item.get("name") != INDEX_NAMES[code]
+            if ("kline_endpoint" in item or item.get("status") != "complete" or item.get("name") != INDEX_NAMES[code]
                     or any(("10:00", code, p) in disputed for p in RULE.periods)):
                 continue
             try:
@@ -135,6 +135,10 @@ def _slot_records(end, attempts, previous, *, disputed_keys=None):
                 raise ValueError("同窗金额或周期冲突")
             archived_days = {label[:10] for label, _ in proof[1]}
             earlier = checked.get(key, (amount, base, None, None))
+            if "kline_endpoint" in row:
+                # 计入当时的检查结果，不作其他日期主节点的金额证据。
+                checked[key] = earlier
+                continue
             # 两侧金额各自需要当次行情作证，防止把转引待复核日的回执再次当作独立证据。
             cur_path = path if str(end.date()) not in archived_days else earlier[2]
             base_path = path if previous not in archived_days and proof[3] is None else earlier[3]

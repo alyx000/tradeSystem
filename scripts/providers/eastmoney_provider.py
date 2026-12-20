@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 import re
+import socket
+from http.client import RemoteDisconnected
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from urllib.parse import urlsplit
@@ -28,6 +30,7 @@ INSTRUMENTS = {"932000.CSI": ("2.932000", "中证2000")}
 FIELDS = "f43,f44,f45,f46,f47,f48,f57,f58,f59,f60,f86"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 INDEX_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+INDEX_KLINE_BACKUP_URL = "https://7.push2his.eastmoney.com/api/qt/stock/kline/get"
 INTRADAY_INSTRUMENTS = {
     "000001.SH": ("1.000001", "上证指数"),
     "399001.SZ": ("0.399001", "深证成指"),
@@ -41,12 +44,12 @@ class IndexBarResult(DataResult):
     transport_attempts: tuple = ()
 
 
-def _configured_kline_proxy():
+def _configured_kline_proxy(url=INDEX_KLINE_URL):
     """只为固定行情 URL 读取该进程已配置且未排除的代理。"""
     from requests.utils import get_environ_proxies, select_proxy
 
     try:
-        value = select_proxy(INDEX_KLINE_URL, get_environ_proxies(INDEX_KLINE_URL))
+        value = select_proxy(url, get_environ_proxies(url))
         if value:
             parsed = urlsplit(value)
             # 访问 port 会校验非数字及越界端口。无显式端口时按协议默认值连接。
@@ -54,6 +57,25 @@ def _configured_kline_proxy():
                 return value
     except (OSError, TypeError, ValueError):
         pass
+    return None
+
+
+def _connection_detail(exc):
+    """只输出固定类别，保留原 connection_error 供定向补查识别。"""
+    for _ in range(8):
+        if isinstance(exc, requests.exceptions.ProxyError):
+            return "proxy"
+        if isinstance(exc, socket.gaierror):
+            return "dns"
+        if isinstance(exc, RemoteDisconnected):
+            return "remote_close"
+        if isinstance(exc, ConnectionResetError):
+            return "reset"
+        if isinstance(exc, ConnectionRefusedError):
+            return "refused"
+        exc = exc.__cause__ or exc.__context__
+        if exc is None:
+            break
     return None
 
 
@@ -70,6 +92,9 @@ def _request_failure(exc):
         return "timeout"
     if isinstance(exc, ValueError):
         return "json_decode_error"
+    # RequestException 也是 OSError；重定向、内容解码等错误并非网络断连。
+    if isinstance(exc, errors.RequestException) and not isinstance(exc, errors.ConnectionError):
+        return "request_error"
     if isinstance(exc, (errors.ConnectionError, OSError)):
         return "connection_error"
     return "request_error"
@@ -346,13 +371,16 @@ class EastmoneyProvider(DataProvider):
         if ed < datetime.now(SHANGHAI).date():
             date_params = {"beg": sd.strftime("%Y%m%d"), "end": ed.strftime("%Y%m%d")}
         attempts = []
-        route = "direct"
+        url = INDEX_KLINE_URL
+        transport = {"route": "direct"}
         try:
             with self._make_session() as session:
                 failures = []
+                if period_minutes == 5 and sd < ed:
+                    session.max_redirects = 0
                 for attempt in range(max_attempts):
                     try:
-                        response = session.get(INDEX_KLINE_URL, params={
+                        response = session.get(url, params={
                             "secid": INTRADAY_INSTRUMENTS[code][0], "klt":str(period_minutes), "fqt":"0",
                             "lmt":"128", **date_params,
                             "fields1":"f1,f2,f3,f4,f5,f6",
@@ -364,28 +392,37 @@ class EastmoneyProvider(DataProvider):
                     except Exception as exc:
                         reason = _request_failure(exc)
                         failures.append(reason)
-                        attempts.append({"route": route, "outcome": reason})
+                        failed = {**transport, "outcome": reason}
+                        if reason == "connection_error":
+                            detail = _connection_detail(exc)
+                            if detail:
+                                failed["detail"] = detail
+                        attempts.append(failed)
                         if attempt == max_attempts-1:
-                            return IndexBarResult(None, source, source_url=INDEX_KLINE_URL,
+                            return IndexBarResult(None, source, source_url=url,
                                                   error="指数K线请求失败：" + " → ".join(failures),
                                                   transport_attempts=tuple(attempts))
                         if period_minutes == 5 and reason in ("connection_error", "timeout", "http_502", "http_503", "http_504"):
-                            proxy = _configured_kline_proxy()
+                            # 双日同窗请求仅在原重试预算内切换东财节点。单日归档仍走原地址。
+                            if sd < ed:
+                                url = INDEX_KLINE_BACKUP_URL
+                                transport["endpoint"] = "eastmoney_7"
+                            proxy = _configured_kline_proxy(url)
                             if proxy:
-                                route = "configured_proxy"
+                                transport["route"] = "configured_proxy"
                                 session.proxies = {"https": proxy}
                                 session.max_redirects = 0
             try:
                 rows = _parse_index_bars(payload,code,str(sd),str(ed),period_minutes=period_minutes)
             except ValueError as exc:
-                attempts.append({"route": route, "outcome": "payload_invalid"})
-                return IndexBarResult(None, source, source_url=INDEX_KLINE_URL, error=f"payload_invalid：{exc}",
+                attempts.append({**transport, "outcome": "payload_invalid"})
+                return IndexBarResult(None, source, source_url=url, error=f"payload_invalid：{exc}",
                                       transport_attempts=tuple(attempts))
-            attempts.append({"route": route, "outcome": "valid_bars"})
-            return IndexBarResult(rows, source, source_url=INDEX_KLINE_URL, timeliness=Timeliness.RECENT,
+            attempts.append({**transport, "outcome": "valid_bars"})
+            return IndexBarResult(rows, source, source_url=url, timeliness=Timeliness.RECENT,
                                   transport_attempts=tuple(attempts))
         except Exception as exc:
-            return IndexBarResult(None, source, source_url=INDEX_KLINE_URL,
+            return IndexBarResult(None, source, source_url=url,
                                   error=f"指数K线会话失败：{_request_failure(exc)}", transport_attempts=tuple(attempts))
 
     def _make_session(self):

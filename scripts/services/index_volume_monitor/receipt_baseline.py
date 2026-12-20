@@ -45,7 +45,7 @@ def read_slot(folder, day, label, previous, as_of, rule, period=5):
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
         for row in report["evaluations"]:
-            if not isinstance(row, dict) or row.get("period_minutes") != period:
+            if not isinstance(row, dict) or row.get("period_minutes") != period or "kline_endpoint" in row:
                 continue
             code = row.get("code")
             rule_id = row.get("rule_id")

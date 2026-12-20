@@ -140,6 +140,7 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     requested_codes = []
     results = {}
     transports = {}
+    backup_codes = set()
     provider_error = None
     if needed:
         fallback = ArchiveFallback(reports / "ohlcv-5m", now, db_path=db_path)
@@ -164,6 +165,8 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
                     results[code], attempts = future.result()
                     if attempts:
                         transports[code] = attempts
+                        if attempts[-1].get("endpoint") == "eastmoney_7" and results[code][0]:
+                            backup_codes.add(code)
         for code in needed:
             rows,error = results[code]
             for period,end in slots:
@@ -173,7 +176,12 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
                 try:
                     if provider_error:
                         raise ValueError(provider_error)
-                    e = _compare_with_fallback(code, period, end, previous, rows, error, rule, fallback)
+                    if code in backup_codes:
+                        # 历史成交额可能随节点有微差，只用同一响应中的两日完整窗口。
+                        e = compare_window(code, period, end, previous, rows, rule=rule)
+                        e["kline_endpoint"] = "eastmoney_7"
+                    else:
+                        e = _compare_with_fallback(code, period, end, previous, rows, error, rule, fallback)
                     e["input_by"] = input_by
                     e["captured_at"] = now.isoformat()
                     evaluations.append(e)
@@ -187,7 +195,7 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     finished = shanghai_now(clock())
     expired = windows_at(finished,periods=rule.periods) != slots
     if fetched is not None and results:
-        fetched.update(rows=results, captured_at=finished.isoformat(),
+        fetched.update(rows=results, backup_codes=backup_codes, captured_at=finished.isoformat(),
                        requested_codes=requested_codes,
                        acquisition="delayed_monitor_fetch" if expired else "monitor_fetch")
     # 迟到的原值按实际取得时间进入侧档；已过期的窗口不发送、不推进已检查基线。
@@ -196,8 +204,8 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     attach_volume_splits(evaluations)
     for evaluation in evaluations:
         rows, _ = results[evaluation["code"]]
-        evaluation["window_price"] = window_price(
-            evaluation, rows, fallback.read_day(evaluation["trade_date"]), finished)
+        archive = {} if evaluation["code"] in backup_codes else fallback.read_day(evaluation["trade_date"])
+        evaluation["window_price"] = window_price(evaluation, rows, archive, finished)
     covered = len(checked & allowed)
     status = "complete" if covered == len(allowed) else ("partial" if covered else "source_failed")
     # 10点仍用本轮5分钟行情计算前半小时环境；与5/15分钟提醒周期独立。
@@ -207,6 +215,9 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
         opening["opening_environment"] = opening_observation(
             results, rule.codes, opening_end, previous, rule=rule,
             input_by=input_by, captured_at=now.isoformat())
+        for item in opening["opening_environment"]["items"]:
+            if item["code"] in backup_codes:
+                item["kline_endpoint"] = "eastmoney_7"
     if dry_run:
         return {"status":"dry_run","data_status":status,"events":events,"errors":errors,
                 "evaluations":evaluations,"pushed":False,"previous_trade_date":previous,**opening}
@@ -340,10 +351,16 @@ def run_index_volume(registry, *, input_by="USER", dry_run=False, state_path=DEF
                 result["quotes_checked"] = len(audit["requested_codes"])
             if fetched:
                 # 原账本及发送流程先完成；归档失败独立留痕，不触发新的请求或投递。
-                result["ohlcv_archive"] = archive_fetched(
-                    Path(report_root) / "ohlcv-5m", fetched["rows"], previous=previous, end=slots[0][1],
-                    captured_at=fetched["captured_at"], input_by=input_by.strip(),
-                    origin={"acquisition": fetched["acquisition"]})
+                for backup, folder, key in ((False, "ohlcv-5m", "ohlcv_archive"),
+                                            (True, "ohlcv-5m-eastmoney-7", "backup_ohlcv_archive")):
+                    group = {c: r for c, r in fetched["rows"].items() if (c in fetched["backup_codes"]) == backup}
+                    if group:
+                        origin = {"acquisition": fetched["acquisition"]}
+                        if backup:
+                            origin["kline_endpoint"] = "eastmoney_7"
+                        result[key] = archive_fetched(
+                            Path(report_root) / folder, group, previous=previous, end=slots[0][1],
+                            captured_at=fetched["captured_at"], input_by=input_by.strip(), origin=origin)
             end = slots[0][1]
             if end.strftime('%H:%M') >= '10:30':
                 try:

@@ -74,6 +74,23 @@ def sample(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.mark.parametrize("day", [PREV, NEXT])
+def test_backup_evidence_is_not_a_primary_reconstruction_witness(sample, day):
+    path, = (sample / str(day)).glob("*.json")
+    receipt = json.loads(path.read_bytes())
+    receipt["evaluations"][0]["kline_endpoint"] = "eastmoney_7"
+    save_state(path, receipt)
+    write(sample, DAY, hm="09:45")
+    opening = write_opening(sample, DAY)
+    receipt = json.loads(opening.read_bytes())
+    for item in receipt["opening_environment"]["items"]:
+        item["kline_endpoint"] = "eastmoney_7"
+    save_state(opening, receipt)
+    result = audit.gap_audit(sample, DAY, DAY, now=clock(NEXT, "15:06"))
+    assert result["reconstructed_checks"] == 0
+    assert result["confirmed_missed_checks"] is None  # 缺证据不等于确认没有漏报
+
+
 def test_later_receipt_confirms_historical_miss_without_rewriting_or_double_count(sample):
     write(sample, NEXT, ("90", "130"))
     saved = {p: p.read_bytes() for p in sample.rglob("*.json")}
