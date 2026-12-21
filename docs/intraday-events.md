@@ -12,7 +12,9 @@
 
 09:42 采样槽同时启动「过大阴」扫描，行情截止于 09:40 闭合且有成交的一分钟 K 线。过去 60 个开放日内，逐股在满足实体跌幅至少 5%、成交量高于前五个有效交易日均量、前一至三个交易日有收盘涨停的阴线中取实体跌幅最大的一根，同幅取最近一根。从阴线次日到昨收已有日线收盘严格越过实体上沿时，锚点失效。有效锚点只在 09:40 收盘严格越过上沿时命中。
 
-现行任务使用前一开放日校验归档和当日开盘快照，分钟复用断板反包的 Tushare 镜像及备源链。每次正式运行先存报告再推钉钉，在 `data/reports/opening-large-bearish/YYYY-MM-DD/` 保留结果、来源和发送回执。手工核查使用 `python3 scripts/tools/opening_large_bearish.py --date YYYY-MM-DD --input-by USER`，走历史分钟分支并在终端打印。正式运行由现有 LaunchAgent 传入 `--push`。
+优先读取前一开放日的宽幅震荡归档。若该批不可用且中间有休市日，仅核对开市前夜封存的同一行情日归档。日线、证券资料和 ST 名单须同批通过校验，报告注明实际采用的归档日期。两批都不可用时保留 `source_failed`，不沿用更早行情。
+
+当日使用截止前的开盘快照，分钟复用断板反包的 Tushare 镜像及备源链。每次正式运行先存报告再推钉钉，在 `data/reports/opening-large-bearish/YYYY-MM-DD/` 保留结果、来源和发送回执。手工核查使用 `scripts/project-python -B scripts/tools/opening_large_bearish.py --date YYYY-MM-DD --input-by USER`，走历史分钟分支并在终端打印。正式运行由现有 LaunchAgent 传入 `--push`。
 
 以下命令用于在仓库根目录核对单批计算或从指定日期的现有归档重建摘要。手动单批默认周期为 5 分钟，`--interval-minutes 10` 选择正式采样间隔。前台的 `--watch --samples N` 支持 1—48 轮，在午休或收盘时停止。
 

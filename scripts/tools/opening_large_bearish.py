@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import io
+import pickle
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -23,11 +25,13 @@ from services.board_break_intraday.data import EvidenceError, MarketSource, TZ, 
 from services.board_break_intraday.store import encode, lock, sha
 from services.intraday_summary.state import atomic_write_text
 from services.selection_risk import SelectionRisk
+from tools.tgb_wide_range_archive import archived_day, checked_bytes, read_receipt
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORTS = ROOT / 'data/reports'
 DESTINATION = REPORTS / 'opening-large-bearish'
 CUTOFF = '09:40'
+MIN_MARKET_ROWS = 4000
 MINUTE_SOURCES = local()
 
 
@@ -77,7 +81,7 @@ def opening_snapshot(day, cutoff):
         body = (path.parent / 'report.json').read_bytes()
         if sha(body) == digest:
             snapshot = json.loads(body)
-            if snapshot.get('trade_date') == day and snapshot['snapshot']['valid'] >= 4000:
+            if snapshot.get('trade_date') == day and snapshot['snapshot']['valid'] >= MIN_MARKET_ROWS:
                 return snapshot
     raise EvidenceError('缺少 09:40 前已核验的全市场开盘快照')
 
@@ -108,19 +112,68 @@ def find_anchors(daily, limits, days):
             .drop_duplicates('ts_code')), daily
 
 
-def screen(day, dates, snapshot, cutoff):
+def market_archive(day, days):
+    """仅核对上个开放日及开市前夜，两批均须指向同一行情日。"""
+    previous = days[-1]
+    runs = REPORTS / 'tgb-wide-range/runs'
+    eve = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    errors = []
+    for run in dict.fromkeys((previous, eve)):
+        state, actual, path, _ = archived_day(runs, run, previous, int(run == previous), int(run == eve))
+        if state not in ('collected', 'eve_verified', 'reused') or actual != previous:
+            errors.append(f'{run} 回执未通过（{state}）')
+            continue
+        folder = runs / path
+        try:
+            if not folder.resolve().is_relative_to(runs.resolve() / run):
+                raise EvidenceError('归档目录不符')
+            receipt = read_receipt(folder)
+            verified = datetime.fromisoformat(receipt['verified_at'])
+            if (receipt['market_date'] != previous or receipt['run_date'] != run
+                    or verified.tzinfo is None or verified.astimezone(TZ).date().isoformat() != run
+                    or receipt['history_calendar_complete'] != 'true'):
+                raise EvidenceError('核验时间或历史日历不符')
+            hashes = {}
+
+            def frame(name):
+                raw = checked_bytes(folder, name)
+                hashes[name] = sha(raw)
+                return pd.DataFrame(pd.read_pickle(io.BytesIO(raw)))
+
+            daily = frame('daily.pkl')
+            basic = frame('basic.pkl')
+            st = frame('stock_st.pkl')
+            count = int(receipt['market_rows'])
+            counts = daily.groupby('trade_date').ts_code.nunique()
+            if (not {'open', 'high', 'close', 'vol', 'adj_factor'} <= set(daily)
+                    or daily.trade_date.max() != previous or counts.get(previous) != count
+                    or daily.duplicated(['ts_code', 'trade_date']).any()):
+                raise EvidenceError('日线日期、行数或唯一性不符')
+            if any(counts.get(d, 0) < MIN_MARKET_ROWS for d in days):
+                raise EvidenceError('前 63 个开放日日线覆盖不足')
+            if (len(basic) < MIN_MARKET_ROWS or not basic.ts_code.is_unique or 'list_date' not in basic
+                    or st.empty or not st.ts_code.is_unique
+                    or not st.trade_date.astype(str).eq(previous.replace('-', '')).all()):
+                raise EvidenceError('证券资料或风险警示名单不符')
+            audit = {key: receipt[key] for key in ('market_date', 'run_date', 'verified_at', 'status')}
+            audit.update(archive=path, source_sha256=hashes, prior_errors=errors)
+            return daily, basic, set(st.ts_code), audit
+        except EvidenceError as exc:
+            errors.append(f'{run} {exc}')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, pickle.UnpicklingError):
+            errors.append(f'{run} 行情文件缺失或校验失败')
+    raise EvidenceError(f'前一交易日 {previous} 行情归档不可用。' + '；'.join(errors))
+
+
+def screen(day, dates, snapshot, cutoff, archive_audit=None):
     days = dates[-63:]
     previous = days[-1]
-    folder = REPORTS / 'tgb-wide-range/runs' / previous
-    manifest = dict(line.split('  ', 1)[::-1] for line in (folder / 'SHA256SUMS').read_text().splitlines())
-    daily = archived_frame(folder, 'daily.pkl', manifest)
+    daily, _, st, audit = market_archive(day, days)
+    if archive_audit is not None:
+        archive_audit.update(audit)
     daily = daily.loc[daily.trade_date.le(previous) & daily.trade_date.ge(dates[0])]
-    counts = daily.groupby('trade_date').ts_code.nunique()
-    if any(counts.get(d, 0) < 4000 for d in days):
-        raise EvidenceError('前 63 个开放日日线覆盖不足')
     limits, missing = historical_limits(days)
     anchors, daily = find_anchors(daily, limits, days)
-    st = set(archived_frame(folder, 'stock_st.pkl', manifest).ts_code)
     quotes = {row['code']: row for row in snapshot['snapshot']['raw_rows'] if row['quote_date'] == day}
     industries = snapshot['context']['sources']['industry']['mapping']
     ceilings = {}
@@ -194,13 +247,15 @@ def collect_minute(day, item, mode):
 
 def replay(day, cutoff, dates, mode):
     snapshot = opening_snapshot(day, cutoff)
-    results, missing_days, universe = screen(day, dates, snapshot, cutoff)
+    archive = {}
+    results, missing_days, universe = screen(day, dates, snapshot, cutoff, archive)
     risk = SelectionRisk(day, CUTOFF)
     results = risk.keep(results)
     pending = [item for item in results if item['status'] == 'minute_needed']
     with ThreadPoolExecutor(max_workers=6) as pool:
         minutes = {row['code']: row for row in pool.map(lambda item: collect_minute(day, item, mode), pending)}
     return dict(universe=universe, missing_limit_days=missing_days, selection_risk=risk.audit,
+                market_archive=archive,
                 items=[minutes.get(item['code'], item) for item in results])
 
 
@@ -216,6 +271,9 @@ def markdown(day, result):
             f'开盘行情覆盖 {result["universe"]} 只。分钟待核 {counts["minute_missing"]} 只，'
             f'该分钟无成交 {counts["no_trade"]} 只，历史锚点待核 {counts["anchor_unknown"]} 只，'
             f'历史涨停价缺 {len(result["missing_limit_days"])} 日。']
+    archive = result.get('market_archive')
+    if archive and archive['run_date'] != archive['market_date']:
+        body.append(f'{archive["market_date"]} 行情采用 {archive["run_date"]} 核验的前夜归档。')
     for row in result['items']:
         if row['status'] != 'hit':
             continue
@@ -282,7 +340,7 @@ def main():
         dates = lookback_dates(schedule, day)
         result = replay(day, cutoff, dates, 'live' if args.push else 'historical')
     except EvidenceError as exc:
-        result = {'error': str(exc)}
+        result = {'status': 'source_failed', 'error': str(exc)}
     except (OSError, ValueError, KeyError, AttributeError, sqlite3.Error) as exc:
         result = {'error': f'本地行情归档无法通过核验（{type(exc).__name__}）'}
     title, body = markdown(day, result)

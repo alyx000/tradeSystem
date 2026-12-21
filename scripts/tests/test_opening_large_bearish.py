@@ -38,6 +38,74 @@ def test_exactly_five_percent_is_eligible():
     assert anchors.iloc[0]['body'] == 0.05
 
 
+def seal_market(tmp_path, run, market='2026-12-18', *, status='partial', **overrides):
+    folder = tmp_path / 'tgb-wide-range/runs' / run
+    folder.mkdir(parents=True, exist_ok=True)
+    receipt = dict(run_date=run, market_date=market, status=status, candidates=0, market_rows=1,
+                   calendar_today=int(run == market), calendar_next_day=int(run != '2026-12-18'),
+                   verified_at=f'{run}T20:00:00+08:00', history_calendar_complete='true')
+    receipt.update(overrides)
+    (folder / 'verification.txt').write_text(''.join(f'{k}={v}\n' for k, v in receipt.items()))
+    (folder / 'report.md').write_text(status)
+    if status != 'source_failed':
+        (folder / 'candidates.csv').write_text('code,name\n')
+        pd.DataFrame({'ts_code': [CODE], 'trade_date': [market], 'open': 10., 'high': 10.,
+                      'close': 10., 'vol': 100., 'adj_factor': 1.}).to_pickle(folder / 'daily.pkl')
+        pd.DataFrame({'ts_code': [CODE], 'list_date': ['20190101']}).to_pickle(folder / 'basic.pkl')
+        pd.DataFrame({'ts_code': ['000001.SZ'], 'trade_date': [market.replace('-', '')]}).to_pickle(
+            folder / 'stock_st.pkl')
+    (folder / 'SHA256SUMS').write_text(''.join(
+        f'{scan.sha(path.read_bytes())}  {path.name}\n' for path in folder.iterdir() if path.name != 'SHA256SUMS'))
+    return folder
+
+
+def test_sealed_eve_recovery_only_when_previous_market_archive_unusable(tmp_path, monkeypatch):
+    monkeypatch.setattr(scan, 'REPORTS', tmp_path)
+    monkeypatch.setattr(scan, 'MIN_MARKET_ROWS', 1)
+    friday = seal_market(tmp_path, '2026-12-18', status='source_failed')
+    seal_market(tmp_path, '2026-12-20')
+    daily, _, _, audit = scan.market_archive('2026-12-21', ['2026-12-18'])
+    assert daily.trade_date.tolist() == ['2026-12-18']
+    assert audit['run_date'] == '2026-12-20' and audit['market_date'] == '2026-12-18'
+    assert audit['status'] == 'partial' and not (friday / 'daily.pkl').exists()
+    assert 'source_failed' in audit['prior_errors'][0]
+    result = dict(market_archive=audit, items=[], universe=1, missing_limit_days=[])
+    assert '2026-12-18 行情采用 2026-12-20' in scan.markdown('2026-12-21', result)[1]
+    seal_market(tmp_path, '2026-12-18')
+    assert scan.market_archive('2026-12-21', ['2026-12-18'])[-1]['run_date'] == '2026-12-18'
+    (friday / 'daily.pkl').unlink()
+    assert scan.market_archive('2026-12-21', ['2026-12-18'])[-1]['run_date'] == '2026-12-20'
+    with pytest.raises(scan.EvidenceError, match='日线覆盖不足'):
+        scan.market_archive('2026-12-21', ['2026-12-17', '2026-12-18'])
+
+
+def test_adjacent_open_days_read_one_archive_with_both_calendar_flags(tmp_path, monkeypatch):
+    monkeypatch.setattr(scan, 'REPORTS', tmp_path)
+    monkeypatch.setattr(scan, 'MIN_MARKET_ROWS', 1)
+    seal_market(tmp_path, '2026-12-17', market='2026-12-17')
+    audit = scan.market_archive('2026-12-18', ['2026-12-17'])[-1]
+    assert audit['run_date'] == audit['market_date'] == '2026-12-17'
+    assert not audit['prior_errors']
+
+
+@pytest.mark.parametrize('edits,broken', [
+    ({'market': '2026-12-17'}, None), ({'verified_at': '2026-12-21T10:00:00+08:00'}, None),
+    ({'calendar_today': 1}, None), ({'calendar_next_day': 0}, None),
+    ({'market_rows': 2}, None), ({'history_calendar_complete': 'false'}, None),
+    ({}, 'daily.pkl'), ({}, 'basic.pkl'), ({}, 'stock_st.pkl'), ({}, 'verification.txt'),
+])
+def test_reject_unverified_or_wrong_market_and_never_look_ahead(tmp_path, monkeypatch, edits, broken):
+    monkeypatch.setattr(scan, 'REPORTS', tmp_path)
+    monkeypatch.setattr(scan, 'MIN_MARKET_ROWS', 1)
+    seal_market(tmp_path, '2026-12-17', market='2026-12-17')
+    seal_market(tmp_path, '2026-12-21')
+    folder = seal_market(tmp_path, '2026-12-20', **edits)
+    if broken:
+        (folder / broken).write_bytes(b'changed')
+    with pytest.raises(scan.EvidenceError, match='2026-12-18'):
+        scan.market_archive('2026-12-21', ['2026-12-18'])
+
+
 def test_missing_calendar_day_is_not_silently_skipped():
     calendar = pd.date_range(end=DAY, periods=110)
     schedule = {'dates': {day.strftime('%Y-%m-%d'): int(day.weekday() < 5) for day in calendar}}
