@@ -772,6 +772,73 @@ def test_round2_cross_source_rerun_fee_match_account_binding_and_dup_page(
     assert res_dup["status"] == "pagination_duplicate_page"
 
 
+def _import_price_sample(conn, tmp_path, name, trades, *, dry_run=False):
+    records = [
+        {
+            "stockCode": "000001", "stockName": "测试股", "opName": "卖出",
+            "entryDate": "2026-12-02", "entryPrice": price, "entryCount": str(shares),
+            "entryMoney": f"{float(price) * shares:.4f}", "feeTotal": str(fees),
+        }
+        for price, shares, fees in trades
+    ]
+    path = _write_tzzb_snapshot(tmp_path, name, records)
+    raw, meta = parse_file(path)
+    rows, errors = normalize_rows(raw, source_file=str(path), source_format=meta["source_format"])
+    assert not errors and len(rows) == len(records)
+    return import_executions(
+        conn, rows, source_file=str(path), source_format=meta["source_format"],
+        input_by="test", account_id="default", dry_run=dry_run,
+        report_root=tmp_path / "reports", archive_root=tmp_path / "archives",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+
+
+@pytest.mark.parametrize("first, second, expected_voids", [
+    ("10.0000", "10.0000", 0),
+    ("10.0002", "10.0002", 0),
+    ("10.0000", "10.0002", 0),
+    ("10.0001", "10.0001", 2),
+    ("10.00009", "10.00011", 2),
+])
+def test_tzzb_price_slot_guards_split_replacement(db_conn, tmp_path, first, second, expected_voids):
+    pending = [(first, 100, 0), (second, 200, 0)]
+    settled = [("10.0001", 300, 1)]
+    assert len(_import_price_sample(db_conn, tmp_path, "pending.json", pending).inserted) == 2
+    db_conn.execute("UPDATE broker_executions SET thesis_id = 17")
+    db_conn.commit()
+
+    preview = _import_price_sample(db_conn, tmp_path, "preview.json", settled, dry_run=True)
+    assert preview.voided_execution_rows == expected_voids
+    assert db_conn.execute("SELECT COUNT(*) FROM broker_executions WHERE is_void = 0").fetchone()[0] == 2
+    applied = _import_price_sample(db_conn, tmp_path, "settled.json", settled)
+    assert applied.voided_execution_rows == expected_voids
+    again = _import_price_sample(db_conn, tmp_path, "again.json", settled)
+    assert not again.inserted and again.voided_execution_rows == 0
+    rows = db_conn.execute("SELECT is_void, thesis_id FROM broker_executions ORDER BY id").fetchall()
+    assert len(rows) == 3 and sum(row["is_void"] for row in rows) == expected_voids
+    assert rows[-1]["is_void"] == 0 and rows[-1]["thesis_id"] == (17 if expected_voids else None)
+
+
+def test_tzzb_price_slot_keeps_adjacent_fee_buckets_unique(db_conn, tmp_path):
+    pending = [("10.0000", 100, 0), ("10.0001", 100, 0)]
+    assert len(_import_price_sample(db_conn, tmp_path, "pending.json", pending).inserted) == 2
+    result = _import_price_sample(db_conn, tmp_path, "fees.json", [("10.0001", 100, 1)])
+    assert len(result.updated) == 1 and not result.conflicts
+    rows = db_conn.execute("SELECT total_fees FROM broker_executions ORDER BY price").fetchall()
+    assert [row[0] for row in rows] == [0, 1]
+
+
+def test_tzzb_price_slot_excludes_neighbor_from_thesis_inheritance(db_conn, tmp_path):
+    pending = [("10.0001", 100, 0), ("10.0001", 200, 0), ("10.0002", 400, 0)]
+    assert len(_import_price_sample(db_conn, tmp_path, "pending.json", pending).inserted) == 3
+    db_conn.execute("UPDATE broker_executions SET thesis_id = CASE shares WHEN 400 THEN 23 ELSE 17 END")
+    db_conn.commit()
+    result = _import_price_sample(db_conn, tmp_path, "settled.json", [("10.0001", 300, 1)])
+    assert result.voided_execution_rows == 2
+    active = db_conn.execute("SELECT shares, thesis_id FROM broker_executions WHERE is_void = 0 ORDER BY shares")
+    assert [tuple(row) for row in active] == [(300, 17), (400, 23)]
+
+
 def test_tzzb_pending_splits_superseded_by_settled_aggregate(
     db_conn: sqlite3.Connection, tmp_path: Path,
 ) -> None:
