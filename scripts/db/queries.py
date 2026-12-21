@@ -2098,6 +2098,11 @@ def list_cross_source_executions(
     return _broker_rows_to_list(cur, cur.fetchall())
 
 
+def _tzzb_price_key(price: float) -> int:
+    """与 TZZB 归一化和导入批次使用相同的四位小数价格键，避免相邻价格被浮点差值合并。"""
+    return int(round(price * 10000))
+
+
 def count_active_tzzb_bucket_rows(
     conn: sqlite3.Connection,
     account_id: str,
@@ -2108,21 +2113,21 @@ def count_active_tzzb_bucket_rows(
     price: float,
 ) -> int:
     """统计库内同 (account, date, code, dir, shares, price) 的有效 TZZB 行数。"""
-    row = conn.execute(
+    rows = conn.execute(
         """
-        SELECT COUNT(*) FROM broker_executions
+        SELECT price FROM broker_executions
         WHERE account_id = ?
           AND biz_date = ?
           AND stock_code = ?
           AND direction = ?
           AND shares = ?
-          AND ABS(price - ?) < 1e-4
           AND source_format = 'tzzb-json'
           AND COALESCE(is_void, 0) = 0
         """,
-        (account_id, biz_date, stock_code, direction, shares, price),
-    ).fetchone()
-    return int(row[0] or 0) if row else 0
+        (account_id, biz_date, stock_code, direction, shares),
+    )
+    price_key = _tzzb_price_key(price)
+    return sum(_tzzb_price_key(row[0]) == price_key for row in rows)
 
 
 def list_active_tzzb_slot_rows(
@@ -2142,15 +2147,15 @@ def list_active_tzzb_slot_rows(
           AND biz_date = ?
           AND stock_code = ?
           AND direction = ?
-          AND ABS(price - ?) < 1e-4
           AND COALESCE(broker_code, '') = COALESCE(?, '')
           AND source_format = 'tzzb-json'
           AND COALESCE(is_void, 0) = 0
         ORDER BY id ASC
         """,
-        (account_id, biz_date, stock_code, direction, price, broker_code),
+        (account_id, biz_date, stock_code, direction, broker_code),
     )
-    return _broker_rows_to_list(cur, cur.fetchall())
+    price_key = _tzzb_price_key(price)
+    return [row for row in _broker_rows_to_list(cur, cur.fetchall()) if _tzzb_price_key(row["price"]) == price_key]
 
 
 def inherit_broker_execution_thesis_id(
