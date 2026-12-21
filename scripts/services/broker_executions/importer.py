@@ -149,13 +149,20 @@ def import_executions(
 
     # 统计本批次内 TZZB 各 (account, date, code, dir, shares, price) 桶大小，
     # 仅严格唯一（桶大小==1）时才允许 T+0→T+1 自动补写清算费用，避免等量拆单重排重复计费。
+    # 同时统计各 (account, date, code, dir, price, broker_code) 槽位中的已清算汇总单数量，
+    # 用于严格识别 TZZB T+0 未清算拆单 → T+1 已清算汇总单的同源受控替换。
     batch_tzzb_bucket_sizes: dict[tuple[str, str, str, str, int, int], int] = {}
+    batch_tzzb_slot_settled_sizes: dict[tuple[str, str, str, str, int, str], int] = {}
     for row in rows_to_process:
         if row.source_format == "tzzb-json":
             bkey = _tzzb_bucket_key(row)
             batch_tzzb_bucket_sizes[bkey] = batch_tzzb_bucket_sizes.get(bkey, 0) + 1
+            if _is_tzzb_settled_aggregate_candidate(row):
+                skey = _tzzb_slot_key(row)
+                batch_tzzb_slot_settled_sizes[skey] = batch_tzzb_slot_settled_sizes.get(skey, 0) + 1
 
     consumed_cross_source_ids: set[int] = set()
+    skip_auto_link_ids: set[int] = set()
     superseded_voided = 0
 
     try:
@@ -241,7 +248,23 @@ def import_executions(
                             )
                         )
                         continue
-                    queries.insert_broker_execution(conn, **_row_to_insert_dict(row))
+                    pending_splits = _find_superseded_tzzb_pending_splits(
+                        conn,
+                        row,
+                        existing_aggregate_id=None,
+                        batch_tzzb_bucket_sizes=batch_tzzb_bucket_sizes,
+                        batch_tzzb_slot_settled_sizes=batch_tzzb_slot_settled_sizes,
+                    )
+                    new_exec_id = queries.insert_broker_execution(conn, **_row_to_insert_dict(row))
+                    if pending_splits:
+                        voided_cnt, thesis_conflict = _apply_tzzb_pending_split_supersede(
+                            conn,
+                            target_execution_id=new_exec_id,
+                            pending_splits=pending_splits,
+                        )
+                        superseded_voided += voided_cnt
+                        if thesis_conflict:
+                            skip_auto_link_ids.add(new_exec_id)
                     report.inserted.append(summary)
             else:
                 # 若命中此前已被券商 TSV 替代作废的 TZZB 行，需同步消耗对应的 1 个 TSV 配额，
@@ -307,6 +330,24 @@ def import_executions(
                     else:
                         report.conflicts.append(ConflictRow(summary=summary, diffs=diffs))
                 else:
+                    if (
+                        row.source_format == "tzzb-json"
+                        and int(existing.get("is_void") or 0) == 0
+                    ):
+                        pending_splits = _find_superseded_tzzb_pending_splits(
+                            conn,
+                            row,
+                            existing_aggregate_id=int(existing["id"]),
+                            batch_tzzb_bucket_sizes=batch_tzzb_bucket_sizes,
+                            batch_tzzb_slot_settled_sizes=batch_tzzb_slot_settled_sizes,
+                        )
+                        if pending_splits:
+                            voided_cnt, _ = _apply_tzzb_pending_split_supersede(
+                                conn,
+                                target_execution_id=int(existing["id"]),
+                                pending_splits=pending_splits,
+                            )
+                            superseded_voided += voided_cnt
                     report.skipped.append(summary)
             if row._dedupe_mode == "degraded":
                 report.degraded.append(summary)
@@ -316,7 +357,9 @@ def import_executions(
         # 不会污染。
         if thesis_lifecycle_module is not None and rows_to_process:
             thesis_lifecycle_module.link_thesis_to_executions(
-                conn, import_run_id=import_run_id,
+                conn,
+                import_run_id=import_run_id,
+                exclude_ids=skip_auto_link_ids or None,
             )
             from services.broker_executions.repair import void_semantic_duplicates  # noqa: WPS433
             report.voided_execution_rows = superseded_voided + void_semantic_duplicates(
@@ -437,6 +480,127 @@ def _tzzb_bucket_key(row: NormalizedRow) -> tuple[str, str, str, str, int, int]:
         row.shares,
         int(round(row.price * 10000)),
     )
+
+
+def _tzzb_slot_key(row: NormalizedRow) -> tuple[str, str, str, str, int, str]:
+    return (
+        row.account_id,
+        row.biz_date,
+        row.stock_code,
+        row.direction,
+        int(round(row.price * 10000)),
+        row.broker_code or "",
+    )
+
+
+def _is_tzzb_settled_aggregate_candidate(row: NormalizedRow) -> bool:
+    return (
+        row.source_format == "tzzb-json"
+        and row.exec_time is None
+        and row.total_fees > 0.0
+        and "tzzb_fee_settled=1" in (row.notes or "")
+    )
+
+
+def _find_superseded_tzzb_pending_splits(
+    conn: sqlite3.Connection,
+    row: NormalizedRow,
+    *,
+    existing_aggregate_id: int | None,
+    batch_tzzb_bucket_sizes: dict[tuple[str, str, str, str, int, int], int],
+    batch_tzzb_slot_settled_sizes: dict[tuple[str, str, str, str, int, str], int],
+) -> list[dict[str, Any]]:
+    """严格识别同源 TZZB 的 T+0 未清算拆单 → T+1 已清算汇总单替代关系。
+
+    所有条件必须同时满足才返回待作废拆单列表，否则返回空列表：
+    1. 入库/重导行必须是无 exec_time、total_fees > 0、带 tzzb_fee_settled=1 的 TZZB 行；
+    2. 本批次同 (account, date, code, dir, price, broker_code) 槽位恰有 1 笔该已清算候选；
+    3. 库内该槽位有效 TZZB 行中，除本汇总单外（新插入为 0 笔、重导为恰 1 笔且 id 匹配），
+       其余行均为 exec_time 为空、total_fees == 0 且带 tzzb_fee_pending=1 的拆单（至少 2 笔）；
+    4. 待作废拆单股数之和严格等于汇总单股数，且这些拆单的 bucket 均未再出现在本批次内。
+    """
+    if not _is_tzzb_settled_aggregate_candidate(row):
+        return []
+    if batch_tzzb_slot_settled_sizes.get(_tzzb_slot_key(row), 0) != 1:
+        return []
+
+    slot_rows = queries.list_active_tzzb_slot_rows(
+        conn,
+        row.account_id,
+        row.biz_date,
+        row.stock_code,
+        row.direction,
+        row.price,
+        row.broker_code,
+    )
+    pending_rows: list[dict[str, Any]] = []
+    other_rows: list[dict[str, Any]] = []
+    for item in slot_rows:
+        is_pending = (
+            item.get("exec_time") is None
+            and abs(float(item.get("total_fees") or 0.0)) < 1e-9
+            and "tzzb_fee_pending=1" in str(item.get("notes") or "")
+        )
+        if is_pending:
+            pending_rows.append(item)
+        else:
+            other_rows.append(item)
+
+    if len(pending_rows) < 2:
+        return []
+    if existing_aggregate_id is None:
+        if other_rows:
+            return []
+    else:
+        if len(other_rows) != 1 or int(other_rows[0]["id"]) != existing_aggregate_id:
+            return []
+
+    if sum(int(item.get("shares") or 0) for item in pending_rows) != row.shares:
+        return []
+
+    price_key = int(round(row.price * 10000))
+    for item in pending_rows:
+        split_bucket = (
+            row.account_id,
+            row.biz_date,
+            row.stock_code,
+            row.direction,
+            int(item.get("shares") or 0),
+            price_key,
+        )
+        if batch_tzzb_bucket_sizes.get(split_bucket, 0) > 0:
+            return []
+    return pending_rows
+
+
+def _apply_tzzb_pending_split_supersede(
+    conn: sqlite3.Connection,
+    *,
+    target_execution_id: int,
+    pending_splits: list[dict[str, Any]],
+) -> tuple[int, bool]:
+    """作废被 T+1 汇总单替代的 T+0 未清算拆单，并在拆单共享唯一 thesis_id 时继承给汇总单。
+
+    返回 (作废行数, 是否存在拆单 thesis_id 冲突)；冲突时调用方不得让 link_thesis_to_executions 自动猜测回填。
+    """
+    thesis_ids = {
+        int(item["thesis_id"])
+        for item in pending_splits
+        if item.get("thesis_id") is not None
+    }
+    thesis_conflict = len(thesis_ids) > 1
+    if len(thesis_ids) == 1:
+        queries.inherit_broker_execution_thesis_id(
+            conn, target_execution_id, next(iter(thesis_ids)),
+        )
+    voided = 0
+    for item in pending_splits:
+        voided += queries.void_broker_execution(
+            conn,
+            int(item["id"]),
+            "superseded_by_tzzb_settled_aggregate",
+        )
+    return voided, thesis_conflict
 
 
 def _is_tzzb_fee_settlement_update(

@@ -771,3 +771,337 @@ def test_round2_cross_source_rerun_fee_match_account_binding_and_dup_page(
     res_dup = fetch_tzzb_bundle(date(2026, 12, 1), date(2026, 12, 9), query_fn=_dup_page_query)
     assert res_dup["status"] == "pagination_duplicate_page"
 
+
+def test_tzzb_pending_splits_superseded_by_settled_aggregate(
+    db_conn: sqlite3.Connection, tmp_path: Path,
+) -> None:
+    """T+0 未清算拆单（139+61）在 T+1 合并为已清算汇总单（200）时受控作废并继承唯一 thesis_id。"""
+    split_1 = {
+        "stockCode": "688030",
+        "stockName": "山石网科",
+        "entryPrice": "20.290",
+        "entryCount": "139",
+        "entryMoney": "2820.31",
+        "entryDate": "2026-12-18",
+        "opName": "卖出",
+        "feeTotal": "0.00",
+    }
+    split_2 = dict(split_1, entryCount="61", entryMoney="1237.69")
+    agg_settled = dict(split_1, entryCount="200", entryMoney="4058.00", feeTotal="7.07")
+
+    snap_t0 = _write_tzzb_snapshot(tmp_path, "t0_splits.json", [split_1, split_2])
+    r0, m0 = parse_file(snap_t0)
+    n0, _ = normalize_rows(r0, source_file=str(snap_t0), source_format=m0["source_format"])
+    rep0 = import_executions(
+        db_conn, n0, source_file=str(snap_t0), source_format=m0["source_format"],
+        input_by="launchd", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert len(rep0.inserted) == 2
+    db_conn.execute("UPDATE broker_executions SET thesis_id = 72 WHERE stock_code = '688030'")
+    db_conn.commit()
+
+    # dry-run 必须预演报告作废 2 行且完整回滚
+    snap_t1 = _write_tzzb_snapshot(tmp_path, "t1_agg.json", [agg_settled])
+    r1, m1 = parse_file(snap_t1)
+    n1, _ = normalize_rows(r1, source_file=str(snap_t1), source_format=m1["source_format"])
+    rep_dry = import_executions(
+        db_conn, n1, source_file=str(snap_t1), source_format=m1["source_format"],
+        input_by="USER", account_id="default", dry_run=True,
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert rep_dry.voided_execution_rows == 2
+    active_after_dry = db_conn.execute(
+        "SELECT COUNT(*) FROM broker_executions WHERE stock_code='688030' AND COALESCE(is_void,0)=0"
+    ).fetchone()[0]
+    assert active_after_dry == 2
+
+    # 实写：插入 200 汇总单，作废 139/61 拆单，继承 thesis_id=72
+    n1_real, _ = normalize_rows(r1, source_file=str(snap_t1), source_format=m1["source_format"])
+    rep_real = import_executions(
+        db_conn, n1_real, source_file=str(snap_t1), source_format=m1["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert len(rep_real.inserted) == 1
+    assert rep_real.voided_execution_rows == 2
+    active_rows = db_conn.execute(
+        "SELECT shares, total_fees, thesis_id FROM broker_executions WHERE stock_code='688030' AND COALESCE(is_void,0)=0"
+    ).fetchall()
+    assert [(r["shares"], r["total_fees"], r["thesis_id"]) for r in active_rows] == [(200, 7.07, 72)]
+    voided_reasons = [
+        r["void_reason"]
+        for r in db_conn.execute(
+            "SELECT void_reason FROM broker_executions WHERE stock_code='688030' AND COALESCE(is_void,0)=1"
+        ).fetchall()
+    ]
+    assert voided_reasons == ["superseded_by_tzzb_settled_aggregate"] * 2
+
+    # 重复导入完全幂等
+    n1_again, _ = normalize_rows(r1, source_file=str(snap_t1), source_format=m1["source_format"])
+    rep_again = import_executions(
+        db_conn, n1_again, source_file=str(snap_t1), source_format=m1["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert len(rep_again.inserted) == 0
+    assert rep_again.voided_execution_rows == 0
+
+
+def test_tzzb_existing_settled_aggregate_reconciles_old_splits_and_guards(
+    db_conn: sqlite3.Connection, tmp_path: Path,
+) -> None:
+    """已并存的 T+0 拆单 + T+1 汇总单重导时可补作废并继承 thesis_id；异常边界一律拒作废。"""
+    base = {
+        "stockCode": "688030",
+        "stockName": "山石网科",
+        "entryPrice": "20.290",
+        "entryDate": "2026-12-18",
+        "opName": "卖出",
+    }
+    split_1 = dict(base, entryCount="139", entryMoney="2820.31", feeTotal="0.00")
+    split_2 = dict(base, entryCount="61", entryMoney="1237.69", feeTotal="0.00")
+    agg = dict(base, entryCount="200", entryMoney="4058.00", feeTotal="7.07")
+
+    # 模拟旧版 importer 已将 139、61、200 全部写入且 200.thesis_id IS NULL
+    snap_old_all = _write_tzzb_snapshot(tmp_path, "all_three.json", [split_1, split_2, agg])
+    ro, mo = parse_file(snap_old_all)
+    no, _ = normalize_rows(ro, source_file=str(snap_old_all), source_format=mo["source_format"])
+    rep_old = import_executions(
+        db_conn, no, source_file=str(snap_old_all), source_format=mo["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    # 拆单仍出现在同一批内 -> 必须拒绝作废
+    assert len(rep_old.inserted) == 3
+    assert rep_old.voided_execution_rows == 0
+    db_conn.execute("UPDATE broker_executions SET thesis_id = 72 WHERE shares IN (139, 61)")
+    db_conn.commit()
+
+    # 仅包含已清算汇总单的快照重导：dry-run 必须回滚作废与 thesis_id 继承
+    snap_agg = _write_tzzb_snapshot(tmp_path, "agg_only.json", [agg])
+    ra, ma = parse_file(snap_agg)
+    na_dry, _ = normalize_rows(ra, source_file=str(snap_agg), source_format=ma["source_format"])
+    rep_dry = import_executions(
+        db_conn, na_dry, source_file=str(snap_agg), source_format=ma["source_format"],
+        input_by="USER", account_id="default", dry_run=True,
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert rep_dry.voided_execution_rows == 2
+    assert db_conn.execute(
+        "SELECT COUNT(*) FROM broker_executions WHERE stock_code='688030' AND COALESCE(is_void,0)=0"
+    ).fetchone()[0] == 3
+    assert db_conn.execute(
+        "SELECT thesis_id FROM broker_executions WHERE stock_code='688030' AND shares=200"
+    ).fetchone()[0] is None
+
+    # 仅包含已清算汇总单的快照实写重导 -> 补作废 139/61 并为 200 继承 thesis_id=72
+    na, _ = normalize_rows(ra, source_file=str(snap_agg), source_format=ma["source_format"])
+    rep_fix = import_executions(
+        db_conn, na, source_file=str(snap_agg), source_format=ma["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert len(rep_fix.skipped) == 1
+    assert rep_fix.voided_execution_rows == 2
+    active = db_conn.execute(
+        "SELECT shares, total_fees, thesis_id FROM broker_executions WHERE stock_code='688030' AND COALESCE(is_void,0)=0"
+    ).fetchall()
+    assert [(r["shares"], r["total_fees"], r["thesis_id"]) for r in active] == [(200, 7.07, 72)]
+
+
+def test_tzzb_split_supersede_refuses_mismatch_extra_pending_and_conflicting_thesis(
+    db_conn: sqlite3.Connection, tmp_path: Path,
+) -> None:
+    """负向边界：股数不等、额外 pending/非 pending、双 settled、现有 thesis_id 不被覆盖、冲突时跳过 open thesis 自动绑定。"""
+    base = {
+        "stockCode": "688111",
+        "stockName": "测试股A",
+        "entryPrice": "10.000",
+        "entryDate": "2026-12-18",
+        "opName": "卖出",
+    }
+    # Case 1: 139 + 60 != 200 -> 不作废
+    snap1 = _write_tzzb_snapshot(
+        tmp_path, "mismatch.json",
+        [dict(base, entryCount="139", entryMoney="1390", feeTotal="0"),
+         dict(base, entryCount="60", entryMoney="600", feeTotal="0")],
+    )
+    r1, m1 = parse_file(snap1)
+    n1, _ = normalize_rows(r1, source_file=str(snap1), source_format=m1["source_format"])
+    import_executions(
+        db_conn, n1, source_file=str(snap1), source_format=m1["source_format"],
+        input_by="launchd", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    snap1_agg = _write_tzzb_snapshot(
+        tmp_path, "mismatch_agg.json",
+        [dict(base, entryCount="200", entryMoney="2000", feeTotal="5.0")],
+    )
+    r1a, m1a = parse_file(snap1_agg)
+    n1a, _ = normalize_rows(r1a, source_file=str(snap1_agg), source_format=m1a["source_format"])
+    rep1 = import_executions(
+        db_conn, n1a, source_file=str(snap1_agg), source_format=m1a["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert rep1.voided_execution_rows == 0
+
+    # Case 2: 股数相等但拆分行 thesis_id 冲突 (11 vs 12)，且存在 open trade_thesis -> 作废拆单但汇总单 thesis_id 仍保持 NULL
+    base2 = dict(base, stockCode="688222", stockName="测试股B")
+    db_conn.execute(
+        """
+        INSERT INTO trade_thesis (
+            stock_code, stock_name, account_id, opened_at, status,
+            entry_reason, failure_condition, trade_mode, market_region,
+            sector, planned_position_pct, input_by
+        ) VALUES ('688222', '测试股B', 'default', '2026-12-18', 'open',
+                  'reason', 'fail', 'trend', 'a-share', '半导体', 0.1, 'USER')
+        """
+    )
+    db_conn.commit()
+    snap2 = _write_tzzb_snapshot(
+        tmp_path, "conflict_thesis.json",
+        [dict(base2, entryCount="100", entryMoney="1000", feeTotal="0"),
+         dict(base2, entryCount="50", entryMoney="500", feeTotal="0")],
+    )
+    r2, m2 = parse_file(snap2)
+    n2, _ = normalize_rows(r2, source_file=str(snap2), source_format=m2["source_format"])
+    import_executions(
+        db_conn, n2, source_file=str(snap2), source_format=m2["source_format"],
+        input_by="launchd", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    ids = [
+        r[0]
+        for r in db_conn.execute(
+            "SELECT id FROM broker_executions WHERE stock_code='688222' ORDER BY id ASC"
+        ).fetchall()
+    ]
+    db_conn.execute("UPDATE broker_executions SET thesis_id = 11 WHERE id = ?", (ids[0],))
+    db_conn.execute("UPDATE broker_executions SET thesis_id = 12 WHERE id = ?", (ids[1],))
+    db_conn.commit()
+    snap2_agg = _write_tzzb_snapshot(
+        tmp_path, "conflict_thesis_agg.json",
+        [dict(base2, entryCount="150", entryMoney="1500", feeTotal="5.0")],
+    )
+    r2a, m2a = parse_file(snap2_agg)
+    n2a, _ = normalize_rows(r2a, source_file=str(snap2_agg), source_format=m2a["source_format"])
+    rep2 = import_executions(
+        db_conn, n2a, source_file=str(snap2_agg), source_format=m2a["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert rep2.voided_execution_rows == 2
+    row_agg = db_conn.execute(
+        "SELECT shares, thesis_id FROM broker_executions WHERE stock_code='688222' AND COALESCE(is_void,0)=0"
+    ).fetchone()
+    assert (row_agg["shares"], row_agg["thesis_id"]) == (150, None)
+
+    # Case 3: 同槽位多出 1 笔 pending (100+100+50) -> 拒作废；同批出现 2 笔 settled 汇总候选 -> 拒作废
+    base3 = dict(base, stockCode="688333", stockName="测试股C")
+    snap3 = _write_tzzb_snapshot(
+        tmp_path, "extra_pending.json",
+        [dict(base3, entryCount="100", entryMoney="1000", feeTotal="0"),
+         dict(base3, entryCount="100", entryMoney="1000", feeTotal="0"),
+         dict(base3, entryCount="50", entryMoney="500", feeTotal="0")],
+    )
+    r3, m3 = parse_file(snap3)
+    n3, _ = normalize_rows(r3, source_file=str(snap3), source_format=m3["source_format"])
+    import_executions(
+        db_conn, n3, source_file=str(snap3), source_format=m3["source_format"],
+        input_by="launchd", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    snap3_two_settled = _write_tzzb_snapshot(
+        tmp_path, "two_settled.json",
+        [dict(base3, entryCount="200", entryMoney="2000", feeTotal="5.0"),
+         dict(base3, entryCount="50", entryMoney="500", feeTotal="2.0")],
+    )
+    r3s, m3s = parse_file(snap3_two_settled)
+    n3s, _ = normalize_rows(r3s, source_file=str(snap3_two_settled), source_format=m3s["source_format"])
+    rep3 = import_executions(
+        db_conn, n3s, source_file=str(snap3_two_settled), source_format=m3s["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert rep3.voided_execution_rows == 0
+
+    # Case 4: 重导已并存汇总单且已有非空 thesis_id=99 -> 不覆盖原 thesis_id，仍补作废拆单
+    base4 = dict(base, stockCode="688444", stockName="测试股D")
+    snap4_all = _write_tzzb_snapshot(
+        tmp_path, "keep_thesis_all.json",
+        [dict(base4, entryCount="100", entryMoney="1000", feeTotal="0"),
+         dict(base4, entryCount="50", entryMoney="500", feeTotal="0"),
+         dict(base4, entryCount="150", entryMoney="1500", feeTotal="5.0")],
+    )
+    r4, m4 = parse_file(snap4_all)
+    n4, _ = normalize_rows(r4, source_file=str(snap4_all), source_format=m4["source_format"])
+    import_executions(
+        db_conn, n4, source_file=str(snap4_all), source_format=m4["source_format"],
+        input_by="launchd", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    db_conn.execute("UPDATE broker_executions SET thesis_id = 72 WHERE stock_code='688444' AND shares IN (100, 50)")
+    db_conn.execute("UPDATE broker_executions SET thesis_id = 99 WHERE stock_code='688444' AND shares = 150")
+    db_conn.commit()
+    snap4_agg = _write_tzzb_snapshot(
+        tmp_path, "keep_thesis_agg.json",
+        [dict(base4, entryCount="150", entryMoney="1500", feeTotal="5.0")],
+    )
+    r4a, m4a = parse_file(snap4_agg)
+    n4a, _ = normalize_rows(r4a, source_file=str(snap4_agg), source_format=m4a["source_format"])
+    rep4 = import_executions(
+        db_conn, n4a, source_file=str(snap4_agg), source_format=m4a["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert rep4.voided_execution_rows == 2
+    row4 = db_conn.execute(
+        "SELECT thesis_id FROM broker_executions WHERE stock_code='688444' AND COALESCE(is_void,0)=0"
+    ).fetchone()
+    assert row4["thesis_id"] == 99
+
+    # Case 5: 仅有 1 笔 pending 拆单时（len < 2）不触发拆单替代
+    base5 = dict(base, stockCode="688555", stockName="测试股E")
+    snap5 = _write_tzzb_snapshot(
+        tmp_path, "single_pending.json",
+        [dict(base5, entryCount="100", entryMoney="1000", feeTotal="0")],
+    )
+    r5, m5 = parse_file(snap5)
+    n5, _ = normalize_rows(r5, source_file=str(snap5), source_format=m5["source_format"])
+    import_executions(
+        db_conn, n5, source_file=str(snap5), source_format=m5["source_format"],
+        input_by="launchd", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    snap5_agg = _write_tzzb_snapshot(
+        tmp_path, "single_pending_agg.json",
+        [dict(base5, entryCount="100", entryMoney="1000", feeTotal="5.0")],
+    )
+    r5a, m5a = parse_file(snap5_agg)
+    n5a, _ = normalize_rows(r5a, source_file=str(snap5_agg), source_format=m5a["source_format"])
+    rep5 = import_executions(
+        db_conn, n5a, source_file=str(snap5_agg), source_format=m5a["source_format"],
+        input_by="USER", account_id="default",
+        report_root=tmp_path / "r", archive_root=tmp_path / "a",
+        enforce_strict_thesis=True, allow_orphan_buy=True,
+    )
+    assert rep5.voided_execution_rows == 0
+    assert len(rep5.updated) == 1

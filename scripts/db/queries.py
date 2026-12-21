@@ -2125,6 +2125,53 @@ def count_active_tzzb_bucket_rows(
     return int(row[0] or 0) if row else 0
 
 
+def list_active_tzzb_slot_rows(
+    conn: sqlite3.Connection,
+    account_id: str,
+    biz_date: str,
+    stock_code: str,
+    direction: str,
+    price: float,
+    broker_code: str | None,
+) -> list[dict]:
+    """查询库内同 (account, date, code, dir, price, broker_code) 槽位的有效 TZZB 行。"""
+    cur = conn.execute(
+        """
+        SELECT * FROM broker_executions
+        WHERE account_id = ?
+          AND biz_date = ?
+          AND stock_code = ?
+          AND direction = ?
+          AND ABS(price - ?) < 1e-4
+          AND COALESCE(broker_code, '') = COALESCE(?, '')
+          AND source_format = 'tzzb-json'
+          AND COALESCE(is_void, 0) = 0
+        ORDER BY id ASC
+        """,
+        (account_id, biz_date, stock_code, direction, price, broker_code),
+    )
+    return _broker_rows_to_list(cur, cur.fetchall())
+
+
+def inherit_broker_execution_thesis_id(
+    conn: sqlite3.Connection,
+    execution_id: int,
+    thesis_id: int,
+) -> int:
+    """仅在目标有效流水 thesis_id 为空时继承原拆单的唯一 thesis_id。"""
+    cur = conn.execute(
+        """
+        UPDATE broker_executions
+           SET thesis_id = ?
+         WHERE id = ?
+           AND thesis_id IS NULL
+           AND COALESCE(is_void, 0) = 0
+        """,
+        (thesis_id, execution_id),
+    )
+    return cur.rowcount
+
+
 def list_bound_tzzb_broker_codes(
     conn: sqlite3.Connection,
     account_id: str,

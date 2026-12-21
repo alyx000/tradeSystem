@@ -165,7 +165,10 @@ def detect_thesis_triggers(
 
 
 def link_thesis_to_executions(
-    conn: sqlite3.Connection, *, import_run_id: str,
+    conn: sqlite3.Connection,
+    *,
+    import_run_id: str,
+    exclude_ids: set[int] | None = None,
 ) -> dict[str, int]:
     """import 实写后,把当前 run 的 broker_executions.thesis_id 填上(UPDATE).
 
@@ -188,6 +191,9 @@ def link_thesis_to_executions(
     ).fetchall()
     for r in rows:
         be_id, acct, code = r[0], r[1], r[2]
+        if exclude_ids and int(be_id) in exclude_ids:
+            orphan += 1
+            continue
         existing = repository.find_open_thesis(
             conn, account_id=acct, stock_code=code,
         )
