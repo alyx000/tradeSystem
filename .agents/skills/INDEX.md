@@ -68,7 +68,7 @@
 | `market-tasks` | `pre`、`post`、`evening`、`watchlist`、`obsidian`、`schedule` | 基础任务。`post` 含晚间任务，勿重复运行或恢复旧调度 |
 | `market-tasks` | `regulatory`、`low-price-effect backfill`、`low-price-effect trend` | 基础任务。监管查询用 `--query`，区分历史补采和只读趋势 |
 | `market-tasks` | `intraday-monitor status`、`intraday-monitor check`、`intraday-monitor e2e-test` | 盘中监控。查回执用 `status --all`，真实测试须另行授权并传 `--confirm-real-push` |
-| `market-tasks` | `intraday-monitor rule add`、`intraday-monitor rule extend`、`intraday-monitor rule disable`、`intraday-summary run` | 盘中监控。规则预览加 `--dry-run`，不手改登记簿 |
+| `market-tasks` | `intraday-monitor rule add`、`intraday-monitor rule extend`、`intraday-monitor rule disable`、`intraday-monitor sync-calendar`、`intraday-summary run` | 盘中监控。规则与年历补齐先加 `--dry-run`，不手改登记簿 |
 | `market-tasks` | `volume-watch daily`、`volume-watch trend`、`volume-watch repair-capacity` | 市场统计。日报与容量修复记录请求者 |
 | `market-tasks` | `new-high daily`、`new-high trend`、`new-high backfill`、`volume-record daily`、`volume-record push` | 市场统计。区分新高、天量、历史回填和发送 |
 | `market-tasks` | `sector-correlation daily`、`sector-correlation matrix`、`sector-correlation trend` | 市场统计。手工补跑日报用 `--no-push --input-by USER` |

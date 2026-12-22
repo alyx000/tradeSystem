@@ -47,7 +47,7 @@ metadata:
 
 | 用户目标 | 入口或关键词 |
 | --- | --- |
-| 固定价位新增、续期、停用、查回执 | `intraday-monitor rule`、`status --all` |
+| 固定价位新增、续期、停用、查回执、补齐跨年交易日历 | `intraday-monitor rule`、`status --all`、`intraday-monitor sync-calendar` |
 | 均线、涨跌幅、封开板、百亿涨停 | `intraday-monitor check`、新鲜度、去重账本 |
 | 四指数成交额放量、十点环境 | `index-volume`、`opening_environment` |
 | 竞价、十分钟采样、异动与关键位 | 技术课采集、`intraday-events` |

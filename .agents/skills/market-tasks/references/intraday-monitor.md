@@ -11,6 +11,8 @@
 
 ## 盘中实时阈值监控（intraday-monitor）
 
+跨年登记缺日历时，用 `scripts/project-python scripts/main.py intraday-monitor sync-calendar --year 2027 --input-by USER --dry-run --json`（年份按缺口替换）核验 Tushare 上交所年历。正式补齐共享库须明确授权；移除 `--dry-run` 后仅插入缺失日期。再预览原规则，续期用 `--expected-until` 核对原到期日。不得以工作日代替交易日。
+
 盘中普通固定价位无需改代码：用 `intraday-monitor rule add|extend|disable --input-by USER`，可先加 `--dry-run --json`。用 `status --all` 读取规则 ID、当日检查/缺口/发送及有效期。见[价位登记与检查](../../../../docs/intraday-price-rules.md)。
 
 ```bash
