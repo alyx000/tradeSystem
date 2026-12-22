@@ -64,7 +64,7 @@ metadata:
 | 前复权历史新高、历史天量 | `new-high`、`volume-record` |
 | 板块相关性、拥挤度、均线标签和价量共振 | `sector-correlation`、`sector-crowding` |
 | 两融联动、指数择时、微盘股 | `margin-index-correlation`、`market-timing` |
-| 银行回撤、卖出阶梯、稀缺周线、DRAM 报价 | `value-watch`、`dram-price` |
+| 银行和红利低波回撤、卖出阶梯、稀缺周线、DRAM 报价 | `value-watch`、`dram-price` |
 
 ## 本地回测
 
