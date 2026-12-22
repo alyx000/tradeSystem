@@ -43,15 +43,8 @@ scripts/project-python scripts/main.py board-break daily --date YYYY-MM-DD --inp
 scripts/project-python scripts/main.py board-break daily --date YYYY-MM-DD --input-by USER --no-push
 ```
 
-原分支按昨日连续涨停至少两板、今日断板且未跌停、涨幅不超过 6% 核对，仅限非 ST 的 10cm 主板。
-
-2026-11-16 断板反包盘后增加独立“连板≥2→断板→反包首板→再断板”分支，严格四个相邻开放日，原分支不变。报告和复盘保留昨日1板与前段高度，六项同日成功来源回执必备；缺源独立降级，不伪报空榜。详见 `docs/board-break-rebreak.md`。
-
-2026-11-17 断板反包排名：全部候选参加PK，取消加权Top12截断；保留1200秒超时与无效场熔断。按总胜场、同胜场组完整直接交手胜场排序，仍同则并列；加权分仅供参考，不参与准入或破平，未完成PK不生成排名。板块缺口按同日行业核验，保守范围可证明优势时程序执行板块优先；一价占比下限已确定居多时参与比较。详见 `docs/board-break-rebreak.md`；手动重跑不推送。
-
-2026-11-16 断板反包PK固定口径：近期涨幅只按正向辨识度看待，不奖励涨得少、不仅因涨得多扣分；反包后再断板为中性形态，结合前段高度，不以当前首板或再次断板标签天然判弱。辨识度与当日表现冲突须解释独立证据；版本`recognition-neutral-branch-v1`，报告保留版本及最长120字理由。见`docs/board-break-rebreak.md`。
-
-加权分仅解释主线、增持回购、定增、减持、其他重大公告、业绩、近期涨幅和 MACD 等维度，单项缺源要标注。模型只接收事实卡。
+- **筛选分支**：原分支按昨日连续涨停 ≥2 板、今日断板且未跌停、涨幅 ≤6% 核对（仅限非 ST 10cm 主板）；独立「连板 ≥2 → 断板 → 反包首板 → 再断板」分支按严格四个相邻开放日核对，保留昨日 1 板与前段高度，六项同日成功来源回执必备，缺源独立降级、不伪报空榜。
+- **全员 PK 与排序口径**：全部候选参加 PK（无加权 Top12 截断），保留 1200 秒超时与无效场熔断；按总胜场、同胜场组完整直接交手胜场排序，仍同则并列；加权分仅作维度解释参考（主线、增持回购、定增、减持、重大公告、业绩、近期涨幅、MACD，单项缺源标注），不参与准入或破平，未完成 PK 不生成排名。板块缺口按同日行业保守范围可证明优势时执行板块优先，一价占比下限居多时参与比较。PK 固定口径（`recognition-neutral-branch-v1`）：近期涨幅按正向辨识度看待，不奖励涨得少、不单因涨得多扣分；反包后再断板为中性形态，结合前段高度判断，辨识度与当日表现冲突须解释独立证据，报告保留版本及最长 120 字理由。模型只接收事实卡；手动重跑不推送。详见 [筛选分支与排名](../../../../docs/board-break-rebreak.md)。
 
 查看[筛选分支与排名](../../../../docs/board-break-rebreak.md)。`--no-llm` 关闭模型比较，不能用加权排序替代 PK。核对 `data/reports/board-break/` 的各来源、分支、有效场次、模型覆盖和报告状态。来源失败时保留缺口，手动补跑不发失败告警。
 
@@ -59,11 +52,7 @@ scripts/project-python scripts/main.py board-break daily --date YYYY-MM-DD --inp
 
 ## 每日最票候选确认稿（daily-leaders）
 
-2026-11-16 每日最票保留工作日21:00；`propose --push`必须通过当日数据就绪检查，定时入口增加`--wait-ready --input-by launchd`，未就绪每5分钟重试至23:00、超时不推送，仍发精简稿。见 `docs/daily-leaders-readiness.md`。
-
-2026-11-16 每日最票确认稿默认精简：每票保留板块、属性、简短要点、风险和证据缺口；备选仅列名称和板块，完整证据留在同日 JSON。CLI 展示、Markdown 归档与既有推送一致，选股与人工确认逻辑不变。见 `docs/daily-leaders-compact.md`。
-
-先按市场证据评选，老师观点单独对照。只查候选用 `daily-leaders show`，人工确认与生成分开。见[就绪检查](../../../../docs/daily-leaders-readiness.md)和[候选证据](../../../../docs/daily-leaders-evidence.md)。
+工作日 21:00 由 per-task launchd 触发；`propose --push` 必须通过当日数据就绪检查，定时入口带 `--wait-ready --input-by launchd`，未就绪每 5 分钟重试至 23:00，超时不推送。确认稿默认精简：每票保留板块、属性、简短要点、风险与证据缺口，备选仅列名称和板块，完整证据留在同日 JSON（CLI、Markdown 归档与推送一致）。先按市场证据评选，老师观点单独对照；只查候选用 `daily-leaders show`，人工确认与生成分开。详见 [就绪检查](../../../../docs/daily-leaders-readiness.md)、[精简稿规范](../../../../docs/daily-leaders-compact.md) 与 [候选证据](../../../../docs/daily-leaders-evidence.md)。
 
 ```bash
 scripts/project-python scripts/main.py daily-leaders show --date YYYY-MM-DD
@@ -72,7 +61,7 @@ scripts/project-python scripts/main.py daily-leaders propose --date YYYY-MM-DD -
 
 - **口径**：汇总当日复盘预填候选、当日行情强度、资金流、老师观点与认知证据；历史最票仅作身份与曾入选对照，不独立产生候选，不继承历史属性或排序加分；“是否曾入选”按股票身份匹配，与当前行业归类解耦，合法代码优先；无代码旧记录仅按历史与当日行情/预填均无冲突的名称回退。资金流旧简称经历史补码后须重新刷新当日行情，按当日名称和申万二级展示。旧票须重新命中当日复盘预填、涨幅强度或资金流领涨，并通过现有成交额门。先过滤成交额低于 20 亿或缺少可验证成交额的个股；个股优先按当前申万二级成分映射归板块（历史回放需注意这是扫描时当前快照），概念/资金流原板块只保留为 `source_sector` 辅助证据，未命中申万二级时统一标为「未分类」，不得把概念伪装成行业。股票身份按合法代码优先、规范名称兜底，重复名称 token 会折叠，代码/名称歧义时 fail-closed 不猜。最票属性固定为「趋势中军 / 连板核心 / 前排活跃 / 弹性前排」，`10cm / 20cm / 30cm` 作为独立板型事实；同一板块同一属性只留综合排序最好的 1 只，同一股票全局只出现一次。
 - **收敛与降级**：LLM 仅复核确定性预收敛后的最多 30 只候选；只有完整覆盖全部池内候选、没有池外股票且字段通过严格校验时才算复核成功，部分覆盖、池外 key、非法角色/排名或不安全文本均整体降级。程序最终硬约束不超过 15 只。`--max-candidates` 默认 15，只接受 `1..15` 的更小上限；LLM timeout / 非法输出 / `--no-llm` 时仍按同一板块属性规则确定性兜底，不得退回 30 条原始候选。确定性兜底「趋势中军」仅指同板块候选的成交额容量领先，未验证趋势形态，报告须明确说明；新稿以 `candidate_policy.history_context_only=true` 标记，旧稿不冒充新口径。全部标注事实/判断边界，不出价位、不给买卖建议。
-- **备选隔离（2026-10-13）**：LLM 判为「备选」的条目仅存入 `backup_candidates` 观察区，不授予最票属性、不占可确认名额，也不因名单不足而用容量兜底重新入选；「剔除」不进入确认名单。显式备选/剔除状态优先于旧 `leader_role`/`attribute_type`，不因缺失或失败的 LLM 状态而失效；新稿标记 `candidate_policy.backups_observation_only=true`，分别统计备选与剔除数。旧稿展示隔离降级项并提示重新生成，`confirm` 在事务前拒绝含降级状态的主名单及空主名单；观察区不随「全部录入」写入。未带降级状态的正常模型失败/`--no-llm` 兜底口径不变。
+- **备选隔离**：LLM 判为「备选」的条目仅存入 `backup_candidates` 观察区，不授予最票属性、不占可确认名额，也不因名单不足而用容量兜底重新入选；「剔除」不进入确认名单。显式备选/剔除状态按新口径生效（`candidate_policy.backups_observation_only=true`，分别统计备选与剔除数），不因缺失或失败的 LLM 状态而失效。旧稿展示隔离降级项并提示重新生成，`confirm` 在事务前拒绝含降级状态的主名单及空主名单；观察区不随「全部录入」写入。未带降级状态的正常模型失败/`--no-llm` 兜底口径不变。
 - **确认写入护栏**：`confirm` 复用提案层的 Unicode 空白压缩板块键，并在开启事务前重新校验最多 15 只、股票规范身份全局唯一、同板块同属性唯一；旧确认稿若不满足新约束会显式拒绝，不做静默裁剪。展示内股票代码支持有/无空白及 `.SH/.SZ/.BJ` 后缀；六位代码后的非法后缀、展示代码与显式 `stock_code` 冲突均 fail-closed。合法 `stock_code` 以裸 6 位代码写入第 5 步并由 `leader_tracking` 优先作为身份；仅旧 payload 缺失代码时回退展示名称。同股、同规范板块属性的旧名称型 tracking 行仅在全库及同批名称代码映射唯一时于同一事务内迁移或与既有代码行合并，避免历史误归与分叉。
 - **确认流**：v1 是钉钉 Markdown 草稿 + Codex/CLI 确认；用户确认后再执行 `confirm` 写入复盘第 5 步并同步 `leader_tracking`。钉钉按钮 callback / 直接写回属于 v2，不要当成已实现能力。
 - **调度**：`daily-leaders propose --push` 是 per-task launchd，工作日 21:00，使用届时可用资料生成精简确认稿；不进 `main.py schedule`/APScheduler。
@@ -81,7 +70,7 @@ scripts/project-python scripts/main.py daily-leaders propose --date YYYY-MM-DD -
 
 每交易日 21:30 自动跑（launchd `com.alyx.tradesystem.trend-leader`，排在 volume-watch 21:00 + sector-correlation 21:15 之后，确保主线池 `daily_volume_concentration` 已落库），也可手动：
 
-2026-09-21：`trend-leader daily` 同批附加股东户数／已披露业绩证据卡，标题显示“股票名称（代码）”；按代码覆盖最多12只、回看800自然日，仅引用观察日前已公告事实，保留未覆盖与 `partial/source_failed`。不改变池准入／退出，不新增调度或推送开关。见 [证据卡口径](../../../../docs/trend-leader-research-evidence.md)。
+- **研究证据卡与涨停回撤证据**：`trend-leader daily` 同批附加股东户数/已披露业绩证据卡（标题显示「股票名称（代码）」，按代码覆盖最多 12 只、回看 800 自然日，仅引用观察日前已公告事实，保留未覆盖与 `partial/source_failed`，见 [证据卡口径](../../../../docs/trend-leader-research-evidence.md)），以及通过主线门的当日涨停股单板回撤/低开/日线一价/MA 穿线事实（含原检测器拒绝入池者，复用已取行情与因子并只读 20 开放日历史涨停归档，随原日报与 `.review.json` 展示，见 [涨停回撤证据](../../../../docs/limit-pullback-evidence.md)）；二者均不改变池准入/退出，不新增调度或推送开关。
 
 ```bash
 scripts/project-python scripts/main.py trend-leader pool --status active
@@ -98,10 +87,6 @@ scripts/project-python scripts/main.py trend-leader daily --date YYYY-MM-DD --dr
 - **池内唯一身份=裸代码**：Tushare `600552.SH` 与 AkShare `600552` 归一，避免重复 active 行。同日重跑/推送失败重试：已 active 票归 `refreshed`，报告仍合并展示在「今日新入池」不丢。
 - **守红线**：盘后只读观察清单，全部标 `[判断]`、不出价位、不给买卖建议、不写交易计划层；临盘买点用户自行判断。信号 label 中性化（缩量回踩/贴MA5/乖离过大），渲染层零业务决策。
 - 依赖 env 同 volume-watch（`TUSHARE_TOKEN` + 钉钉）。口径与回执见[候选与证据](../../../topics/leaders.md)。
-
-### 涨停回撤证据（2026-11-03）
-
-既有 `trend-leader daily` 附加单板回撤、低开、日线一价和MA穿线事实，候选范围为通过主线门的当日涨停股，含原检测器拒绝入池者。复用已取行情与因子，只读20开放日历史涨停归档，不增请求、池规则、调度或计划写入。随原日报及按日review快照展示，缺口独立降级；合成预览不代表真实市场结果。详见 `docs/limit-pullback-evidence.md`。
 
 ## 完成月月线模式观察池（monthly-pattern）
 
@@ -212,11 +197,10 @@ scripts/project-python scripts/main.py ma-breakout daily --dry-run
 
 ## 七天横盘不创新低两两 PK（no-new-low）
 
-2026-10-29 七天横盘不创新低故障修复：Tushare 镜像客户端固定向根地址按请求体接口名路由，兼容 SDK 1.4.25 追加接口路径的变化；HTTP/协议错误不得降成空表，初始化须返回有效目标日历。证券宇宙、日线和复权接口失败保留来源错误（隐藏上游账户链接），不再被 `rows:0` 覆盖；真实空结果仍接受原数量/覆盖硬门。手工补跑使用 `no-new-low daily --date YYYY-MM-DD --no-push --input-by USER`，定时入口请求者默认 `launchd`，报告记录 `input_by`。
-
-- **名单展示（2026-09-10）**：全量合格名单在 Markdown / 可搜索 HTML 按板块展示（板块内代码顺序仅供查找），极窄横盘前 12 只及 PK 单列附表；钉钉明确标记摘要，名次不代表综合质量。 HTML 支持名称、代码、板块搜索；筛选门槛及 PK 选池算法不变。
-
 来源为 `teacher_notes#548` 的“七天不创新低”底部反击观察。这里把“横住”固定为可审计硬门：每只股票取截至目标日最近 8 根有效 K 线，首根作基准，后续连续 7 根 K 线的前复权最低价均不得低于基准最低价；并且 8 根 K 线总振幅 `<=12%`、所有收盘相对锚点收盘的最大偏离 `<=8%`、期末净漂移 `<=±5%`。停牌日不占 K 线根数，相等不算创新低。仅满足低点不破、但已经台阶式上涨或大幅冲高回落的股票必须剔除。
+
+- **名单展示**：全量合格名单在 Markdown / 可搜索 HTML 按板块展示（板块内代码顺序仅供查找，HTML 支持名称、代码、板块搜索），极窄横盘前 12 只及 PK 单列附表；钉钉明确标记摘要，名次不代表综合质量。
+- **客户端与错误隔离**：Tushare 镜像客户端固定向根地址按请求体接口名路由，HTTP/协议错误不降成空表；证券宇宙、日线和复权接口失败保留来源错误（隐藏上游账户链接），不被 `rows:0` 覆盖。日历窗口逐自然日核验完整性，行情与复权代码在数值过滤前独立查重；模型返回非法 winner 类型按无效对局处理，不打断报告归档。定时入口默认 `--input-by launchd`，报告记录 `input_by`。
 
 ```bash
 scripts/project-python scripts/main.py no-new-low daily --date YYYY-MM-DD --input-by USER --no-push
@@ -228,8 +212,6 @@ scripts/project-python scripts/main.py no-new-low daily --date YYYY-MM-DD --inpu
 - **两两 PK**：先按总振幅更窄、最大收盘偏离更小、期末净漂移更小、量能更平稳筛出最多 12 只，T 日成交额只作最后破平；使用 `itertools.combinations` 完成最多 66 场循环赛。模型只接收事实卡，不接收股票代码排序或先验分，且明确禁止把区间上涨、低点大幅抬高或“相对强度”当作优势；先按胜场，再按同胜场组直接交手胜场，最后按相同的横盘事实破平。事实完全相同则共享名次，股票代码只维持序列稳定，不制造业务排名。超时、无效输出或 runner 失败达到门槛时熔断，报告明确显示 PK 未形成有效排名；`--no-llm` 可只看机械筛选事实。
 - **输出与调度**：正常运行先原子落 `data/reports/no-new-low/YYYY-MM-DD.md/.json/.html`，再推送钉钉；推送失败非零退出但保留本地报告。`--no-push` 只落盘，`--dry-run` 只打印。工作日 23:20 独立 launchd 调度，任务内交易日守卫 fail-closed，不进 `schedule`/APScheduler。
 - **红线**：报告是盘后形态观察与相对事实比较，不给具体买卖建议、价格目标或胜率判断。
-
-发布审查补充：日历窗口逐自然日核验完整性；行情与复权代码在数值过滤前独立查重；模型返回非法 winner 类型按无效对局处理，不得打断报告归档。
 
 ## 低位换手再突破观察（bottom-rebreak）
 

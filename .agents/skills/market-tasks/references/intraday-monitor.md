@@ -37,9 +37,8 @@ scripts/project-python scripts/main.py intraday-monitor check --dry-run --input-
 
 ## 指数放量与十点环境
 
-2026-11-30 指数分时放量：上证指数、深证成指、创业板指、科创50监控固定已完成5/15分钟成交额，严格上一交易日同窗增加≥50%推钉钉，规则标识`index-volume-growth-50pct-5m-15m`。旧30%回执可按原规则核验成交额分母，历史命中和发送账本按版本隔离，未命中静默。东方财富原生5分钟金额（元）、15分钟同一交易时段三根合计；缺日历/行情/零基数不补0。复用180秒任务，独立第三账本`index-volume-state.json`，收盘后1～5分钟窗口内重试、过期不补发；切换guard保护三账本，不改原价格规则。见`docs/index-volume-monitor.md`。
-
-按[指数放量规则](../../../../docs/index-volume-monitor.md)核对已完成的 5/15 分钟窗口和上一开放日同窗，结束后 1～5 分钟内重试，过期不补发。30 分钟仅用于[十点环境](../../../../docs/opening-environment.md)的 `opening_environment` 证据，金额检查完成后不因环境缺口单独重试。
+- **指数分时放量**（规则标识 `index-volume-growth-50pct-5m-15m`）：上证指数、深证成指、创业板指、科创50 监控固定已完成 5/15 分钟成交额，较严格上一交易日同窗增加 ≥50% 推钉钉（旧 30% 回执按原规则核验，历史命中和发送账本按版本隔离，未命中静默）。使用东方财富原生 5 分钟金额（元），15 分钟按同一交易时段三根合计；缺日历/行情/零基数不补 0。复用 180 秒任务与独立第三账本 `index-volume-state.json`，收盘后 1～5 分钟窗口内重试、过期不补发；切换 guard 保护三账本，不改原价格规则。详见 [指数放量规则](../../../../docs/index-volume-monitor.md)。
+- **十点环境观察**：30 分钟仅用于 [十点环境](../../../../docs/opening-environment.md) 的 `opening_environment` 证据，金额检查完成后不因环境缺口单独重试。
 
 ## 全市场盘中半小时扫描（intraday-summary）
 

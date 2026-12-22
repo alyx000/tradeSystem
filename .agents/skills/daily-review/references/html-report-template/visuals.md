@@ -1,120 +1,97 @@
-# 每日复盘图形层
+# 每日复盘图形层规范（15 类面板与日期契约）
 
-## 现行展示范围
+正式多 Agent HTML 采用「顶部摘要图（如已生成）→ 15 类章节证据图表 → 折叠原始证据」布局。本文件为图形层、休市日期契约与身份来源的唯一真源。
 
-撤掉“板块内部：上涨、平盘与下跌”独立大图，`sector-breadth`不再作为图形面板，固定图形为 15 个；原成员、上涨/平盘/下跌、无行情、涨停及来源仅保留在②默认收起的“板块涨跌明细与覆盖”。正文只在同一批股票、可比前日口径及覆盖已核验时概括上涨占比变化、核心与其余成员是否同步；缺少可比数据则不新增强弱判断。题材四列表、行业/题材热力图及其余图形保留，原始事实不删除，不新增采集或业务写入。
+## 现行面板边界与已停用项
 
-移除“板块核心联动”的覆盖色块、角色卡片、折叠明细及相关缺口。机构席位及其余图表继续保留。禁止恢复“涨停时间轴：首次与最后封板”。题材启动先给实际结果，技术口径和来源折叠。
+- **固定 15 类图形面板**（与 `review_visuals.js` 注册表一一对应）：`breadth`、`index-matrix`、`sectors`、`sector-limits`、`sector-heatmap`、`break-distribution`、`ladder-flow`、`style-feedback`、`institution-flow`、`capacity`、`new-highs`、`new-high-flow`、`calendar`、`checks`、`coverage`。
+- **板块内部涨跌明细**：已撤掉独立大图，`sector-breadth` 不再作为图形面板；原成员、上涨/平盘/下跌、无行情、涨停及来源保留在 ② 默认收起的「板块涨跌明细与覆盖」（`data-review-evidence="sector-breadth"`）。正文仅在同一批股票、可比前日口径及覆盖已核验时概括上涨占比变化与核心/成员同步度，缺可比数据不新增强弱判断。
+- **已停用图形（禁止重新生成）**：
+  - `limit-timeline`（涨停时间轴：首次与最后封板）已删除。
+  - `sector-core-linkage`（板块核心联动卡片/覆盖色块/明细）已停用，仅保留历史来源与旧归档核验能力。
+- **模块呈现风格**：默认先给实际结果、关键数字、短图例、事实日期、分母与覆盖缺口；长口径、技术状态与完整逐股名单收进原生折叠区，不用长段方法说明冒充分析。
 
-2026-11-03 板型细分：热门板块涨停前5图按10cm/20cm/30cm常规板型拆分今日条形，直接展示各组数量，保留昨日对照及首板/连板明细。只读原始已核验涨停名单，复用price_limit板型口径，不用涨幅阈值重新筛涨停；非法/未知板型单列，缺数不补零。行业分组含未分类项并与两日总数守恒；前端复核逐股名单、分型计数与总数，旧数据无分型时显示未核验。30cm计数只代表来源名单，不声称北交所全市场覆盖。
-
-## 休市复盘日期与生成顺序（2026-11-02）
+## 休市与开放日日期契约（R / F / C）
 
 | 日期 | 含义与硬门 |
-|---|---|
-| R / `report_date` | 用户要求的复盘日；文件名、未来事件窗口、待验证清单使用 R |
-| F / `fact_date` / 源 `as_of` | 完整本地 SSE 交易日历确定的最近开放日；开放日必须 F=R，失败不得找更早行情 |
-| C / `classification_as_of` | 优先实际 F 成分快照；仅休市复盘且 F 快照完全缺失时可用 R 快照。C≠F 的行业图标 partial，明确不是历史成分回放 |
+| --- | --- |
+| `R` / `report_date` | 用户要求的复盘日；文件名、未来七日事件窗口、待验证清单使用 `R` |
+| `F` / `fact_date` / 源 `as_of` | 经完整本地 SSE 交易日历核验的最近开放日；开放日必须 `F = R`，来源失败不得跨日回退；仅逐自然日完整证明 `F` 开放且 `(F, R]` 全休市时才展示 `F` 历史行情（不靠周六/周日猜测，日历缺口标来源失败） |
+| `C` / `classification_as_of` | 优先使用实际 `F` 申万二级成分快照；仅休市复盘且 `F` 快照完全缺失时允许采用 `R` 快照回看，行业图标 `partial` 并明确标「非历史成分回放」；已存在的失败 `F` 快照不得覆盖，当前名称不能补证历史梯队资格 |
 
-1. 正式 `assemble_report.py ... --trade-db <数据库>` 自动只读确定 F。不得通过周六/周日判断替代完整自然日日历，长假同样处理；日历缺口显示来源失败。
-2. `build_index_intraday_manifest.py R --trade-db <同一数据库> --output <TMP>/index_intraday_R.json` 自动取 F 的18组分钟线。sidecar 保持 `report_date=R`、`as_of=F` 和 `visual_context` 日历证明；末根须为 F 15:00。不能把旧文件日期改成 R。
-   已有 F 的完整分钟 sidecar 时，可显式用组装器 `--index-intraday-manifest <F归档路径>` 复用；加载器先按原 F 校验，再生成带 `source_report_date` 和原文件 SHA256 的复核信封，保留原文件/生成时间/末根日期。不能将 R 的最新失败尝试删除或改成成功；复用来源在证据中注明。
-3. 容量与新高生成器仍传 `R --as-of F`。`visual_identity_sources_R.json` 的 U/ST、daily、逐日题材榜使用实际事实日期键；至少准备截至 F 的5个开放日。成分原始键及 `as_of/fetched_at` 使用 C，不复制为 F。历史梯队名称只能用 F 证据，否则去向待核。
-4. chunk 中板块涨跌段 `data-viz-as-of`、集中度表、容量表、滚动新高表、日线 MA 对照表均标 F；明细保留真实日期。日线对照兼容表头 `指数`、`收盘/涨跌%`、`MA5/MA10`。
-5. 正式组装器从 `daily/F/post-market.yaml` 自动加载断板反馈；风格开盘统计读取严格上一开放日归档的 `premium_backfill`，独立核验其 `prev_date/trade_date`，不以人气股回执代替溢价来源。核验逐股数与聚合值后嵌入图形证据。缺组、错日、坏值保持 missing-data/source_failed；不改旧 YAML、业务库、计划或推送。
-6. 调用 Python `render_report/attach_identity_flows/validate_report/write_report` 时，使用同一份独立加载的 `visual_context`，归档图形同时传 `market_snapshot`；`load_chart_market` 的 `previous_date` 使用已校验新高 manifest 开放日窗口的倒数第二日。未显式提供上下文的旧调用只允许同日数据，不能凭 HTML 自带的日历授权跨日。
+### 生成顺序与对账要求
 
-验收至少覆盖：开放日正常；周末与连续长假；日历缺日；开放日取数失败不得回退；成分快照跨日和历史身份待核；新高三个窗口名单守恒；18组分钟/6只容量矩阵的实际单元格；容量未计算不变零。浏览器检查全部面板状态、日期、热力图行业/题材切换、新高窗口切换、搜索、来源跳转，以及1440/768/390宽度。不能仅以脚本退出码或面板数量判成功。`partial` 图形可以正常显示，但真实缺口必须可读。
+1. 正式 `assemble_report.py ... --trade-db <数据库>` 通过 `services.review_visual_context` 只读核验 SSE 日历并确定 `F`。
+2. `build_index_intraday_manifest.py R --trade-db <同一数据库> --output <TMP>/index_intraday_R.json` 自动取 `F` 的 18 组分钟线（`report_date=R`、`as_of=F`，末根须为 `F 15:00`，不改写旧文件日期）。已有 `F` 完整分钟 sidecar 时可显式传入 `--index-intraday-manifest <F归档路径>` 复用，保留原 `source_report_date` 与 SHA256，不覆盖 `R` 的失败尝试。
+3. 容量与滚动新高生成器传 `R --as-of F`；`visual_identity_sources_R.json` 的 U/ST、daily、逐日题材榜使用实际事实日期键（至少准备截至 `F` 的 5 个开放日）；成分键及 `as_of/fetched_at` 使用 `C`。
+4. chunk 中板块涨跌段 `data-viz-as-of`、集中度表、容量表、滚动新高表、日线 MA 对照表均标 `F`（日线表兼容表头 `指数`、`收盘/涨跌%`、`MA5/MA10`；容量兼容带「收盘/MA5」标签的均线数值并展示「股票名称＋代码」）。
+5. 断板分布读取 `daily/F/post-market.yaml`；风格开盘统计读取严格上一开放日归档的 `premium_backfill` 并独立核验其 `prev_date/trade_date`（不以人气股回执代替），缺失组不补零。
+6. Python 直接调用 `render_report / attach_identity_flows / validate_report / write_report` 时，须传入同一份 `visual_context`，归档图形同时传 `market_snapshot`；`load_chart_market` 的 `previous_date` 使用已校验新高 manifest 开放日窗口倒数第二日。未显式传上下文的旧调用只允许同日数据。
 
-2026-10-29 用户确认采用「顶部摘要图 → 章节关键图表 → 折叠证据」布局。
+## 生成机制与红线边界
 
-## 生成与边界
+- `assemble_report.py` 的 `attach_visuals` 自动内嵌 `review_visuals.css` / `review_visuals.js` 与 `review_reading.css` / `review_reading.js`：本地单文件、零网络/CDN、无外部图表库、无浏览器存储或业务写入。
+- 图表只投影报告已核验的表格与来源，不产生额外判断或综合评分；JS 关闭时原文仍可完整阅读。
+- 缺值、错日、来源失败不补零；休市图形同时标 `F` 与 `R`。每图带「查看依据」自动展开对应证据，不破坏全局搜索、证据开关与 15 章导航。
+- 逐股明细默认展示「股票名称＋代码」；名称须匹配该事实日股票身份，缺失或冲突写「名称待核」，不得只给裸代码或复制旧日报名单。
+- 模板变更不自动改写历史正式报告；更新已交付报告须获用户授权并先保留副本。
 
-- `assemble_report.py` 的 `attach_visuals` 自动内嵌 `review_visuals.css` 与 `review_visuals.js`。本地单文件、无需网络或额外图表库；无浏览器存储、业务写入、取数或推送。
-- 图表只投影报告已有的已核验证据。原始表格与日期属性保留，由原校验器继续逐源验证；JS 关闭时原文仍可完整阅读。新增图形不产生额外判断或综合评分。
-- 缺值、错日、来源失败不补零；不能解析的面板显示缺口并登记到图形覆盖卡，不能宣称无信号。休市图形须同时显示事实日 F 和复核日 R，不冒充当日新行情。
-- 每图带「查看依据」，自动展开相应证据。全局搜索、证据开关、原15章导航保持有效。矩阵窄屏局部横向滚动，文字/箭头冗余标记颜色语义。
-- 更新已交付报告须有用户授权，先保留副本。模板变更不自动改写历史报告。
+## 十五类图形与输入契约
 
-## 十六类图与输入契约
+下表「同日 / 当日」行情均指已核验事实日 `F`；事件窗口用 `R`，行业与名称快照用 `C`。
 
-下表的“同日”“当日”行情均指已核验事实日 F；事件窗口用 R，行业与名称快照用实际 C。
+| # | 章节 | 面板 ID | 输入来源 | 表达与限制 |
+| --- | --- | --- | --- | --- |
+| 1 | 速览 | `breadth` | `.kpi .k/.v/small`（上涨家数 `占X% · 昨Y%`、非 ST 涨停/跌停与 `昨N`、两市成交额） | 上涨占比固定 0–100%，数量零起点；成交额独立列，不由涨跌幅倒算昨日额 |
+| 2 | ①指数 | `index-matrix` | `table[data-index-intraday-structure="v1"]` 行属性 + 日线 MA 折叠表 | 15/30/60 分钟收盘相对 MA5；日线单列 MA5 相对 MA10，不混同、不替换国证 2000 代理身份 |
+| 3 | ②板块 | `sectors` | `data-sector-concentration="v1"` + 带显式收益契约的事实段 | 涨跌段须带 `data-viz-measure="sector-daily-return-pct"`、`data-viz-as-of`、`data-viz-kind="fact"`、`data-viz-source-status="complete\|partial"`，文字以 `[事实]` 开头；浓度列取第 6 列百分点变化，无显式契约时仅绘浓度图标 `partial` |
+| 4 | ②热门涨停 | `sector-limits` | 双日完整 U/ST 名单 + 分类日 `C` 申万二级快照 | 按当日涨停数排序展示前排（全量可展开），今日条形按 10cm/20cm/30cm 常规板型拆分并保留昨日空心对照与首板/连板明细；复用 `price_limit` 口径，未知板型单列、含未分类项并守恒；热门不等于主线 |
+| 5 | ②五日热力图 | `sector-heatmap` | 近 5 开放日 U/ST 回执 + `C` 申万二级快照 + 逐日 `limit_cpt_list` 原榜 | 支持「申万行业／热门题材」切换，默认今日前 10（可展开全量）；点击格子显示名称＋代码；失败日灰显，空完整源才为 0；题材可重叠不可跨行加总 |
+| 6 | ③断板分布 | `break-distribution` | `data-board-break-feedback` 逐股开盘/收盘属性 | 固定横轴切换开盘/收盘，均值/中位按展示精度复算；缺值不补零 |
+| 7 | ③梯队去向 | `ladder-flow` | 昨日固定涨停身份集、双日 U/ST、当日日线与名称快照 | 固定昨日名单为分母，晋级须高度 +1；缺名称/停牌待核与资格变化另列，不混入今日新首板 |
+| 8 | ④风格承接 | `style-feedback` | evidence 内表头 `组别 / 样本 / 开盘均值 / 中位 / 高开率` | 零轴点图（●均值 / ◇中位），保留来源组 → 反馈日说明，非收盘收益 |
+| 9 | ④机构席位 | `institution-flow` | `data-institution-flow="v1"` 全部机构主表 | 净买/净卖正负零轴图，单日与多日分开切换不混加；仅代表主表 Top 样本，非全机构合计；「机构专用」称席位不称家数；缺净额不由买卖补算 |
+| 10 | ⑤容量矩阵 | `capacity` | `data-capacity-health="v1"` 中 `data-tier="core"` 行 | 前复权收盘相对 MA5/10/20/60/144/233（↑/↓/—），显示值相等标「≈待核原值」；Top50 为连续性非趋势分 |
+| 11 | ⑤滚动新高 | `new-highs` | `data-new-high-structure="v1"` 双日 60/120/250 日计数 | 前日/当日同轴零起点；盘中新高、三窗口重叠不可相加；缺失无条形 |
+| 12 | ⑤新高变迁 | `new-high-flow` | 正式新高清单双日股票身份 + 名称快照 | 60/120/250 日窗口切换，交集/昨日退出/今日新增均列「名称＋代码」；退出不等于趋势破坏 |
+| 13 | ⑥事件轴 | `calendar` | `table[data-event-window="v1"]` | 报告日后 7 个自然日（每日最多 3 项 + 另 N 项说明）；未来事件不追加事实判断 |
+| 14 | ⑧验证卡 | `checks` | `section#s8` 直接子层 `ul/ol > li` | 原文条件卡统一保留待验证，不自动勾选或推导交易动作 |
+| 15 | ops 覆盖 | `coverage` | 各模块 `data-as-of` / `data-source-status` | 分项展示完整/partial/失败/滞后，不合成综合完整率 |
 
-| 模块 | 输入 | 表达与限制 |
-|---|---|---|
-| 速览 | `.kpi .k/.v/small`：上涨家数的 `占X% · 昨Y%`，非ST涨停/跌停的当日数与 `昨N`，两市成交额 | 上涨占比固定0–100%，数量零起点；成交额独立列，不由涨跌幅倒算昨日额 |
-| ①指数 | 同日 `table[data-index-intraday-structure="v1"]` 行属性 | 15/30/60分钟收盘相对MA5；日线表头 `指数 / 收盘/涨跌 / 今日MA5/10` 提供独立折叠矩阵。日线与分钟指标不混同，国证2000代理身份不替换 |
-| ②板块 | 同日 `data-sector-concentration="v1"`；带显式当日收益契约的事实段落 | 涨跌来源须带 `data-viz-measure="sector-daily-return-pct"`、`data-viz-as-of="YYYY-MM-DD"`、`data-viz-kind="fact"`、`data-viz-source-status="complete或partial"`，文字以`[事实]`开头，摘录“板块名+带符号百分比”；浓度列采用既有表第6列百分点变化。不是全市场行业排名，不将成交额当资金净流入 |
-| ④风格 | 同日 evidence 内表头 `组别 / 样本 / 开盘均值 / 中位 / 高开率` | 零轴点图，均值/中位数与n同显；保留来源组→反馈日caption，不是收盘收益 |
-| ⑤容量 | 同日 `data-capacity-health="v1"` 中 `data-tier="core"` 行 | 现有表的前复权收盘及MA5/10/20/60/144/233作位置比较；缺均线显示未计算，近5日Top50不当趋势分 |
-| ⑤新高 | 同日 `data-new-high-structure="v1"` 与6个双日计数属性 | 前日/当日同轴零起点；盘中新高、窗口重叠不可加总；缺失无条形 |
-| ⑥事件 | 同日 `table[data-event-window="v1"]` | 日期/交易休市/原始日程，保持每日最多3项与另N项说明；未来结果未发生，不追加事实判断 |
-| ⑧验证 | 本节直接子层 `ul/ol > li` | 原文条件卡，统一待验证，不自动勾选、不推导交易动作 |
-| ops覆盖 | 已有结构化来源的 `data-as-of/data-source-status` | 分项完整/partial/失败/滞后；ETF与融资限制沿用ops原文；不同样本不合成完整率 |
-| ②热门板块涨停数 | 双日完整涨停/ST名单、分类日 C 申万二级成分快照 | 按当日涨停数取前5；同数并列按名称显示。前日空心条、当日首板/连板堆叠条，共轴零起点；全量板块与逐股名单折叠；热门不等于主线 |
-| ③断板个股分布 | 同日 `data-board-break-feedback` 逐股开盘/收盘属性 | 固定横轴切换开盘/收盘，均值/中位按展示精度复算；缺值不补零 |
-| ③梯队去向 | 昨日固定涨停身份集、双日ST/涨停、当日日线及名称快照 | 晋级须高度加一，断板须有效日线且未继续涨停；缺名称/停牌待核、资格变化另列，不混入今日新首板 |
-| ⑤新高名单变迁 | 正式新高清单的60/120/250日双日股票身份、同日成员名称 | 交集、昨日退出、今日新增均列“股票名称＋代码”；名称缺失/冲突显示名称待核，不影响身份计数；退出不等于趋势破坏，箭头宽度无数量含义 |
-| ②五日涨停热力图 | 严格最近五个开放日完整U/ST回执、分类日 C 申万二级成分快照 | 默认固定今日涨停数前10板块，按当日快照回看五日，不是历史成分重放；可切今日全部有涨停板块。点格子看名称＋代码。失败日灰显，空完整源才为0；有未分类样本时格内计数为已归类下界 |
-| ②板块内部涨跌分布（仅折叠证据） | 同日全市场日线、ST及成员名称/分类 | 非ST/非退市/B股；当日ST名单与名称ST标识取并集、差异名单披露。收盘相对昨收分类，价格/量/额有效才入比例分母；无有效行情另计，不断言停牌或退市。显示有效n、涨停数、逐股名称与收益 |
+**移动端趋势小图降级（`review_reading.js`）**：屏宽 `≤ 700px` 时，成交榜反馈、断板反馈、核心反馈、最高连板、外汇、低价股、连板池七类宽趋势图自动转为单指标纵排小图并支持触控选日（桌面与打印保持原图）。逐日数值表必须保留在本页折叠证据中，不得仅放外置附件。
 
-## 机构席位图
+## 身份图形来源（`visual_identity_sources_<R>.json`）
 
-历史核心联动只查旧档，不恢复展示或补写来源。
+主会话由程序序列化 provider 原始回执至 scratchpad，不手编计数：
 
-机构净额图位于④，读取同日`data-institution-flow="v1"`原主表。单日/多日不能混加；图题和切换说明保留原表所展示的Top样本范围，不把局部样本当全市场净流入。买/卖/净三项分别解析，缺净额不由两侧补算，错日、重复身份、金额冲突或榜段歧义拒用。默认按净额展示，股票名称＋代码、正负零轴、完整买卖净与来源跳转可查。机构专用只称席位，不声称机构家数。
+- **键结构**：双日及近 5 开放日 `YYYYMMDD_U`、`YYYYMMDD_st`，当日 `YYYYMMDD_daily`、`YYYYMMDD_identity`，以及逐日 `YYYYMMDD_theme_ranking`。
+- **分页与底线**：`U/st/daily` 保存 `api/params/status/rows/pages`（offset 每 2000 递增至末页为空、日期匹配、代码唯一）；`daily` ≥ 4000 行，`st` 非空。优先复用同事实日既有完整归档并记文件路径/SHA。
+- **`identity`**：取分类日 `C` 的 `index_member_all`（`api/status/as_of/fetched_at/rows`，`is_new=Y`），重复同分类折叠，缺映射/冲突记一次未分类；明确带「退市」的旧 `Txxxxx.SH` 不入当前 A 股宇宙。`in_date/out_date` 是成员关系日期，非上市/退市日。
+- **热门题材视角与股票名称**：
+  - `YYYYMMDD_theme_ranking` 只读导出 `raw_interface_payloads` 原包（保留原 `payload_json` 使 SHA256 与 `payload_hash` 一致），严格校验事实日、排名 `1..N` 与计数；未收录不生成 counts 键（UI 标「未录」，不补 0），整日失败为 `null`（标「缺」）；原榜含泛概念及少量行业，不声称剔 ST，状态为 `partial`。
+  - 热力图点击显示名称与代码，分层呈现同日 `ths_member` 抽样成员（仅 `is_new=Y` 确认为部分成员，`N` 排除，缺失单列未核验关联并标抽样覆盖）和同日 `limit_list_ths.lu_desc` 原因涉及股票（保留原原因与公开匹配规则，不视作完整成员）。晚于事实日的成员不得回填历史；原榜计数不变，未匹配 ≠ 0，来源失败显式保留。
+- **只读重算与校验**：`review_sector_visuals.py` 与 `review_theme_visuals.py` 仅内存重算、不取数写库；`validate_report/write_report` 将内嵌 `review-identity-data` 与原始回执逐项对账，不接受手填 JSON 替代。
 
-验收包含真实12行与源表逐值对账、缺失与0、金额符号、榜段切换、点击/键盘详情、320/390px宽度和打印。新增`institution-flow`，禁止恢复`limit-timeline`。
+## imagegen 摘要图（可选）
 
-## 身份图形来源
+仅在用户要求或明确授权时生成，校对关键字与数值后存至 `data/reports/review-images/<R>/`：
 
-主会话保存 provider 原始回执到 scratchpad 的 `visual_identity_sources_<报告日>.json`，由程序序列化已有来源，不手编计数。键为双日 `YYYYMMDD_U`、`YYYYMMDD_st`、当日 `YYYYMMDD_daily` 和 `YYYYMMDD_identity`。前三类保存 `api/params/status/rows/pages`；页偏移每2000递增、末页为空、行日期与请求一致、代码唯一。日线不少于4000行；ST名单非空。
+- `01-复盘摘要.png`（默认展示）、`02-结构分化.png` / `03-验证条件.png`（折叠展示），完整提示词留同目录，保留 `[事实]/[判断]`，不生成虚构 K 线或目标价。
+- 组装器只读取上述精确路径并内嵌 PNG；无图不阻塞、不复用旧日图片、不自动调用生图。
 
-五日热力图须补齐正式新高manifest交易日脊柱最后五日各自的U/ST原始回执；优先复用同事实日已有完整归档并记录文件路径/SHA/键，来源缺失仍显示缺口。`review_sector_visuals.py`只做内存重算、不取数或写库；当日日线与成员映射有缺口、ST身份不一致均保留partial。行业`in_date/out_date`是成员关系日期，不能当上市/退市身份日期。
+## 验证清单
 
-### 热门题材视角
+1. 定向测试：
 
-同一热力图提供“申万行业／热门题材”切换，保持全部面板。题材按每日原始 `limit_cpt_list` 榜单（[字段说明](https://tushare.pro/document/2?doc_id=357)）显示 `up_nums` 涨停家数、`cons_nums` 连板家数和原榜排名；默认今日原榜前10，可展开今日原榜全部项。原榜含泛概念及少量行业，不声称是纯概念全集，也不把 `cons_nums` 当概念成员数或套用≤300过滤。
+```bash
+scripts/project-python -B -m pytest -q \
+  scripts/tests/test_review_theme_visuals.py \
+  scripts/tests/test_review_sector_visuals.py \
+  scripts/tests/test_review_identity_flows.py \
+  scripts/tests/test_daily_review_visuals.py \
+  scripts/tests/test_daily_review_html_report.py \
+  scripts/tests/test_review_weekend_visuals.py \
+  scripts/tests/test_daily_review_index_intraday_manifest.py
+```
 
-主会话只读导出 `raw_interface_payloads` 对应日期的原始回执到身份来源文件键 `YYYYMMDD_theme_ranking`：`id/interface_name/provider/biz_date/target_date/status/row_count/payload_json/payload_hash`（可保留source_meta_json/inserted_at供追溯）。原始payload_json字符串必须原样保留，使SHA256与归档payload_hash一致；内部事实日、请求、provider、行日期/代码、计数、唯一排名1…N、行数均严格校验。
-
-`review_theme_visuals.py`只投影已有归档、不取数/写库。各日未收录题材不生成counts键，UI显示“未录”，不补0、不把未收录断言为当日没有涨停；整日失败为null并显示“缺”。榜单范围不是全题材覆盖，因此状态partial。没有完整当日逐股成分归档时，可以补充有同日证据的部分名单与原因涉及股票，但必须分层标识、保留原原因与匹配规则；不把过期成员或少量候选关联拼成完整名单。不声称已剔ST，与行业图口径分开；多题材可重叠，不能跨行加总为市场家数。双视角都失败/缺失时外层状态保留source_failed/missing-data，不能误报partial。
-
-`identity` 来自实际分类日 C 抓取的 `index_member_all`，保存 `api/status/as_of/fetched_at/rows`；成员行保留 `ts_code/name/is_new/l2_code/l2_name`，`is_new=Y`。同一股票重复同分类折叠，缺映射或冲突只计入一次未分类。明确带“退市”名称的旧 `Txxxxx.SH` 身份不属当前A股代码宇宙，其余非法身份拒用。两日均按同一分类日 C 申万二级快照归类，明确非历史成分回放；同花顺多标签概念不混入互斥行业统计。
-
-正式CLI从 `--new-high-manifest`（默认 scratchpad 的 `new_high_<报告日>.json`）及上述回执生成内嵌 `review-identity-data`。直接调用 `validate_report/write_report` 时需传入相同 `new_high_manifest`、`visual_identity_sources`，逐项与源重算结果相等才通过；有效图形不能以手填JSON替代来源。`render_report` 单独调用是结构预览，未提供身份原始回执时由正式CLI在写入前补上已核验的新高输入。缺源显示 missing-data，失败保留 source_failed 和原因；仅按已核验 F 读取行情，禁止越过开放日回退。
-
-稳定表头和列顺序是当前展示契约；作者如调整表格，须同步适配器与测试，不从任意正文猜数。复核日由 `data-report-date` 提供，行情日由已核验的 `review-visual-context` 提供；结构化来源须匹配 F。未提供上下文的旧调用只接受 R 同日来源；不满足输入契约时保留原证据并显示图形缺口。
-
-板块涨跌段落由主会话根据当日行业源核验后标记，可放在s2现有证据中；不能给前日、近5日、预测或条件句附当日事实标签。没有上述显式契约就不绘涨跌部分，仅保留有据的浓度图并标partial。容量/日线表格价格已圆整，显示值相等用“≈待核原值”，不能据此制造精确贴线结论。
-
-## imagegen 摘要图
-
-配图是可选的一层。用户要求或已授权生成时用内置 imagegen，校对关键字与数值后保存到 `data/reports/review-images/<报告日>/`：
-
-- `01-复盘摘要.png`：默认展示。
-- `02-结构分化.png`、`03-验证条件.png`：折叠展示。
-- 完整提示词留在同目录，事实/判断标签保留，不生成虚构K线或目标价。
-
-组装器只读取这些精确路径并内嵌PNG；没有图片时不阻塞图表生成、不复用前日图片，也不自动调用收费生图。历史已链接文件可保留，通用文件名供组装器使用。
-
-## 验证
-
-1. `scripts/project-python -m pytest -q scripts/tests/test_review_theme_visuals.py scripts/tests/test_review_sector_visuals.py scripts/tests/test_review_identity_flows.py scripts/tests/test_daily_review_visuals.py scripts/tests/test_daily_review_html_report.py scripts/tests/test_review_weekend_visuals.py scripts/tests/test_daily_review_index_intraday_manifest.py`。
-2. 原报告官方来源校验通过后，在浏览器核验全部面板：数值映射、缺值不补零、日期错位拒绝、来源跳转、搜索与证据开关；额外核验身份交集与数量守恒、首板/连板之和、开收盘与窗口切换、source_failed原因可见；热力图逐格计数、缺日灰显、有效交易分母、ST并集差异与未知行情、板块切换与名称显示。
-3. 1440/768/390宽度无页面或卡片溢出；矩阵允许局部横向滚动；深色模式与打印可读。不能只凭静态结构校验宣称浏览器图表已通过。
-
-2026-10-30 题材股票名称补充：热力图点击显示名称与代码，分开呈现同日 `ths_member` 抽样成员（仅 `is_new=Y` 可确认为部分成员；`N` 排除、缺失状态单列为有效性未核验的关联线索，注明抽样覆盖）和同日 `limit_list_ths.lu_desc` 原因标签涉及股票（保留原原因与公开匹配规则，不视为完整成员）。严格校验事实日期、名称、股票身份及分页；晚于事实日成员不得回填历史。原榜计数不变，未匹配不等于0，来源失败显式保留。
-
-## 用户每日复盘默认模板（2026-10-30）
-
-用户已确认：以后每日复盘默认沿用2026-10-29版多 Agent HTML 模板。此偏好优先于旧的入口选择说明；未明确要求其他形式时，走多 Agent HTML 流程，无需再次确认模板，不默认写入表单或计划层。
-
-- 固定保留现行图表（不含涨停时间轴）、现有章节与可展开证据；行业与热门题材视角都保留。每次组装前按 `visuals.md`（HTML模板目录）逐项读取/核验当日来源与严格开放日窗口，并准备 `visual_identity_sources_<报告日>.json`；不能因未准备来源而静默省略图表。
-- 涨停、梯队、新高及其他逐股明细默认展示“股票名称＋代码”。名称须与该事实日股票身份匹配；缺失或冲突写“名称待核”，不得只给裸代码而不说明缺口，也不得从旧日报复制名单。
-- 热门题材保留原榜数量，分别展示已确认成员、有效性未核验的关联、涨停原因涉及股票。部分名单、未收录、来源失败与真实0必须区分；每日重新核验，不为凑齐数量补猜。
-- 交付前核对全部图形面板及股票名称展示，保留来源跳转、搜索和手机布局检查。缺源时保留面板及明确状态，不宣称数据完整。摘要配图只使用对应报告日已生成且核验的图片，不复用旧日图；本偏好不新增定时任务或推送。
-
-## 精简阅读（2026-11-03）
-
-默认保留关键数字、短图例、日期与覆盖缺口，统计口径与来源收进原生折叠区。晋级以固定昨日名单为分母，各梯队可展开名单；情绪双日图仅消费同日正式证据中字段完整且数字自洽的对照，无法核验时保留原文。广度、次日反馈和风格图由正式来源渲染器输出，不额外取数或改变计算。老师观察使用分组摘要与完整折叠对照。
+2. 浏览器验收（不可仅以退出码或面板数量替代）：核验全部 **15 个面板**的数据映射、日期、缺值不补零、热力图行业/题材切换、新高窗口切换、机构单日/多日切换、搜索、来源跳转及 `1440 / 768 / 390px`（含窄屏单指标趋势图）与深色/打印可读性。浏览器不可用时须在交付报告中明确声明限制。

@@ -4,15 +4,15 @@
 
 ## 成交榜与成交额集中度
 
-2026-11-01：`volume-watch daily` 必须显式提供非空 `--input-by`；Make 入口默认 USER，既有21:00 runner 固定 launchd。请求者及开始/采集完成时间写入 `source_json.audit` 与 `capacity_trend.audit`；刷新回退保留旧证据审计，本次尝试审计在 `latest_attempt.audit`。手动补采使用 `--no-push`。
+- **审计与输入要求**：`volume-watch daily` 必须显式提供非空 `--input-by`；Make 入口默认 USER，既有 21:00 runner 固定 `launchd`。请求者及开始/采集完成时间写入 `source_json.audit` 与 `capacity_trend.audit`；刷新回退保留旧证据审计，本次尝试审计在 `latest_attempt.audit`。手动补采使用 `--no-push`。
 
-- 2026-07-29 运维补充（优先于下方旧耗时注记）：`volume-watch` 将题材健康状态持久化为 `complete/healthy_sparse/source_failed/fallback_preserved`，成功但 4/50 等小交集不得报来源缺口；`trend-leader daily` 先原子落 `data/reports/trend-leader/YYYY-MM-DD.md` 再推送，`--no-push` 仍落报告、`--dry-run` 不落；`pattern-scan` 用两个 worker 有界并发处理股票，每票仍保持行情成功后才取复权因子的调用顺序与次数，并按输入顺序消费结果。
+- **运维与并发边界**：`volume-watch` 将题材健康状态持久化为 `complete/healthy_sparse/source_failed/fallback_preserved`，成功但 4/50 等小交集不得报来源缺口；`trend-leader daily` 先原子落 `data/reports/trend-leader/YYYY-MM-DD.md` 再推送，`--no-push` 仍落报告、`--dry-run` 不落；`pattern-scan` 用两个 worker 有界并发处理股票，每票仍保持行情成功后才取复权因子的调用顺序与次数，并按输入顺序消费结果。
 
 - `scripts/project-python scripts/main.py volume-watch ...`（成交额 Top20 板块集中度：`daily` 采集+落库+渲染+钉钉推送[三档=裸/`--no-push` 落库不推(历史回补)/`--dry-run` 不落库仅打印] / `trend` 只读趋势；申万二级口径联动 `get_sector_rankings`，落 `daily_volume_concentration`；`daily` 报告额外含**成交额前50 区间涨幅排名**[独立取前50→`get_stock_daily_range` 算 5/10/20 日涨幅→**申万二级板块榜** + **同花顺概念题材榜**(多标签，复用 `get_ths_member` 反查 + 容器≤300 过滤，concepts 落 `gain_universe_json`)，组按组内涨幅最大个股降序/平手比次大，三档独立榜，全 [事实] 守红线]，经只读 API `/api/market/sector-gain-ranking/{date}`(`rankings`+`concept_rankings`) 在八步复盘「2.板块」双维度展示）
 
 - 成交榜容量趋势（出处 `teacher_notes#1089`）：随既有 `volume-watch daily` 对当日Top20逐票计算前复权MA20位置/方向及近5根有效K线涨跌（5根为工程窗口，不等于连续市场交易日），落既有 `source_json.capacity_trend`；同日同观察对象刷新失败可保留完整旧块并显式记录 `fallback_preserved/latest_attempt`。旧快照未计算、缺源不补零；正式复盘②板块区只读同日快照，不自动认定中军身份、不参与选股或计划。详见 `docs/capacity-trend.md`。
 
-2026-11-01 容量板块与历史：日报/正式复盘只读派生近10个开放日的板块汇总、动态样本比例及同股同分类变化；trend沿用--days（容量上限60）。完整SSE日历锁窗，旧快照未计算/缺日/失败/回退显式展示并阻断跨日比较；换榜和改类单列，比例只代表Top20可计算样本。两市成交额及来源另列，不新增采集/落库/调度。详见 `docs/capacity-trend.md`。
+- **容量板块与历史**：日报/正式复盘只读派生近 10 个开放日的板块汇总、动态样本比例及同股同分类变化；`trend` 沿用 `--days`（容量上限 60）。完整 SSE 日历锁窗，旧快照未计算/缺日/失败/回退显式展示并阻断跨日比较；换榜和改类单列，比例只代表 Top20 可计算样本。两市成交额及来源另列，不新增采集/落库/调度。详见 `docs/capacity-trend.md`。
 
 ## 历史天量与历史新高
 
@@ -24,7 +24,7 @@
 
 - `scripts/project-python scripts/main.py market-timing daily|signals ...`（大盘择时观察：6 指数[上证/深成/创业板/科创50/通达信微盘股880823（独立代码880823.TDX）/平均股价(通达信880003 经 pytdx 日线)] 斐波那契时间周期变盘点[双向 swing 拐点起算，命中 5/8/13/21/34/55，多指数同日共振增强] + 底分型生命周期[三K结构 none/forming/confirmed(放量中阳突破前高)/invalid，无状态从 bars 推导抗漏跑] + **周/月均线状态与事件**[出处老师《交易系统》课程第一课方向判断体系：收盘 vs 5周线/5月线位置 + 5周线/5月线方向，事件=站上5周线(带放量 qualifier)/跌破5周线(第一次警戒)/5周线拐头向下且收于线下(第二次警戒)/月线阴线打穿5/10/20月线/周线与月线反包K线；周月聚合含当前未完成期(同看盘软件，区别于 value-watch 只认完成周)，方向=与上一完成期比，事件=今昨视角翻转不重复报，无状态从 740 自然日 bars 推导抗漏跑，历史不足落 None 不硬算；**课程仓位档位语义(五成/七成/动态满仓)不进系统输出**] + 市场级客观上下文[两市成交额近20日地量分位/跌停家数/涨跌家数] → 落 `market_timing_signal`[PK(trade_date,index_code) 重跑 refreshed，含 `ma_state_json`/`ma_events_json`] + MD 只读观察清单 + 钉钉；全标 [判断] 守红线[不预判方向/不出价位/不给买卖建议]；daily 三档=裸[落库+推]/`--no-push`[落库+打印]/`--dry-run`[内存不落不推，历史校准]，`--pivot-index`+`--pivot-date` 手工 swing 覆盖[D3 hybrid，未知指数/非法日期/日期不在窗口 fail-fast]，`signals` 只读看池[`--date`/`--index`/`--json`]；工作日+周日 21:40 per-task launchd[接 trend-leader 21:30 之后]，不进 `schedule`/APScheduler）
 
-2026-11-29 创业板指（399006）归档国证月度权重、当日成分及已披露权重。20:00 盘后复用原有 runner，历史按 Tushare 月份回补。回查入口为 `scripts/project-python scripts/tools/chinext_weights.py show --as-of YYYY-MM-DD`，实际披露覆盖和按取得时点回看见[创业板指历史成分与权重](../../docs/chinext-weights.md)。
+- **创业板指（399006）权重**：归档国证月度权重、当日成分及已披露权重。20:00 盘后复用原有 runner，历史按 Tushare 月份回补。回查入口为 `scripts/project-python scripts/tools/chinext_weights.py show --as-of YYYY-MM-DD`，实际披露覆盖和按取得时点回看见[创业板指历史成分与权重](../../docs/chinext-weights.md)。
 
 ## 板块相关性与两融联动
 

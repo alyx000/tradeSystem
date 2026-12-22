@@ -1,349 +1,216 @@
-# 多 Agent 盘后复盘（9 路并行采集 → HTML 报告）
+# 多 Agent 盘后复盘（9 路并行采集 → 本地 HTML 报告）
 
-正式图表的面板清单、停用项、缺口和验收见[图形规范](html-report-template/visuals.md)。板块涨跌保留折叠证据。
+本流程是每日复盘的**默认形态**：「9 路 subagent 并行采集 → 主会话汇总裁决 → 生成 sidecar 与 7 块 HTML → 正式组装校验 → 本地静态 HTML 交付（`data/reports/复盘_YYYY-MM-DD.html`）」。
 
-2026-11-10 题材反馈固定简版：第2路提供全部有来源题材的昨日固定样本数、今日上涨数、再次涨停数及独立覆盖；主会话用一张四列对比表和上涨占比细条展示，详情折叠，不再默认做逐股方格或价格路径。优先于旧前三题材长摘要，详见[题材反馈展示规范](theme-feedback-display.md)。
-
-2026-11-03 交付更正：用户已取消默认发布到同一私有Site。多Agent复盘验证后默认交付本地HTML；仅用户明确要求Sites发布时使用[按需发布流程](sites-delivery.md)，不自动上传、重试或新增调度。
-
-2026-11-02 固定新增③“市场连续跌停股票”：第3路提供`consecutive_limit_down`完整逐股逐日证据，主会话保留名称＋代码、连续天数、起始日与覆盖状态。不得以当日跌停数/核心负反馈代替；缺源不补0，交付前必查。统一口径见[连续跌停固定项](consecutive-limit-down.md)。
-
-③情绪的正式组装器固定生成 `data-emotion-change` 五段卡：第3路须同时交付严格 T-1 可比市场事实、T-1 前12核心逐股反馈变化、同日断板股盘中反馈及 `height_breakthrough` 20开放日比较。输出分“阶段结论—止跌信号—新周期确认—代表个股—数据状态”，事实与判断分层；严格基线或任一来源缺失时保留 `partial/未计算`，不得换用更早日期或写成0。
-
-2026-11-02 用户固定要求：每日 HTML 必须生成“老师核心锚点”和“老师提到的指数关键点位”。第9路读取本次原文、主会话准备 `teacher_anchors_<REPORT_DATE>.html`；正式组装器核对所选数据库的 note ID、归档日和引文后，在老师章节生成默认可见的分组摘要；两张完整表与来源原文默认折叠（2026-11-03精简偏好）。保留确认条件、观点日期、不同老师分歧与转写待核；缺源明确显示，不把旧观点冒充今日事实。详见 [老师锚点与指数点位规范](html-report-template/teacher-anchors.md)。
-
-2026-11-02 周末/休市图形修复（优先于下方“同日报告日”旧描述）：正式组装器和分钟 sidecar 生成器通过 `services.review_visual_context` 只读核验完整 SSE 交易日历，区分报告日 R、最近事实日 F、成分快照日 C。开放日 F=R，来源失败不回退；只有逐自然日完整证明 F 开放、(F,R] 全休市，才展示 F 的历史行情。日历缺失不猜测。分钟/容量/板块/新高/反馈图按 F 校验，事件日历与待验证清单仍按 R。行业优先 F 快照，缺失才允许采用 R 快照回看并显式 partial/非历史成分回放；已存在的失败 F 快照不得被覆盖，当前名称不能补证历史梯队资格。正式归档与原始回执日期不改写。容量兼容带“收盘/MA5”等标签的均线数值，并显示名称＋代码。断板分布读取 F 盘后归档；风格图读取严格上一开放日的 premium_backfill 并核验其自身来源/反馈日期，不依赖人气股回执，缺失组不补零。交付需检查全部面板实际数据和交互，不只检查面板数量；详见 `visuals.md` 的日期契约与验收。
-
-## 用户每日复盘默认模板（2026-10-30）
-
-用户已确认：以后每日复盘默认沿用2026-10-29版多 Agent HTML 模板。此偏好优先于旧的入口选择说明；未明确要求其他形式时，走多 Agent HTML 流程，无需再次确认模板，不默认写入表单或计划层。
-
-- 固定保留现行图表（不含涨停时间轴）、现有章节与可展开证据；行业与热门题材视角都保留。每次组装前按 `visuals.md`（HTML模板目录）逐项读取/核验当日来源与严格开放日窗口，并准备 `visual_identity_sources_<报告日>.json`；不能因未准备来源而静默省略图表。
-- 涨停、梯队、新高及其他逐股明细默认展示“股票名称＋代码”。名称须与该事实日股票身份匹配；缺失或冲突写“名称待核”，不得只给裸代码而不说明缺口，也不得从旧日报复制名单。
-- 热门题材保留原榜数量，分别展示已确认成员、有效性未核验的关联、涨停原因涉及股票。部分名单、未收录、来源失败与真实0必须区分；每日重新核验，不为凑齐数量补猜。
-- 交付前核对全部图形面板及股票名称展示，保留来源跳转、搜索和手机布局检查。缺源时保留面板及明确状态，不宣称数据完整。摘要配图只使用对应报告日已生成且核验的图片，不复用旧日图；本偏好不新增定时任务或推送。
-
-2026-10-30 热门题材视角：五日热力图增加“申万行业／热门题材”切换，题材使用逐日 `limit_cpt_list` 原榜聚合，默认今日原榜前10。原始信封/哈希/日期/排名/计数对账；未收录≠0、失败≠部分覆盖；泛概念及少量行业保留原榜口径，不声称剔ST。无完整当日成员归档时不编股票名单；多标签不能跨行加总。详见模板 `visuals.md`，同步 `review_theme_visuals.py` 与专项/浏览器验收。
-
-②保留近五个开放日行业和题材涨停热力图，优先读取完整 U/ST 归档。板块涨跌分布只作折叠证据，无行情不算平盘，ST 名单与名称并集差异须披露，缺源不补零。
-
-2026-10-30（用于10-29复盘）：核对热门板块涨停数（首板/连板/前日对照）、断板个股分布、固定昨日梯队去向及新高身份变迁。主会话须保存双日涨停/ST、当日日线与同日申万二级成员原始回执 `visual_identity_sources_<日期>.json`；正式组装及验收与来源逐项对账，缺源/失败保留，详情见模板 `visuals.md`。同日分类用于两日对照，热门不等于主线；不新增采集、业务写入或推送。同步身份服务测试与浏览器验收。
-
-2026-10-29：分块完成后正式组装器默认加入证据图表，遵循[图形层规范](html-report-template/visuals.md)。第2路须区分当日行业涨跌与5/20日表现；主会话把已核验的当日涨跌事实段落放入s2证据，附 `data-viz-measure="sector-daily-return-pct"`、`data-viz-as-of`、`data-viz-kind="fact"`、`data-viz-source-status` 四项属性。无同日事实时保留缺口，不拿判断或历史窗口补图。图形与来源跳转须经过桌面/手机浏览器验收。imagegen 摘要图如已授权生成，校对后按规范文件名保存并由组装器内嵌；无图不阻塞，不自动复用前日图。
-
-2026-10-26 修正：当日最高连板高度使用独立 `current_height` 事实，不再由20日突破事件窗是否完整决定可见性。旧日报可用同日完整涨停明细或经过日期/身份/分页/哈希验证的补采恢复，真实缺源仍断线。历史反馈允许验证后的本地旁路报告补缺，保留原状态与补采时点；休市板块增量及趋势证据须有连续日历证明最近事实日，不读取休市日不存在的盘后文件。
-
-> 本文档沉淀「9 路 subagent 并行采集 → 主会话汇总裁决 → 固定章节 HTML 报告」的复盘工作流，
-> 默认产物是本地只读 HTML（`data/reports/复盘_YYYY-MM-DD.html`）。不写复盘工作台或交易计划。单独保存须有对应授权与可审计的标准入口。
-
-## 用户手写复盘跨日闭环（2026-11-08）
-
-主会话在分工前读取[手写复盘闭环](handwritten-review.md)及`data/handwritten-review/`已校验档案，把严格前一开放日条件ID和固定观察对象分配给已有第1/2/3/8路；第9路的老师来源保持独立。汇总时按ID逐条回收到⓪，按唯一归属在②／③／⑤保留固定对象反馈，⑧写具体对象、验证时点与条件。新增对象不能替换昨日名单；缺项列名待核，未定义阈值不判超/符合/低于预期。原文独立阅读器只用于用户记录与事后整理，不能冒充已验证行情。无当日手写稿也继续回收既有条件；不新增采集路数、调度、业务写入，不恢复“板块核心联动”。交付前核对三处内容及日期/来源/状态；当前是Agent执行要求，不是组装器自动评分。
+- **只读与交付边界**：产物为本地只读单文件 HTML，不写复盘工作台、交易计划层或认知库（如需回写工作台，交由用户在 Web 复盘工作台确认保存）；默认本地交付，仅用户明确要求时才按 [Sites 按需发布](sites-delivery.md) 上传。
+- **单一真源分工**：本文件负责 9 路编排、数据口径基线与内容裁决；HTML/DOM 属性硬门与自动注入模块见 [HTML 报告模板](html-report-template/README.md)；15 类视觉面板、休市 `R/F/C` 日期契约与身份来源见 [图形层规范](html-report-template/visuals.md)。
 
 ## 编排总览
 
-1. **9 路 subagent 并行发车**：每路一个数据面，仍执行完整采集和计算；各自把结构化主输出与完整证据写到 scratchpad（`<job>/tmp/<面>_<date>.md`）。
-2. **主会话汇总裁决**：读 9 份素材，做口径仲裁、第 0 节判分和跨面冲突对齐；完成八步复盘与认知对照的综合后再生成重点因子裁决。正文只接收变化、冲突、会改变总裁决或直接影响持仓检视的内容。
-3. **生成指数分钟结构 sidecar**：调用 `build_index_intraday_manifest.py` 只读生成六指数 × 15/30/60 分钟 18 组事实；禁止手写、用日线补位或省略失败格。
-4. **生成确定性容量 sidecar**：主会话从板块结论中选定 1～3 个申万二级方向，调用模板内 `build_capacity_manifest.py` 从只读镜像生成 `capacity_<REPORT_DATE>.json`；Agent 不得自行计算后手写排名。
-5. **生成滚动新高 sidecar**：调用 `build_new_high_structure_manifest.py` 对最近 251 个开放日的 `daily.high × adj_factor` 只读重算 60/120/250 日结构；不得用 `daily_new_high_stats` 的全历史高水位口径替代。
-6. **每日老师观察表**：第9路与主会话按 [固定规范](html-report-template/teacher-anchors.md) 整理核心锚点和指数点位；只摘录有出处的观点与条件，不由行情代拟。
-7. **分块渲染 HTML**：固定 7 个 body chunk（见下）→ 结构、Claim、证据、预算、三份 sidecar 契约和外部依赖校验 → 与 `review_style.css` 组装 → 只读落盘。任何硬门不通过都拒绝生成，不自动删字。
+1. **前置核对**：读取 [手写复盘闭环](handwritten-review.md) 与 `data/handwritten-review/` 已校验档案，提取严格上一开放日条件 ID 与固定观察对象并分配至对应路（第 9 路老师来源保持独立）。休市复盘按 [图形层规范](html-report-template/visuals.md#休市与开放日日期契约r--f--c) 区分报告日 `R`、事实日 `F`、成分快照日 `C`。
+2. **9 路 subagent 并行发车**：每路完整采集与计算，将结构化主输出与完整证据写入 `<job>/tmp/<面>_<date>.md`（不得因正文预算删减采集）。
+3. **主会话汇总裁决**：读 9 份素材，完成口径仲裁、第 0 节判分、增量资金渠道推断、用户模板填空整理及跨面冲突对齐；完成八步复盘与认知对照后再生成重点因子裁决。正文只保留变化、冲突、改变总裁决或影响持仓的内容。
+4. **生成确定性 sidecar 与辅助片段**（禁止手写或复制旧文件）：
+   - `build_index_intraday_manifest.py` → `index_intraday_<R>.json`（六指数 × 15/30/60 分钟 18 组结构）
+   - `build_capacity_manifest.py` → `capacity_<R>.json`（选定 1～3 个申万二级方向的容量排名）
+   - `build_new_high_structure_manifest.py` → `new_high_<R>.json`（近 251 开放日滚动 60/120/250 日新高）
+   - `visual_identity_sources_<R>.json`（由程序序列化近 5 日 U/ST、当日日线、分类日 `C` 申万二级成分与逐日题材原榜，见 [visuals.md](html-report-template/visuals.md)）
+   - `teacher_anchors_<R>.html`（按 [teacher-anchors.md](html-report-template/teacher-anchors.md) 整理老师核心锚点与指数关键点位）
+   - `review_template_answers_<R>.html`（按 [template-content.md](html-report-template/template-content.md) 整理板块推演 11 项与龙头接力 5 项）
+5. **分块渲染与官方组装**：写 7 个 body chunk → 运行 `assemble_report.py`（自动注入盘后/情绪/外汇/反馈/事件/15 面板与阅读增强脚本，并做结构、Claim、证据、预算、sidecar 及静态安全硬校验；任一硬门不通过即拒绝落盘，不自动删字）→ 桌面/手机浏览器核验后本地交付。
 
 ## 9 路分工
 
-主会话汇总第1/2/3/4/5路后，必须按[增量资金推断](incremental-capital.md)回答当下更可能是哪类资金渠道、支持/反证及缺口。第1路提供融资与成交，第2/3路提供板块和风格代理，第4路提供机构席位样本，第5路提供ETF净申赎；原始事实/日期/窗口/覆盖须可追溯。结果放①大势唯一`data-incremental-capital`摘要与证据表；不可把ETF、融资、龙虎榜相加，不能从风格推定投资者身份。具体候选缺少两类当日完整支持时用unknown；没有整理证据时自动missing-data，不得假装已分析。
-
 | 路 | 面 | 主要数据源 | 素材文件 |
-|---|---|---|---|
-| 1 | 大势/大类资产/外汇掉期/择时/期指/两融/多周期结构 | `daily/<T>/post-market.yaml` 的 `raw_data.global_indices / global_indices_apac / us_china_assets / commodities / risk_indicators / forex / fx_swaps`（旧归档缺跨资产块时才回退同日 `pre-market.yaml.market_data`）+ 镜像 index_daily/fut_daily + 库 market_timing_signal / margin_index_correlation_daily + pytdx 通达信直连（六指数 15/30/60 分钟 K 线，见专属小节） | market_YYYY-MM-DD.md |
-| 2 | 板块/集中度/全行业拥挤度/主升主跌辨识度/资金流/研报业绩 | 库 daily_volume_concentration + CLI `sector-crowding report --date <T>`（只读，底表 sector_crowding_daily）+ 镜像 daily/sw_daily/moneyflow_ind_ths + data/reports | sector_*.md |
-| 3 | 情绪/涨跌停/连板梯队/事后反馈 | 镜像 limit_list_d(U/D/Z) + daily；同日 `emotion-leader` JSON；`data/reports/shock-feedback/<T>.md`；`daily/<T>/post-market.yaml.raw_data.board_break_feedback`；断板反包候选另读 board-break 报告 | emotion_*.md |
-| 4 | 龙虎榜 | 镜像 top_list/top_inst | lhb_*.md |
-| 5 | ETF 份额申赎 | 镜像 fund_share/fund_daily | etf_flow_*.md |
-| 6 | 板块相关性 | 库 sector_correlation_daily | sector_corr_*.md |
-| 7 | 历史同类日基率 | 镜像 index_daily 全历史 | analog_days_*.md |
-| 8 | 龙头/趋势池/滚动新高/派生报告 | 库 trend_leader_pool + 镜像 251 个开放日 daily/adj_factor + data/reports 四份派生报告 | trend_*.md |
-| 9 | 老师观点/持仓/行业信息/未来事件窗 | 库 teacher_notes/holdings/broker_executions/trade_thesis/industry_info/calendar_events + 交易日历 | teacher_portfolio_*.md |
+| --- | --- | --- | --- |
+| 1 | 大势 / 大类资产 / 外汇掉期 / 择时 / 期指 / 两融 / 多周期结构 | `daily/<F>/post-market.yaml`（`global_indices*` / `us_china_assets` / `commodities` / `risk_indicators` / `forex` / `fx_swaps` / `cross_asset_quotes`；旧归档缺跨资产块时才回退同日 `pre-market.yaml.market_data`）+ 镜像 `index_daily` / `fut_daily` + 库 `market_timing_signal` / `margin_index_correlation_daily` + pytdx 六指数 15/30/60m | `market_<R>.md` |
+| 2 | 板块 / 集中度 / 全行业拥挤度 / 趋势标签 / 辨识度 / 题材反馈 / 研报业绩 | 库 `daily_volume_concentration` + `sector-crowding report --date <F>` + `research-digest trend --json --top 31` + 镜像 `daily` / `sw_daily` / `moneyflow_ind_ths` + `daily/<F>/post-market.yaml`（`sector_increment` / `sector_adjustment_risk` / `theme_launch`）+ 独立盘面跟踪回执 `data/reports/market-followup/<F>/receipt.json`（见 [market-followup.md](../../../../docs/market-followup.md)） | `sector_<R>.md` |
+| 3 | 情绪 / 涨跌停 / 连续跌停 / 梯队 / 核心生命周期 / 事后反馈 | 镜像 `limit_list_d(U/D/Z)` + `daily`；同日及严格 T-1 `emotion-leader` JSON 与盘后归档；`shock-feedback/<F>.md`；`post-market.yaml.raw_data`（`board_break_feedback` / `consecutive_pool` / `consecutive_limit_down`）；`board-break/<F>.md` | `emotion_<R>.md` |
+| 4 | 龙虎榜与机构席位 | 镜像 `top_list` / `top_inst` | `lhb_<R>.md` |
+| 5 | ETF 份额申赎 | 镜像 `fund_share` / `fund_daily` | `etf_flow_<R>.md` |
+| 6 | 板块相关性 | 库 `sector_correlation_daily` | `sector_corr_<R>.md` |
+| 7 | 历史同类日基率 | 镜像 `index_daily` 全历史 | `analog_days_<R>.md` |
+| 8 | 龙头 / 趋势池 / 滚动新高 / 派生报告 | 库 `trend_leader_pool` + 镜像近 251 开放日 `daily` / `adj_factor` + `data/reports/` 派生报告（含 `trend-leader/<F>.review.json`） | `trend_<R>.md` |
+| 9 | 老师观点 / 持仓 / 行业信息 / 未来事件窗 | 库 `teacher_notes` / `holdings` / `broker_executions` / `trade_thesis` / `industry_info` / `calendar_events` + `tracking/calendar_auto.yaml` + `trade_calendar` | `teacher_portfolio_<R>.md` |
 
-## 用户模板的逐项整理
+## 跨路专项合成要求
 
-②板块与⑤龙头固定包含用户文档的两套模板和思维导图。第2路提供板块扫描、周期/连接点、A–E优先级、主动定性、回流、充分演绎及逻辑审美证据；第3路提供情绪、晋级及连续两天负反馈；第8路提供核心身份、同梯队对照及趋势条件。主会话综合第1/9路及原报告证据，按[模板内容契约](html-report-template/template-content.md)生成 `review_template_answers_<REPORT_DATE>.html`。
-
-只整理本次已有证据，不为填空强制补采。每项有结论须引用报告来源章节；小/大周期、A–E优先级不能仅由单日涨幅或成交集中度推定。连续2天风险须逐日核验，不以1天数据代替。三选一是教学原文中的交易思路分类，报告只评估证据与模式条件，不代用户下操作决定。竞价标待验证，仓位、执行、滚动选择标待用户填写；缺源保留partial/source_failed/missing-data。原文及两图由组装器内嵌，不作为盘面事实或自动执行指令。
+- **手写复盘跨日闭环**：主会话汇总时按条件 ID 逐条回收到 ⓪，按唯一归属在 ②／③／⑤ 保留固定对象反馈，在 ⑧ 写具体对象、验证时点与满足/失效条件。新增对象不替换昨日名单；无当日手写稿也继续回收既有条件；未定义阈值不判超/符合/低于预期，缺项标待核，不恢复已停用的「板块核心联动」。详见 [handwritten-review.md](handwritten-review.md)。
+- **增量资金推断**：主会话综合第 1 路（融资与成交）、第 2/3 路（板块与风格代理）、第 4 路（机构席位样本）、第 5 路（ETF 净申赎），按 [incremental-capital.md](incremental-capital.md) 生成 ① 大势唯一 `data-incremental-capital` 判断与折叠证据表。不得把 ETF、融资、龙虎榜相加，不得仅凭风格推定投资者身份；具体候选缺少两类当日完整支持时标 `unknown`。
+- **用户模板填空**：第 2/3/8 路提供板块扫描、周期/连接点、A–E 优先级、回流/充分演绎/逻辑审美、情绪晋级与连续两日负反馈、核心身份与趋势条件；主会话综合第 1/9 路按 [template-content.md](html-report-template/template-content.md) 生成 `review_template_answers_<R>.html`。只整理已有证据，不为填空补采；竞价标待验证，仓位/执行/滚动标待用户填写；缺源保留 `partial/source_failed/missing-data`。
 
 ## 单路输出契约（采集完整，主输出精简）
 
-9 路不得因正文预算而减少采集。每路素材固定包含：
+每路素材固定包含：
 
 | 字段 | 约束 |
-|---|---|
+| --- | --- |
 | `verdict` | 1 条本路裁决，标 `[事实]` 或 `[判断]` |
 | `delta_facts` | 最多 3 条，只写相对上一交易日发生变化的事实 |
-| `conflicts_or_gaps` | 最多 2 条，记录来源冲突或会影响可信度的数据缺口 |
-| `confirm_if` / `invalidate_if` | 各 1 条，必须是下一交易日可核验条件 |
-| `freshness` | 同时记录来源数据日、所归属交易日和抓取时间；三者不可相互替代 |
-| `evidence` | 完整必备事实、原始表格、老师原文、历史序列与计算口径；不得因未进入正文而丢弃 |
+| `conflicts_or_gaps` | 最多 2 条，记录来源冲突或影响可信度的数据缺口 |
+| `confirm_if` / `invalidate_if` | 各 1 条，下一交易日可核验条件 |
+| `freshness` | 同时记录来源数据日、归属交易日与抓取时间，三者不可替代 |
+| `evidence` | 完整必备事实、原始表格、老师原文、历史序列与口径，不得因未进正文而丢弃 |
 
-板块路与事件窗有额外必备素材，不能只写进自由文本：
+各路专属必交素材：
 
-| 路 | 专属字段 | 强制内容 |
-|---|---|---|
-| 1 | `big_picture_verdict` | 默认可见 1 句，必须同时点明大势、大类资产、外汇与掉期；报告日休市时明确最近事实日，不把抓取日或周末当成新行情 |
-| 1 | `cross_asset_context` / `rmb_fx_observation` | 折叠证据分别保留全球权益/中国风险映射/商品/波动率/利率，以及 USD/CNY 在岸即期买卖中值与 1Y C-Swap；带来源日、抓取/定盘时间、价格语义和结构化 `v1 / missing-data` 状态，任一缺失须进入 conflicts_or_gaps 与 `ops` |
-| 1 | `index_intraday_structure` | 六指数 × 15/30/60 分钟共 18 组；路 1 只给跨周期一句话判断，正式 HTML 明细由 `index_intraday_<T>.json` sidecar 自动注入，不得手写或用日线补位 |
-| 2 | `sector_concentration_verdict` | 1 句集中度裁决，至少对照当日与上一交易日；即使无法裁决也必须输出结构化状态 |
-| 2 | `sector_concentration_evidence` | 完整集中度事实表；完整无记录与来源不完整必须分别标 `none / missing-data` |
-| 2 | `sector_labels_verdict` | 默认可见 1 句标签汇总：`[事实]` 半年线上/年线上命中数，`[判断]` 近期价量共振/年线+共振命中数；部分覆盖或无法判定必须在本句显式披露 |
-| 2 | `sector_labels_evidence` | 申万二级标签命中并集及完整汇总元数据：`close>MA144/MA233`、最近 10 个交易快照日内 close/amount 同日突破此前 20 日高点；保留最近共振日、三类数据不足数与 `complete / partial / failed`，不得把 `null` 写成 `false` |
-| 2 | `rising_recognition` / `falling_recognition` | 主升与主跌方向 × 辨识度个股矩阵必须成对采集；任一侧无合格项也保留该侧 `none`，来源不足标 `missing-data`，不得只交付主跌矩阵 |
-| 2 | `sector_crowding_snapshot` | 全行业拥挤度快照（卞老师三维度框架）：跑只读 `scripts/project-python scripts/main.py sector-crowding report --date <T>`，采集 ① 交易拥挤度（占比 + 历史分位，标注 ≥30%/≥40% 绝对参考线触及情况）② 斜率拥挤度（5/20/60 日涨幅 + 20 日斜率分位，≥90% 标高斜率）③ 双高清单状态（有名单列名单，无双高显式写「无双高拥挤板块」）④ 同一输出中的半年线/年线/近期价量共振标签汇总与命中清单。资金流代理维度已由其他路承载，不重复采集。CLI 失败或当日无行时标 `missing-data` 记入 conflicts_or_gaps，不得静默省略 |
-| 2 | `research_coverage_trend` | 研报覆盖趋势（机构议程背景）：跑只读 `scripts/project-python scripts/main.py research-digest trend --json --top 31` 取申万一级**全量 31 行业**（不接受 Top10 截断口径），保留 recent/prior 窗口日期、逐行业 `recent_share / delta_pp / streak_up`；`streak_up`（连续上行有效日数，完整窗<2 为 null=数据不足）≥3 且 `delta_pp>0` 的行业单列「覆盖持续上行候选」，全 [事实] 计数、解读标 [判断]。**定位=机构议程背景（卖方研究日历），禁止当短线方向先验**（2026-07 实测 Δpp 与后 1~2 日板块涨跌 Spearman≈0），持续上行只作机构关注度提升的中期观察信号（认知出处参照 teacher_notes#614）。CLI 失败或库内有效日不足标 `missing-data` 记入 conflicts_or_gaps，不得静默省略 |
-| 3 | `emotion_leader_lifecycle` / `height_breakthrough` | 复用同日及最近最多 20 份 `data/reports/emotion-leader/<T>.json`，保留 status、历史覆盖、增量刷新模式/数量、活跃/归档、今日涨停/创新高、今日晋级、新增二连板候选、前 12 只核心跟踪及 source_errors；前 12 不设 +5% 门槛，按数据可判/人工确认/历史高度/启动日由新到旧/生命周期辨识度排序，并逐股标正负反馈，不得遗漏核心负反馈；另保留逐日非 ST 最高连板趋势、目标日与此前 20 个开放日最高连板对比和打开高度核心的启动日。趋势缺日断线且不补 0；波段固定标 `[判断]`；高度对比标 `[事实]`、启动日节点候选标 `[判断]`，`partial/source_failed/missing_data` 不得写成空池、0 或未触发 |
-| 3 | `shock_feedback` | 读取同日 `data/reports/shock-feedback/<T>.md`，保留上游 `ok / partial / empty / source_failed`、回看窗口、事件数和逐事件 T+1/T+3/T+5/T+10；同股二次触发按 `(code, 触发日)` 分开，`—` 表示样本未走满而非 0。`partial` 有有效行时保留明细并进入 conflicts_or_gaps，无有效行时写 `missing-data + partial`；`empty` 才可写 `none`，`source_failed` 必须写 `missing-data` |
-| 3 | `board_break_feedback` | 读取 `daily/<T>/post-market.yaml.raw_data.board_break_feedback`，固定时间轴为 `T-2 连板≥2且非ST → T-1 有交易但不再涨停 → T 日反馈`；保留三日日期、断板候选/确认/反馈样本数、覆盖率、开盘/收盘均值与中位数、再涨停/跌停计数及逐股明细。该统计独立于 `board-break` 观察清单，不套用主板、断板涨幅≤6%、非跌停、打分或 PK 门槛；`partial` 无有效行时写 `missing-data + partial`，任何 `partial/source_failed` 都不得渲染成 0 |
-| 3→④ | `style_board_break_feedback` | 从同一 `board_break_feedback` 只投影聚合事实到④风格：样本/覆盖率、开收盘均值与中位数、高开/收涨率、再涨停/跌停计数；不得复制股票名称或逐股明细。HTML 使用默认可见 `data-style-board-break-feedback` 与③逐行重算对账；仅完整 `ok` 正样本进入 `style_regime.board_break_realization`，`partial/source_failed` 不抬高证据质量 |
-| 组装器→④ | `style_market_effect` | 组装器从最近最多 5 份可用盘后 YAML 的非 ST 涨停逐股池重算并逐日展示总涨停/首板/连板/10/20/30cm，当前日另展示各板型最高高度；北交所 `.BJ` 单列并与 30cm 对账。同日严重异动 Markdown 的 T+1/T+3/T+5/T+10 汇总投影为默认可见 `[判断]`。使用唯一 `data-style-market-effect` + `data-style-shock-feedback`，chunk 禁止手写；缺失自动进入 ops，不补 0 |
-| 组装器→④ | `style_low_price_effect` | 组装器严格读取报告日盘后 YAML 的 `raw_data.low_price_effect`，默认可见收盘价 `<=10` 元低价股的样本、等权涨跌中位/均值、上涨率、`>=5%`/`<=-5%`、真实涨跌停率、成交额占比、相对全市场中位差，并拆 `<=5` 元与 `5～10` 元。使用唯一 `data-style-low-price-effect`，chunk 禁止手写；`partial` 保留核心值并把缺项标“未计算”，`source_failed`/缺块用 `missing-data`，不回退旧日、不补 0 |
-| 4 | `institution_flow` / `institution_one_way` | 以全部机构席位为主表：至少展示净买 Top 3 与净卖 Top 3，逐股给出机构买/卖/净额、当日涨跌幅/换手/成交额、龙虎榜整体买/卖/净额及上榜原因；分项缺失时明示“买卖分项未留存”。单向席位只作辅助表：对 `top_inst` 先按 `(ts_code, exalter, reason, buy, sell)` 指纹去重，以 `buy>0 且 sell=0` / `sell>0 且 buy=0` 判定，只买/只卖合并一表；单日金额 Top 6、多日 Top 3，只保留榜单段/股票/方向/金额/当日涨幅/申万二级及主要题材。不再另列逐席、该股机构合计、龙虎榜整体、上榜原因或个股归属对照表。板块/题材汇总合并一表，两维度各取单向总额 Top 3，题材同暴露标签合并，多标签不可求和。当前成员关系须标取数时间/覆盖；“机构专用”不能冒充可识别机构家数；单日/多日不直加 |
+| 路 | 专属素材 | 核心内容与口径边界 |
+| --- | --- | --- |
+| 1 | `big_picture_verdict` / `cross_asset_context` / `rmb_fx_observation` | 正文 1 句同时覆盖大势、大类资产、外汇与掉期；折叠层保留五类跨资产事实与 USD/CNY 即期中值 + 1Y C-Swap（见下方硬契约）；`cross_asset_quotes`（布伦特/DXY/XAU）由组装器自动附表 |
+| 1 | `index_analysis` / `daily_ma_cross_check` / `index_intraday_structure` | 按 [index-analysis.md](index-analysis.md) 逐指数核对 MA5/MA10 死叉风险、MA5 方向、日线 MACD 近 5 日、5 日量价与 60m 对照；六指数 15/30/60m 明细由 sidecar 注入 |
+| 2 | `sector_concentration_*` / `sector_labels_*` / `rising_recognition` / `falling_recognition` | 正文保留 1 句集中度裁决 + 1 句趋势标签汇总（半年线/年线 `[事实]`，近期价量共振 `[判断]`）；主升/主跌辨识度矩阵必须成对采集；当日行业涨跌事实段带 `data-viz-*` 契约供图表投影；`gain_concept=healthy_sparse` 写「交集稀疏」而非「概念标签缺失」 |
+| 2 | `sector_crowding_snapshot` / `research_coverage_trend` | 只读 `sector-crowding report --date <F>`（命名为「全行业交易拥挤度」，与 Top20 主线集中度分表）+ `research-digest trend --json --top 31`（全量 31 行业，保留 `recent` / `prior` 窗口日期与逐行业 `recent_share / delta_pp / streak_up`；定位=机构议程背景，禁作短线方向先验，`streak_up ≥ 3 ∧ Δpp > 0` 单列观察候选）。**历史回看防未来数据**：`research-digest trend` 无 `--date` 参数、始终读库内最新有效日，因此必须核对 `recent_days` 与 `prior_days` 均不晚于事实日 `F`；无法取得对应历史窗口时标 `missing-data` 留缺，不得将事实日之后的研报纳入当日判断 |
+| 2 | `theme_feedback` | 提供全部有来源题材的昨日固定涨停样本、今日上涨、再次涨停与独立覆盖；正式渲染器输出四列对比表（详见 [theme-feedback-display.md](theme-feedback-display.md)） |
+| 3 | `emotion_leader_lifecycle` / `emotion_change` / `height_breakthrough` | 提供同日与严格 T-1 可比市场事实、T-1 前 12 核心逐股反馈变化、同日断板股反馈及 20 开放日最高连板比较；当日最高板读取独立 `current_height`（不受 20 日突破窗完整性限制） |
+| 3 | `consecutive_limit_down` / `shock_feedback` / `board_break_feedback` / `board_break_ranking` | 固定交付市场连续跌停逐股逐日证据（见 [consecutive-limit-down.md](consecutive-limit-down.md)）；异动监管反馈与断板次日反馈分开，不套用 `board-break` 选股门槛；断板反包候选榜由组装器只读 `data/reports/board-break/<F>.md` 注入 |
+| 4 | `institution_flow` / `institution_one_way` | **全部机构席位主表为主**（至少净买 Top 3 + 净卖 Top 3，含买卖净/涨跌幅/换手/成交额/龙虎榜整体/上榜原因；缺分项标「买卖分项未留存」）；**单向席位精简辅助**（指纹 `(ts_code, exalter, reason, buy, sell)` 去重，严格 `buy>0 ∧ sell=0` / `sell>0 ∧ buy=0`，只买/只卖合为一表：单日 Top 6、多日 Top 3，板块/题材合为一表各 Top 3，多标签不求和，单日/多日不直加，「机构专用」称席位不称家数） |
+| 8 | `new_high_structure_*` / `trend_leader` | 滚动 60/120/250 日新高结构由 sidecar 驱动；趋势池仅提供历史身份与派生报告，不得提供容量筛选宇宙 |
+| 9 | `event_window_*` / `teacher_anchors` | 1 句事件窗裁决 + 报告日后 7 个自然日事件表（股指期货交割由组装器另行推算）；老师核心锚点与指数关键点位按 [teacher-anchors.md](html-report-template/teacher-anchors.md) 整理 |
 
-`institution_flow` 是主视图，`institution_one_way` 是精简辅助视图；不得再用一句文字摘要代替全部机构逐股主表，也不得以单向席位的完整审计明细挤占主视图。
+主会话取材优先级：
 
-板块路读取 `daily_volume_concentration.source_json.gain_concept` 判题材标签健康：`healthy_sparse` 表示热概念 Top15 与成交额前50的成功小交集（如 4/50），必须写“交集稀疏”而不是“概念标签缺失”；只有 `source_failed` 才是本次来源失败，`fallback_preserved` 须说明沿用同日既有标签。旧记录没有该字段时标口径未知，不得仅凭标签数量反推失败。
-| 8 | `new_high_structure_verdict` / `new_high_structure_evidence` | 前复权滚动 60/120/250 日双日计数、60 日行业 Top3/CR3、名单延续与最多 5 个代表票；不同于全历史高水位任务 |
-| 9 | `event_window_verdict` / `event_window_evidence` | 1 句节点裁决 + 报告日后 7 个自然日的事件窗；事件日期须标交易/休市并说明是否影响次日验证；股指期货交割由组装器另行只读推算，前5个交易日至当日必须在速览及⑥默认可见，不受宏观清单裁剪；规则/SSE日历代理与公告未核验边界详见模板 |
+- **P0**：总裁决、active 持仓变化/失效条件、影响结论可信度的关键缺口（必须默认可见）。
+- **P1**：相对前日有效变化、多来源冲突、服务次日确认/证伪的证据（正文预算内可见）。
+- **P2**：无变化存量、完整历史、原始明细、正常运维状态与方法说明（进入折叠证据层；重复解释不进入任一层）。
 
-主会话按优先级取材：
+## 口径基线（必带进 subagent prompt）
 
-- **P0**：总裁决、active 持仓变化/失效条件，以及足以改变结论可信度的关键缺口；必须保持可见。
-- **P1**：相对前日的有效变化、多来源冲突和直接服务次日确认/证伪的证据；在正文预算内可见。
-- **P2**：无变化的存量跟踪、完整历史、原始明细、正常运维状态和方法说明；只进入折叠证据层。重复解释不进入任一层。
-
-## 口径基线（每次复盘必须携带进 subagent prompt，防复发陷阱）
-
-### 单位换算（provider API 事实，易错）
+### 单位换算
 
 | 接口 | 字段 | 单位 → 亿 |
-|---|---|---|
-| tushare `index_daily` | amount | 千元 → 亿 = /1e5 |
-| tushare `sw_daily` | amount | **万元** → 亿 = /1e4（与 index_daily 不同！） |
-| tushare `top_list`/`top_inst` | 金额 | **元** → 亿 = /1e8 |
-| tushare `fund_share` | fd_share | **万份** → 亿份 = /1e4 |
-| tushare `moneyflow_ind_ths` | net_amount | 打印一行核对量级（历史用 半导体 +103 亿 校准过） |
+| --- | --- | --- |
+| tushare `index_daily` | `amount` | 千元 → 亿 = `/1e5` |
+| tushare `sw_daily` | `amount` | **万元** → 亿 = `/1e4`（与 `index_daily` 不同） |
+| tushare `top_list` / `top_inst` | 金额 | **元** → 亿 = `/1e8` |
+| tushare `fund_share` | `fd_share` | **万份** → 亿份 = `/1e4` |
+| tushare `moneyflow_ind_ths` | `net_amount` | 打印一行核对量级 |
 
-### 两市成交额口径（血泪教训）
+### 两市成交额口径
 
-- **综指口径 = 上证综指 000001.SH + 深证综指 399106.SZ**。深市腿**必须** 399106（深证综指，全深市），
-  **不是** 399001（深证成指，仅约 500 成分股）。2026-07-07~09 深市腿曾退化为 399001 成指口径，两市总额
-  从 3 万亿+ 压到 2 万亿静默落库三日。
-- 库内 `daily_volume_concentration.market_total_billion` 与 `market_timing_signal.market_amount_yi` 的取数指数
-  见代码常量 `scripts/services/market_timing/constants.py:MARKET_AMOUNT_INDICES`（勿在本文抄值，指回代码防漂移）；
-  provider 侧口径见 `get_market_volume`（tushare/akshare）。历史坏行已于 2026-07-11 用 399106 重采修正。
-- **复盘取量能一律用镜像综指口径自算**，别直接引库内值（历史坏行已修，但保持自算习惯 + 与 collector 三段守卫互证）。
+- **综指口径 = 上证综指 `000001.SH` + 深证综指 `399106.SZ`**（禁止用深证成指 `399001` 替代全深市）。
+- 库内口径常量指回 `scripts/services/market_timing/constants.py:MARKET_AMOUNT_INDICES`。复盘取量能一律用镜像综指口径自算，再与库内值互证。
 
 ### 其他固定口径
 
-- 微盘股 = 通达信 `880823.TDX`（行情代码880823，pytdx专路；2026-09-13起替换默认中证2000代理）。历史中证2000 `932000.CSI` 保留原身份，不拼接为微盘股。
-- 平均股价 = 通达信 880003，镜像不可取，用库内 `market_timing_signal` avg_price 兜底（pytdx 专路）。
-- ths_daily 无 amount 列；sw_daily 列名 `pct_change`（非 `pct_chg`）；index_daily/daily 列名 `pct_chg`。
-- **ETF 净申赎金额只作估算**：`fund_share.fd_share` 份额差（万份）换算为亿份后乘当日收盘价，统一命名“净申赎估算额”，不得写成二级市场“资金净流入”或无口径的“净流”。
-- **ETF 宽基族必须互斥归属**：先按基金跟踪指数/基准确认核心宽基，再按 `A500 → A50 → 中证500 → 中证1000 → 沪深300 → 科创族 → 创业板 → 上证50 → 中证/国证2000 → 其他核心宽基` 单一归属；`A50` 必须使用 `A50(?!0)` 等价边界，`中证500` 不得用会命中 `A500ETF` 的裸 `500ETF` 规则。行业、主题、红利低波、自由现金流、医药/非银、人工智能/软件/新能源等衍生指数不得混入核心宽基。每个家族只能有一行，家族行去重后之和（允许展示舍入误差）必须与核心宽基合计对账；主题方向关键词允许重叠时必须显式注明“独立观察、不参与加总”。
-- **ETF 拆分污染名单**（份额跳变≠申赎，登记日按拆分比还原 + 验价格连续性；只有拆分比无法确认时才整票剔除并标缺口）：512480/515880/588170/562590/515070/159995 等，遇份额跳变+价格同日近似等比落位即疑拆分。拆分比已确认时按拆后口径计算有机份额变化并计入对应互斥家族与合计，不得一边展示“真实申购”一边把整票从合计删除。
-- 龙虎榜 top_inst 同席位跨买/卖榜双计需去重；3 日段净额含前两日累计，与单日段不可直加。
+- **微盘股**：通达信 `880823.TDX`（pytdx 专路）；历史中证 2000 `932000.CSI` 保留原身份，不拼接为微盘股。
+- **平均股价**：通达信 `880003`（镜像不可取，用库内 `market_timing_signal.avg_price` / pytdx 专路）。
+- **字段名**：`ths_daily` 无 `amount` 列；`sw_daily` 涨跌幅列为 `pct_change`；`index_daily` / `daily` 为 `pct_chg`。
+- **ETF 净申赎**：`fd_share` 份额差（万份 → 亿份）× 当日收盘价，统一命名为「净申赎估算额」，不得写成二级市场「资金净流入」。
+- **ETF 宽基互斥归属**：先确认核心宽基，再按 `A500 → A50 → 中证500 → 中证1000 → 沪深300 → 科创族 → 创业板 → 上证50 → 中证/国证2000 → 其他核心宽基` 单一归属（`A50` 用 `A50(?!0)`，`中证500` 不得命中 `A500ETF`）；行业/主题/红利衍生指数不混入核心宽基；家族行之和须与核心宽基合计对账；主题方向重叠须显式标注「独立观察、不参与加总」。
+- **ETF 拆分还原**：遇份额跳变 + 价格近似等比落位（如 512480/515880/588170/562590/515070/159995 等），确认拆分比后按拆后口径还原有机份额变化并计入合计；仅拆分比无法确认时整票剔除并标缺口。
+- **龙虎榜**：`top_inst` 同席位跨买/卖榜须按指纹去重；单日段与多日段不可直加。
+- **分页底线**：镜像 `index_member_all` 与 `daily` 按 2000 行/页静默截断，必须 offset 循环至空页，不得用 `len < limit` 判停。
 
-### 指数趋势、动能与量价（第1路固定检查）
+## 第 1 路专项检查
 
-第1路必须先读取[各大指数分析规范](index-analysis.md)，与下方日线MA必查及原分钟sidecar一起执行。`market_YYYY-MM-DD.md` 增加 `index_analysis` 素材：逐指数给出MA5方向、日线MACD最后5日、统一5日量价、同指数60分钟对照及确认/解除条件；保留查询、日期/代码、输入和单项缺口供复算。正文融入原指数摘要，完整事实进入①折叠证据，不能挤掉跨资产/外汇或自动分钟模块。系统窗口与阈值不归为老师原话；国证2000分钟代理和中证2000日线不得拼接为同指数传导。本项是生成流程规范，未新增组装器硬门或业务写入。
+### 指数趋势、动能与量价
+
+第 1 路先读 [index-analysis.md](index-analysis.md)，与下方日线 MA 死叉检查及分钟 sidecar 同步执行：逐指数输出 MA5 方向、日线 MACD（124 开放日预热，保留末 5 日）、同源 5 日量价、同指数 60 分钟对照与确认/解除条件；正文合并为综合摘要，数值表入 ① 折叠证据。国证 2000 分钟代理不得与通达信微盘股或历史中证 2000 日线合并为同指数共振。
 
 ### 日线 MA5 / MA10 死叉风险（第1路固定检查）
 
-①大势固定检查各大指数的**日线 MA5 是否即将死叉 MA10**，不能由15/30/60分钟均线替代。至少覆盖上证、深成、创业板、科创50、通达信微盘股（880823.TDX）和平均股价（880003）；报告若另列沪深300、上证50、中证500、中证1000等宽基，也逐一检查。读取截至事实日最近11个完整开放日收盘，逐日核对日期、唯一性与有效价格，计算今日/前日 MA5、MA10、归一化差距 `100×(MA5/MA10−1)`、点数差 `MA5−MA10` 及其日变化（以点数差收窄判断收敛）。当前由线上或相等转为严格线下才称“本日死叉”；此前已在线下称“死叉后仍在线下”；相等称“贴线”，不算死叉。“即将”默认采用明确情景：当前 MA5>MA10，假设下一开放日收盘等于今日收盘，滚动移除旧值后试算 MA5<MA10，标 `[判断] 次日平收情景死叉预警`；只收窄但未满足者写“收敛中，平收情景未死叉”，不得凭肉眼或任意百分比宣称即将发生。预警是条件试算而非方向预测；下一日若未发生按实际收盘解除/重判。默认可见区用一句话点名本日死叉、情景预警与缺失指数，完整数值表放①折叠证据；来源不足保留“未计算”并进入数据缺口。本项是复盘必查流程，当前不新增组装器自动注入或硬门，不改正式评分、计划或持仓。
+①大势固定检查各大指数（至少上证、深成、创业板、科创50、通达信微盘股 `880823.TDX`、平均股价 `880003`；若另列沪深300/上证50/中证500/中证1000 亦逐一检查）的**日线 MA5 是否即将死叉 MA10**，不可用分钟均线替代：
 
-计算口径（`C[-1]` 为事实日收盘）：今日 MA5/MA10 取最后5/10根，前日取截至上一日的5/10根。平收试算把 `C[-1]` 追加一次，再取末5/10根，旧样本必须滚出；不得仅外推均线斜率。至少11根且必须与交易日历最近11个开放日一一对应，日期冲突、缺日、陈旧或价格无效则该指数未计算，不能借其他指数补位。比较用未四舍五入值，展示保留足够精度，并区分实际死叉、相等贴线、已在线下、平收情景预警、仅收敛、未触发预警；“未触发”不是未来不会死叉。`market` 素材另保留 `daily_ma_cross_check` 明细，含来源、事实日、抓取时间、11日输入与试算口径，供主会话独立复算。
+- 取截至事实日 `F` 最近 11 个完整开放日收盘（与交易日历一一对应），比较用未四舍五入值，输出今日/前日 MA5、MA10、归一化差距 `100×(MA5/MA10−1)`、点数差 `MA5−MA10` 及其日变化。
+- 区分状态：由线上/相等转为严格线下 =「本日死叉」；此前已在线下 =「死叉后仍在线下」；相等 =「贴线」（不算死叉）。
+- 「即将」采用唯一机械情景试算：当前 `MA5 > MA10` 时，假设下一开放日收盘等于今日收盘（滚动移除旧值）试算得 `MA5 < MA10`，标 `[判断] 次日平收情景死叉预警`；仅收窄未死叉写「收敛中，平收情景未死叉」，不得凭肉眼宣称即将死叉。缺日或异常标「未计算」并进 `ops`。
 
-### 大势、大类资产与外汇掉期（第 1 路 → `s1` 硬契约）
+### 大势、大类资产与外汇掉期（第 1 路 → `s1`）
 
-第 1 路额外读取同一事实日的 `raw_data.cross_asset_quotes`。组装器将布伦特（CFD）、美元指数（DXY）、XAU/USD（新浪计算的现货参考价）从该块自动附在大类资产表后，展示北京时间和单位。保留原表中的 WTI 与 COMEX 黄金，生成 `s1` 素材时无需再手写新增三项的表格。缺源逐项写入 `ops`。
+- 大类资产读 `daily/<F>/post-market.yaml.raw_data` 的 `global_indices / global_indices_apac / us_china_assets / commodities / risk_indicators`；缺 `as_of` 时标 `fetch-only` 并可见写「源交易日缺失」。仅 2026-07-27 以前或跨资产块确缺的旧归档允许回退同日 `pre-market.yaml.market_data` 并在 `ops` 明示。
+- `raw_data.cross_asset_quotes`（布伦特 CFD、美元指数 DXY、XAU/USD）由组装器自动附表；原表保留 WTI 与 COMEX 黄金。
+- 人民币即期（`raw_data.forex.usd_cny`，中国货币网买卖算术中值，非中间价/收盘价）与 1Y C-Swap（`raw_data.fx_swaps.usd_cny_1y`，16:30 定盘、Pips、全价、报价/交易来源）分列。具体 DOM 与趋势图硬门见 [HTML 报告模板](html-report-template/README.md#大势大类资产与外汇掉期硬门)。
 
-“大势”同时包含境内市场结构和外部资产背景，不能只交付 A 股指数、期指、两融。第 1 路必须读取报告窗口最近开放日的盘后归档：
+### 指数周/月均线与 15/30/60 分钟结构
 
-- 大类资产：`daily/<T>/post-market.yaml.raw_data` 中的 `global_indices / global_indices_apac / us_china_assets / commodities / risk_indicators`，由工作日 20:00 的 `main.py post` 同批采集。逐项区分 provider 的 `as_of` 与本地 `_fetched_at`；原字段没有来源交易日时使用 `fetch-only`，可见文字固定披露“源交易日缺失”，禁止把抓取日或 `expected_date` 冒充市场日。2026-07-27 以前或盘后跨资产块确实缺失的旧归档才允许回退同日 `pre-market.yaml.market_data`，并在 `conflicts_or_gaps` 与 `ops` 明示“历史盘前回退”。
-- 人民币即期：`daily/<T>/post-market.yaml.raw_data.forex.usd_cny`。只认中国货币网买卖报价及其算术中值，明确它不是中间价、收盘价或定盘价。
-- 外汇掉期：同文件 `raw_data.fx_swaps.usd_cny_1y`。保留 1Y tenor、掉期点 Pips、全价、16:30 定盘、报价/交易来源与采集时间；不得拿即期涨跌幅替代。
-- 报告日休市时，`data-as-of` 指向最近事实日，三块统一携带 `data-reviewed-through=报告日`；07-25/26 之类休市日不插值、不复制成新增事实。
+- **周/月均线**：只读库内 `market_timing_signal`（`ma_state_json` / `ma_events_json`，口径指回 `scripts/services/market_timing/ma_state.py`），不在复盘重算。`s1` 默认可见**仅占 1 行**（位置 + 方向 + 最多 2 条按 🔴 > ⚠️ > 🟢 排序的翻转事件），其余明细进折叠层；`ma_events_json` 为空是当日无事件（非缺口），`ma_state_json` 为空才记 `ops`；标 `[判断]` 且禁止给买卖建议。
+- **15/30/60 分钟结构**：运行 `build_index_intraday_manifest.py <R> --trade-db <db> --output <tmp>/index_intraday_<R>.json`（固定六指数：上证 `1/000001`、深成 `0/399001`、创业板 `0/399006`、科创50 `1/000688`、国证2000 代理 `0/399303`、平均股价 `1/880003`，pytdx category `1/2/3` 各取 `400/300/240` 根）。默认可见只注入 1 句跨周期传导结论，18 组明细统一放折叠表；缺源部分保留并记 `ops`，严禁用日线或其他指数补位。
 
-HTML 中 `s1` 必须同时满足：
-
-1. 唯一默认可见 `<p data-big-picture="verdict">`，带 `[判断]`，同时覆盖“大势 / 大类资产（或跨资产）/ 外汇（或人民币即期）/ 掉期（或 C-Swap）”四组语义。
-2. 默认收起的证据层内唯一 `data-cross-asset-context="v1|missing-data"`。`complete` 的 v1 表覆盖全球权益、中国风险映射、商品、波动率、利率五类且每行都有真实来源日；任一行只有抓取时间时整表必须标 `partial`。`partial` 至少保留三类并在 `ops` 可见披露；每行的来源日或“源交易日缺失”及 `data-primary-value` 必须可见；全缺使用 `missing-data`。
-3. 同一证据层内唯一 `data-rmb-fx-observation="v1|missing-data"`。v1 表固定保留 `spot` 与 `c-swap-1y` 两条身份行，完整腿保留 pair、中国货币网对应域名、来源日、严格观察/抓取时间、价格语义和数值字段。仅一腿缺失时整表标 `partial`，保留另一腿事实并把缺失腿显式写成 `data-status="missing"`；两腿全缺才使用 `missing-data`。掉期必须可见“定盘 / 报价数据”，任一缺失态都须在 `ops` 可见。
-4. 组装器优先读取截至报告日的 `daily/*/post-market.yaml` 原始外汇归档，以历史复盘事实补充无归档日期；身份、来源日、采集时点逐腿校验，同日原始归档存在但无效时保留缺口。按日期取最近最多15项，至少8个有汇率观测的日期才绘制 `data-rmb-fx-chart="v1|missing-data"` 静态SVG双图。即期中值、1Y全价、掉期点独立更新，各自标注最新日期和值；上图共用“人民币/美元”轴，下图单列Pips。掉期报价数据为实线圆点，交易数据为虚线方点；相邻非空点的来源切换用带 `data-source-transition="true"` 和来源说明的虚线连接，真实缺值断线，不补0、不插值、不用完整三腿交集截掉最新即期。折叠表逐日列掉期来源与未计算；原报价观察表仍保持报价缺失边界。
-
-上述任一模块缺失、重复、错节、日期晚于报告日、隐藏摘要、伪造来源日或数值不变量不成立，组装器必须拒绝生成；正文预算只能压缩解释，不能删除模块。
-
-### 断板反包候选双排名（第 3 路 → `s3` 固定模块）
-
-- 读取同日 `data/reports/board-break/<T>.md`，与 `board_break_feedback` 严格分开：前者是当天断板候选的加权分/PK 判断榜，后者是前一日断板样本在当日的已实现反馈。第 8 路可交叉引用，不再重复建榜。
-- 正式组装器自动注入默认折叠的唯一 `data-board-break-ranking`，完整保留全部候选、两种原始排名及分歧标记；不因正文精简只留前三名，也不重新打分或搬入买卖动作、参考价位。缺失/失败同样保留模块，不允许静默省略。
-- 保留三项核心来源、上一交易日、维度缺口、PK 状态/已打/总场数/无效场/未进池名单；未运行、候选不足或熔断不伪造 PK 名次，强池外只保留加权名次。真实空候选才可 `none`；缺失、错日或损坏使用 `missing-data + source_failed`；维度缺口/熔断保留有效榜并标 `partial + ops`。
-- 榜单由同一次原文读取生成并对账，逐行名称/代码/涨幅/行业/双榜与数量必须一致；chunk 不得自行写入此模块。两套排序均标 `[判断]`，不代表成功概率，不进入风格化已实现赚钱效应统计。
-
-### 情绪核心生命周期（第 3 路 → `s3`）
-
-- `emotion-leader daily --no-push` 的同日 JSON 是唯一输入；HTML 组装器直接读取，chunk 不得手写或重复注入 `data-emotion-leader`。
-- 组装器按日期汇总情绪日报目录最近最多 20 份 JSON，自动生成唯一、默认可见的 `data-emotion-height-chart="v1|missing-data"` 静态 SVG 和折叠数据表。每点只接受 `height_breakthrough.source_status=complete` 的当日非 ST 最高连板；至少 2 个有效日才绘图，确认无二板及以上时 0 是有效事实，JSON 缺失/损坏或高度不可判保留为空点并断线，整体标 `partial`，绝不补 0 或插值。
-- 默认可见摘要保留状态、覆盖、刷新、活跃/归档和今日变化。当期核心与历史核心退潮反馈分区，各展示前12只；人工确认含确认日起5个交易日有效，近期涨停窗含当日起10个交易日，已刷新核验的当日生命周期新高可重新进入当期。高度优先于人工身份，两区均保留正负反馈；日历/行情不足单列待核验。HTML v2与Markdown共用tracking.py，旧归档不改写，旧v1仍可校验。source_errors保留，归档缓存不作今日反馈。
-- 明细至少保留代码、板型、行业、最大/区间涨幅、距峰值、启动日/最高板数、今日状态。波段为机械生命周期解释，必须逐行标 `[判断]`；其余数值与状态标 `[事实]`。
-- `partial` 可展示已经取得的有效核心并显式披露缺口；`source_failed`、JSON 缺失/损坏、日期错位或汇总无法与明细对账时使用 `missing-data`。只有 `status=ok` 且活跃数确为 0 时才允许 `none`，禁止把失败或部分覆盖写成空池。
-- 同一 JSON 的 `height_breakthrough` 由组装器跨节注入 `s6`，chunk 不得手写或重复注入 `data-emotion-node`。仅当目标日非 ST 二板及以上的最高连板数严格超过此前 20 个完整开放日的最高值时使用 `v1`：可核对高度差标 `[事实]`，对应打开高度核心的生命周期启动日标 `[判断] 情绪节点日候选`；它不替代事件日历或市场/板块结构确认。未突破使用 `none`，比较窗、目标日涨停事实或启动日对账不完整使用 `missing-data`。
-
-### 指数周/月均线状态与事件（第 1 路 → `s1`）
-
-出处老师《交易系统》课程第一课方向判断体系。**只读**库内 `market_timing_signal`（PK `trade_date`+`index_code`，
-21:40 per-task launchd 落库，早于复盘）的 `ma_state_json` / `ma_events_json`，**不在复盘流程重算**；
-指数集合、周月聚合口径与事件定义指回 `scripts/services/market_timing/ma_state.py`（勿在本文抄值防漂移）。
-
-- `s1` 默认可见**只占 1 条关键证据**，一行写完位置 + 方向 + 事件。格式样例（数字为 2026-07-24 实测，
-  只示范格式，**须按当日库内值现算，勿照抄**）：
-  `[判断] 周月锚定：0/6 在 5 周线上、5 周线 6/6 向下；1/6 在 5 月线上。今日无新增事件。`
-  实测真实报告默认可见正文（含情绪核心与外汇趋势图固定模块）已接近 10,000 / 硬上限 10,500，**只容得下这一行，不得扩成表格**。
-- 有事件时同一行追加，**最多 2 条**，按 `EVENT_LABELS` 的严重度标记取（🔴 优先于 ⚠️ 优先于 🟢）；
-  其余事件与 6 指数逐行明细一并进折叠证据层。
-- `ma_events_json` 为 NULL / `[]` = **当日无事件**（事件按今昨视角翻转报，已处于该状态不重复报），
-  **不是数据缺失**，不得记 ops 缺口；`ma_state_json` 为空才是缺失，须登记 `section#ops`。
-- 月线 `ma10` / `ma20` 为 `null` 属历史不足（如平均股价 880003），照实写“数据不足”，不硬算、不省略。
-- 与 `daily_market.*_above_ma5w` 冲突时以 `market_timing_signal` 为准（后者 6 指数、含方向与月线，
-  前者 5 指数只有位置）；两者同为“含当前未完成周”口径，出现不一致须记 ops 缺口。
-- 红线：全部标 `[判断]`，不出价位、**不给具体买卖建议**。「不给买卖建议」必须逐字写进第 1 路 subagent prompt；新版 HTML 已无 `exposure` 章节，不得把相关话术迁入 `s1` 替代展示。
-
-### 指数 15/30/60 分钟 K 线结构（第 1 路 → `s1`，2026-08-25 起硬门）
-
-用户裁定的每日固定内容：六大指数的 15/30/60 分钟结构。默认可见区只保留 1 句跨周期传导结论；18 组明细统一进入 `s1` 折叠证据表，禁止逐指数铺长文。
-
-- **指数集合**：上证 `1/000001`、深成 `0/399001`、创业板 `0/399006`、科创50 `1/000688`、国证2000 `0/399303`（作中证2000 近似代理，须显式标注）、平均股价 `1/880003`（前为 pytdx market 参数）。
-- **数据源**：正式组装前运行 `html-report-template/build_index_intraday_manifest.py <REPORT_DATE> --trade-db <与组装器相同的数据库> --output <scratchpad>/index_intraday_<REPORT_DATE>.json`。helper 只读 pytdx，服务器列表指回 `scripts/providers/tdx_provider.py:_DEFAULT_SERVERS`；category `1/2/3` 分别为 15/30/60 分钟，固定取 400/300/240 根。镜像 Tushare 无分钟线，勿绕路。
-- **每指数×每周期固定字段** `[事实]`：末根时间（必须等于已核验事实日 F 15:00；复核日仍为 R）、收盘 vs MA5/MA10/MA20、MACD(12/26/9) 零轴/最近金死叉距今根数/柱动能、近30根 swing 高低点及时间、价格-DIF 机械底背离。表格列只保留这些字段。
-- **判读层** [判断]：三周期修复进度错位描述（哪个周期先企稳/最弱）、关键位共振（分时均线/阴线中点/周线/前日低点重合带）。全标 [判断]，不出目标价、不做买卖建议；30 分钟「买点信号」类老师表述只作对照，机械口径未触发时须写明两套口径可能不同。
-- **硬门**：`complete` 必须恰好 6×3=18 行；部分失败保留有效行、自动在 `ops` 登记，全部失败使用 `missing-data`。sidecar 缺失、错日、伪完整或 HTML 与 sidecar 不一致均拒绝落盘；不得用日线、其他周期或其他指数补位。
+## 龙头与新高专项契约
 
 ### 容量中军独立筛选（硬契约）
 
-“容量中军”是成交容量身份，“中军健康度”是对已取得容量身份者的量价/趋势复核；必须先过容量门槛，再谈健康度。板块路须用当日全市场 `daily` 成交额生成容量候选，同时计算最近 5 个开放交易日的 Top50 次数作为连续性展示，主会话再与归属方向成交排名合并。趋势池路只提供历史身份、active/exited 变化和派生扫描，**不得提供容量筛选宇宙**。
+「容量中军」是成交容量身份，必须先过当日全市场成交额门槛，再评估量价健康度；`trend_leader_pool`、`leader_tracking`、`daily-leaders` 或老师点名均**不得**替代成交容量筛选宇宙。
 
 | `tier` | 必须同时满足 | 报告归属 |
-|---|---|---|
-| `core` | 当日全市场成交额排名 ≤30 且归属方向成交额排名 ≤2 | ⑤“容量中军健康度”正文裁决（有变化时）与折叠健康表 |
-| `candidate` | 当日全市场成交额排名 31～50 且归属方向成交额排名 ≤2 | ⑤折叠健康表，显式标“候选” |
-| 不合格 | 上述两档均不满足 | 另放“趋势池历史代表”或②“辨识度票”分表，不得进入容量中军健康表 |
+| --- | --- | --- |
+| `core` | 当日全市场成交额排名 ≤ 30 且归属申万二级方向排名 ≤ 2 | ⑤「容量中军健康度」正文裁决（有变化时）与折叠健康表 |
+| `candidate` | 当日全市场成交额排名 31～50 且归属方向排名 ≤ 2 | ⑤折叠健康表，显式标「候选」 |
+| 不合格 | 上述两档均不满足 | 另放「趋势池历史代表（含当日退池）」或 ②「辨识度票」，禁止使用「旧池中军」标签 |
 
-执行边界：
-
-- `trend_leader_pool` / `leader_tracking` / `daily-leaders` membership、老师点名、涨停或趋势标签都不能代替成交容量；其中成员只有在独立排名重新过门后，才可进入容量中军健康表。
-- 禁止生成“旧池中军”分类。历史池成员统一称“趋势池历史代表（含当日退池）”，并单列 `active / exited`；主跌辨识度个股统一归②板块证据，不与容量中军混表。
-- 全市场排名、方向排名和最近 5 日 Top50 次数属于 `[事实]`；`core / candidate` 是规则分层；最近 5 日 Top50 次数、均线、量比、距前高等只用于连续性或健康度 `[判断]`，均不得反向补足当日容量资格。
-- ⑤每份报告必须三选一：有合格项且来源完整时输出 `table[data-capacity-health="v1"]`；来源完整但两档均为空时输出 `data-capacity-health="none"`，固定文本为 `[事实] 本日无可确认容量中军`；来源不完整时输出 `data-capacity-health="missing-data"`，固定文本为 `[事实] 容量排名数据不完整，本日无法判定`，并在数据缺口章节保持可见。`none` 不得掩盖 `partial / failed`。
-- HTML 必须使用模板规定的逐行排名元数据；该门禁不依赖标题是否出现，字段和拒绝规则见 [HTML 模板](html-report-template/README.md#容量中军元数据硬门)。
-
-#### 容量 sidecar 生成与官方落盘
-
-主会话只负责选择本日需要核验的 1～3 个**申万二级**方向；成交排名、方向排名、最近 5 个开放日 Top50 次数和资格分层全部交给 helper。标准命令：
+- 主会话选定 1～3 个申万二级方向后，必须调用 `build_capacity_manifest.py` 生成 `capacity_<R>.json`（禁止 Agent 手算或篡改 sidecar）：
 
 ```bash
 scripts/project-python .agents/skills/daily-review/references/html-report-template/build_capacity_manifest.py \
-  <REPORT_DATE> --as-of <TRADE_DATE> \
+  <REPORT_DATE> --as-of <FACT_DATE> \
   --direction <申万二级方向1> [--direction <申万二级方向2>] [--direction <申万二级方向3>] \
   --output <scratchpad目录>/capacity_<REPORT_DATE>.json
 ```
 
-- `REPORT_DATE` 是 HTML 报告日；`TRADE_DATE` 是不晚于报告日的最近行情归属交易日。helper 只读镜像，以分页后的 `daily.amount` 降序、同额 `ts_code` 升序做全市场排名，并用申万二级成员映射计算方向排名；除 4,000 行绝对地板外，还必须与上市股票基线及申万代码集合核对覆盖率。最近 5 个开放日支持跨年，含周末、异常断档、过期 `as_of` 或覆盖不足都不得产出完整资格结果。
-- sidecar 是 helper 的原子输出，不是 Agent 草稿。禁止手写、编辑字段、复制历史文件或把 Agent 自算排名伪装为 sidecar；完整 sidecar 必须保留来源、全市场规模、5 个排名交易日、所选方向及全部合格行。
-- helper 数据源失败时仍落 `status=failed / complete=false / rows=[] / errors!=[]` 的 sidecar 并返回退出码 1。此时保留该文件，HTML 使用 `data-capacity-health="missing-data"`，且数据缺口可见列出失败原因；不得改写成 `none`，也不得删除 sidecar 后跳过校验。
-- 官方 CLI 组装默认强制读取 `<scratchpad目录>/capacity_<REPORT_DATE>.json`；只有 sidecar 位于其他 helper 输出路径时才传 `--capacity-manifest <PATH>`。缺失、手工损坏、日期/口径错位，或 HTML 资格行与 sidecar 不一致，均拒绝落盘。
+- 近 5 开放日入 Top50 次数只表示连续性，不能反向补足当日容量资格；helper 失败时保留失败 sidecar 并在 ⑤ 输出 `missing-data` 且在 `ops` 披露。完整 DOM 字段校验见 [HTML 模板](html-report-template/README.md#容量中军元数据硬门)。
 
 ### 历史新高结构（硬契约）
 
-⑤中的“历史新高结构”固定指**前复权滚动 60/120/250 日新高**，不是 `daily_new_high_stats` 的全历史高水位任务。主会话必须运行：
+⑤中的「历史新高结构」固定指**前复权滚动 60/120/250 日新高**（非 `daily_new_high_stats` 全历史高水位），由 helper 只读最近 251 个开放日 `daily.high × adj_factor` 计算：
 
 ```bash
 scripts/project-python .agents/skills/daily-review/references/html-report-template/build_new_high_structure_manifest.py \
-  REPORT_DATE --as-of TRADE_DATE \
-  --output <scratchpad目录>/new_high_REPORT_DATE.json
+  <REPORT_DATE> --as-of <FACT_DATE> \
+  --output <scratchpad目录>/new_high_<REPORT_DATE>.json
 ```
 
-- helper 只读最近 251 个开放日，按 `daily.high × adj_factor` 严格突破窗口此前高点计算；上市时间不足对应窗口的股票不计，行情/复权覆盖不足时 fail-closed，不写数据库。
-- 官方组装默认强制读取 `<scratchpad目录>/new_high_REPORT_DATE.json`；仅路径不同时使用 `--new-high-manifest`。sidecar 必须保留 251 个开放日逐日市场覆盖并与上市股票基线对账，任一历史日覆盖低于 90%、sidecar 缺失/损坏、日期错位或 HTML 可见值不匹配都拒绝落盘。
-- 可见正文必须有唯一 `p[data-new-high-structure="verdict"]`；证据层必须三选一：完整 `table[data-new-high-structure="v1"]`、完整来源下三窗口均为 0 的 `none`、或来源不足的 `missing-data`。后者固定在数据缺口保持可见。
-- 完整表必须声明 `data-as-of`、`data-prev-as-of`、`data-market-count`、`data-basis="rolling-adjusted-high"`，以及双日 60/120/250 三组非负计数；默认可见裁决与表格可见双日计数须和 sidecar 一致，60 日行业 Top3/CR3、名单重合/延续率/换手率和最多 5 个代表票留在同一证据区，隐藏正确值不能替代可见对账。
-- 代表票只说明“滚动新高中的高成交辨识度”。只有同时通过容量 sidecar 的股票才能标 `core/candidate`；趋势池或新高身份都不能反向补容量资格。
+- 默认正文 1 句结构裁决，折叠层展示双日 60/120/250 计数、60 日行业 Top3/CR3、名单延续率与最多 5 只代表票（代表票仅通过容量 sidecar 时才可标 `core/candidate`）。DOM 校验见 [HTML 模板](html-report-template/README.md#历史新高结构硬门)。
 
-### 红线与禁用（写进每路 prompt）
+## 红线与禁用（写进每路 prompt）
 
-- **北向资金维度一律不采**（用户裁定无效数据）。
-- 输出标 `[事实]`/`[判断]`；不做买卖建议、不预测价格目标、不将 `[判断]` 伪装成 `[事实]`。
-- 股通席位仅作单票承接事实，不升格为市场级维度。
-- 只读取数：`sqlite3 "file:<db>?mode=ro"` 纯 SELECT，SQL 禁含 REPLACE 关键词；查表前先 `PRAGMA table_info`。
-- 镜像脚本样板：`load_dotenv('scripts/.env')` 取 TUSHARE_TOKEN；`api=ts.pro_api(token); api._DataApi__http_url='http://tushare.xyz'`。
-- 沙箱够不到 eastmoney（akshare 东财后端），板块/指数历史改用 tushare 镜像；akshare sina/申万官网/同花顺后端可达但慢一量级。
+- **北向资金维度一律不采**；股通席位仅作单票承接事实，不升格为市场级维度。
+- 全程标注 `[事实]` / `[判断]`；不做买卖建议、不预测目标价、不将 `[判断]` 伪装成 `[事实]`。
+- 只读取数：`sqlite3 "file:<db>?mode=ro"` 纯 SELECT，SQL 禁含 `REPLACE`；查表前先 `PRAGMA table_info`。
+- 镜像脚本样板：`load_dotenv('scripts/.env')` 取 `TUSHARE_TOKEN`；`api = ts.pro_api(token); api._DataApi__http_url = 'http://tushare.xyz'`。沙箱无法直连 eastmoney 时板块/指数历史走 Tushare 镜像。
 
 ## 精简 HTML 输出契约
 
-### 固定 chunks 与 anchors
+### 固定 chunks、anchors 与展示顺序
 
-7 个 chunk 与 15 个导航锚点必须全部存在、按下列精确顺序各出现一次：`tldr/factor/s0/s1/s2/s3/s4/s5/s6/s7/teachers/industry/cognition/s8/ops`。无新增的章节也保留锚点，只写“本日无新增”或“本日无可判数据”，不生成空表。
+展示路径固定为：`速览 → 三位一体重点因子 → ⓪前日判分 → ①–⑦ → 老师观点 → 行业信息 → 认知对照 → ⑧次日计划 → 数据缺口`（已移除「仓位环境与纪律参考」和独立「次日推演」）。7 个 chunk 与 15 个锚点按精确顺序各出现一次：
 
 | chunk | 固定 anchors | 正文归属 |
-|---|---|---|
-| `head` | `tldr`, `factor` | 6 个 KPI；“今天变了什么 / 核心矛盾 / 明天验证什么”3 条短结论；三位一体重点因子 |
+| --- | --- | --- |
+| `head` | `tldr`, `factor` | 首屏一句总判断 + 6 个 KPI + 三栏聚焦（关键变化≤3 / 最重要反证1 / 明日核验≤3）；三位一体重点因子 |
 | `s0` | `s0` | ⓪前日判分 |
-| `s1` | `s1` | ①大势（境内大盘 + 大类资产 + 外汇掉期） |
+| `s1` | `s1` | ①大势（境内大盘 + 大类资产 + 外汇掉期 + 增量资金） |
 | `s2` | `s2` | ②板块 |
 | `s456` | `s3`, `s4`, `s5`, `s6` | ③情绪、④风格、⑤龙头、⑥节点 |
 | `s7t` | `s7`, `teachers`, `industry`, `cognition` | ⑦持仓、老师观点、行业信息、认知对照 |
 | `s8ops` | `s8`, `ops` | ⑧次日计划、数据缺口 |
 
-每个八步章节默认只有：**1 句裁决 + 最多 3 条关键证据 + 1 条证伪或缺口**。老师观点摘要最多显示 3 个共识、3 个分歧、2 个新增变化；每日核心锚点与指数关键点位固定进入两张可展开表，不能因摘要限制而省略老师或点位条件。宽基 ETF 只归大盘，主题 ETF 只归板块；风格不再独立重复 ETF 内容。完整 P1-P5、行情/资金/梯队/持仓/老师原文/认知历史表进入证据层；同义总结、已关闭仓位的重复文字、无变化项目、正常运维状态和每节重复的方法/红线说明不生成。
+每节默认「**1 句裁决 + 最多 3 条关键证据 + 1 条证伪或缺口**」，无新增写一行、不生成空表（下方不可精简模块除外）。宽基 ETF 归 ① 大盘，主题 ETF 归 ② 板块，④ 风格不重复。同一结论最多出现两次：唯一归属章节完整解释（`id="claim-*"`）+ 最多 1 处锚点短引（`data-claim-ref="claim-*"`）。
 
-#### 不可精简保留清单
+### 不可精简保留清单
 
-| 章节 | 默认可见 | 折叠证据 | 无数据/缺失处理 |
-|---|---|---|---|
-| ①大势 | 唯一 1 句同时覆盖大势、大类资产、外汇与掉期的裁决；另由组装器注入 1 句精炼的 15/30/60 分钟传导结论 | 大类资产五类事实表；USD/CNY 在岸即期 + 1Y C-Swap 两行事实表；境内指数/期指/两融原始证据；六指数 15/30/60 分钟 18 组结构表 | 大类资产与外汇掉期分别使用 `missing-data`；分钟结构部分失败保留有效行并登记缺口，全缺用 `missing-data`；禁止静默省略或用其他周期补位 |
-| ②板块 | 唯一 1 句集中度裁决 + 唯一 1 句趋势标签汇总；后者把半年线/年线标 `[事实]`、近期价量共振标 `[判断]` | 唯一集中度表；唯一标签命中并集；唯一主升辨识度矩阵；唯一主跌辨识度矩阵。主升/主跌必须成对出现，不因结果为空而删侧。另固定携带全行业拥挤度快照（L1 全量占比/分位 + 斜率分位 + 双高清单状态；趋势标签是组装器硬门，其余为文档级要求），命名用「全行业交易拥挤度」，与 Top20 主线集中度口径严格分表不混排。还固定携带研报覆盖趋势表（Δpp + `streak_up` 连续上行有效日数，`streak_up≥3 ∧ Δpp>0` 单列「覆盖持续上行候选」；文档级要求，标 `[判断]·机构议程背景`，禁作短线方向先验） | 标签完整无命中用 `none`；部分覆盖仍保留已确认命中表并在摘要与数据缺口披露；全缺用 `missing-data`。其他模块同样区分 `none / missing-data`，禁止静默省略（研报趋势 CLI 失败/有效日不足同样显式 `missing-data` 并登记缺口） |
-| ③情绪 | 1 句情绪梯队裁决；情绪核心生命周期与最近最高连板趋势图由组装器另行注入 | 唯一连板高度折线及折叠数据表；唯一异动监管后 T+1/T+3/T+5/T+10 反馈表；唯一断板股次日开盘/收盘反馈表；各模块分表，不互相替代 | 连板图少于 2 个有效日用 `missing-data`，缺日断线并标 `partial`、不得补 0；两类反馈各自独立三态：真实 `empty` / 完整无断板样本才用 `none`；`partial` 有有效行时保留表，无有效行时用 `missing-data + partial`，两者都在 `ops` 披露；`source_failed` 用 `missing-data`，不得写成 0 或空池 |
-| ④风格 | 1 句风格裁决 + 固定板型/北交所/低价股/严重异动模块 + 唯一默认可见的断板股次日赚钱效应摘要 | 机构席位主表与单向席位辅助表；断板逐股明细不在本节复制 | `data-style-market-effect` 必须显示非 ST 10/20/30cm 总数、首板/连板/高度、北交所当前与最近最多 5 份可用归档；`data-style-low-price-effect` 必须显示报告日 `<=10` 元总体及 `<=5` 元、`5～10` 元分档的赚钱效应；`data-style-shock-feedback` 显示 T+1/3/5/10 已实现中位数与正收益样本。断板摘要继续与③逐行对账；所有 `partial/source_failed` 不得补 0 |
-| ⑤龙头 | 1 句容量中军变化（确有变化时）+ 1 句滚动新高结构裁决 | 唯一容量中军健康表；唯一 60/120/250 日滚动新高结构；趋势池历史代表另表 | 容量与新高各自独立三态；任一来源不完整都用本模块 `missing-data` 并在数据缺口可见 |
-| ⑥节点 | 唯一 1 句报告日后 7 个自然日事件窗裁决；若打开非 ST 连板高度，另显示 `[事实]` 高度对比与 `[判断]` 启动日节点候选 | 唯一事件窗表；唯一情绪高度节点联动表，列代码、当日高度、启动日及启动日来源 | 两个模块独立三态；事件窗或情绪高度证据不完整时各自用 `missing-data`，不得互相替代 |
+下列模块即使无新增也必须保留模板规定的结构化三态（`v1 / none / missing-data`），禁止静默省略；具体 DOM 属性与自动注入责任均以 [HTML 报告模板 · 组装与硬校验](html-report-template/README.md#组装与硬校验) 为准：
 
-上述章节即使无新增，也不能套用通用“只写一行、不生成空表”后静默省略模块；必须保留模板规定的结构化状态。③中的两类反馈、④的板型/北交所/低价股/严重异动固定模块与断板赚钱效应摘要、⑤中的容量和滚动新高都是独立模块，不能互相代替。具体 HTML 结构以 [模板硬门](html-report-template/README.md#组装与硬校验) 为准。
-
-正文展示顺序固定为：`速览 → 三位一体重点因子 → ⓪前日判分 → ①–⑦ → 老师观点 → 行业信息 → 认知对照 → ⑧次日计划 → 数据缺口`。「仓位环境与纪律参考（影子）」与独立「次日推演」不再生成，也不得出现在导航、锚点或 chunk 契约中。
-
-重点因子章节默认只显示：1 条主因子裁决、最多 3 条证据（第一辅助与其余两因子可合并）、1 条切换/失效或数据状态。未运行正式评分时必须标为 `shadow` 并写明“影子口径、不写库”，不得伪装成正式评分结果；四因子完整对账和切换预埋进入本节证据层，⑧只保留次日核对清单。`data-factor-mode`、可见 Claim、`no_data` 与 `factor-detail` 的具体 HTML 硬契约只以 [HTML 模板“组装与硬校验”](html-report-template/README.md#组装与硬校验) 为准。
-
-### Claim 唯一归属与证据折叠
-
-- 每条完整结论只有一个归属章节，owner 使用全页唯一的 `id="claim-*"`；其他章节只能用 `<a href="#claim-..." data-claim-ref="claim-...">…</a>` 引用，不得复制原文。
-- 同一结论最多出现两次：唯一归属章节中的完整解释 + 最多 1 个锚点短引（进入速览的总裁决优先在速览引用）。
-- 原始证据紧跟归属章节，使用 `<details class="evidence" data-as-of="YYYY-MM-DD" data-items="N"><summary>…</summary>…</details>`；默认不带 `open`。`summary` 必须说明内容和数量，summary 后必须保留非空文本、表格或内嵌媒体，`data-as-of` 不得晚于报告交易日。
-- `[事实]` / `[判断]` 标签必须留在可见结论和证据条目上；折叠不是删除事实来源，也不能用于藏匿影响总裁决或持仓的 P0 缺口。
+- **①大势**：大势/跨资产/外汇/掉期综合裁决、五类跨资产表、人民币即期 + 1Y C-Swap 表与双图、六指数 15/30/60m 结构、日线 MA5/MA10 与指数动能检查、指数缺口修复、增量资金渠道推断。
+- **②板块**：集中度裁决与表、申万二级趋势标签（MA144/MA233/价量共振）、成对主升/主跌辨识度矩阵、全行业交易拥挤度、研报覆盖趋势（31 行业）、题材启动、题材反馈四列对比表、行业增量与调整风险、盘面跟踪摘要、板块涨跌明细（折叠）、板块推演 11 项模板。
+- **③情绪**：情绪梯队裁决、情绪核心生命周期 v2 + 最高连板 20 日图、情绪变化五段卡、断板/核心/成交额 Top20 三类 20 日反馈趋势、连板股票池 20 日趋势、市场连续跌停名单、异动监管与断板股次日反馈、断板反包候选 PK 榜。
+- **④风格**：风格裁决、板型宽度（10/20/30cm + 北交所）与异动汇总、低价股（≤10 / ≤5 / 5–10 元）赚钱效应、中字头赚钱效应、断板赚钱效应聚合摘要（不复制逐股表）、全部机构席位主表 + 单向席位精简辅助表。
+- **⑤龙头**：容量中军独立健康表、滚动 60/120/250 日新高结构、趋势主升研究证据（`trend-leader/<F>.review.json`）、龙头接力 5 项模板。
+- **⑥节点**：未来 7 个自然日事件窗、股指期货交割提醒、情绪高度突破节点联动。
+- **老师 / ⑧**：老师核心锚点与指数关键点位（分组摘要 + 折叠全表）、⑧次日验证条件清单。
 
 ### 预算与拒绝策略
 
 | 区域 | 非空白字符 | 表格 | 表格行 |
-|---|---:|---:|---:|
-| 速览 | ≤ 500 | 计入正文 | 计入正文 |
+| --- | ---: | ---: | ---: |
+| `tldr` | ≤ 500 | 计入正文 | 计入正文 |
 | 默认可见正文 | 目标 ≤ 6,000，硬上限 10,500 | ≤ 12 | ≤ 80 |
 | 折叠证据层 | ≤ 40,000 | ≤ 60 | ≤ 400 |
 
-组装器按章节报告实际用量。超过任一硬上限、Claim 引用悬空/重复、锚点缺失/重复/乱序、证据元数据或正文不完整、出现静态外部依赖时，必须指出责任章节并拒绝生成；不得自动截断、删句或把冗余机械搬进折叠区。HTML 必须是单文件静态产物；报告正文禁止活动标签、事件属性和 `javascript:` URL，禁止 CDN、远程脚本/样式、`fetch`、XHR 和 WebSocket，普通来源链接不视为渲染依赖。
+（注：自动注入的反馈趋势来源表、行业调整风险表与对账全行业增量表按组装器规则单独核算附加预算。）超限、Claim 悬空/重复、锚点异常、sidecar 错位或存在外部静态依赖时，组装器拒绝落盘并定位责任章节，不得自动删字。
 
-组装规范见 `references/html-report-template/`。主升/主跌矩阵、容量中军成交排名与均线结构表仍为镜像自算；`index_member_all` 与 `daily` 在镜像上均按 2000 行/页静默截断（limit>2000 被忽略），分页必须 offset 循环到空页，勿用 `len<limit` 判停。容量排名若未覆盖当日全市场完整股票行，必须报数据缺口，不得用已分页到的局部样本排名。
+## 常见交叉裁决点（主会话汇总必查）
 
-## 常见交叉裁决点（主会话汇总时必查）
-
-- **成交额三口径冲突**：库内值 vs 板块路占比反推 vs 同类日路——一律以镜像综指口径自算值仲裁。
-- **同类日基率判分**：前一日报告预埋的 T+1 基率方向 vs 当日实际，逐指数命中/落空 + 左尾条件是否触发。
-- **矛盾证据对齐**：龙虎榜席位 × ETF 申赎 × 相关性 × 情绪，四路独立数据的方向是否自洽（如 ETF 申赎常滞后盘面一日）。
-- **持仓 thesis 失效条件核验**：holdings active × open thesis 逐条重算失效线；残留行（active/closed 重复）标数据缺口，走 CLI 清理需用户确认。
-
-2026-10-30 题材股票名称补充：热力图点击显示名称与代码，分开呈现同日 `ths_member` 抽样成员（仅 `is_new=Y` 可确认为部分成员；`N` 排除、缺失状态单列为有效性未核验的关联线索，注明抽样覆盖）和同日 `limit_list_ths.lu_desc` 原因标签涉及股票（保留原原因与公开匹配规则，不视为完整成员）。严格校验事实日期、名称、股票身份及分页；晚于事实日成员不得回填历史。原榜计数不变，未匹配不等于0，来源失败显式保留。
+- **成交额三口径冲突**：库内值 vs 板块路占比反推 vs 同类日路 → 一律以镜像综指口径自算值仲裁。
+- **同类日基率判分**：前日预埋 T+1 基率方向 vs 当日实际，逐指数命中/落空 + 左尾条件是否触发。
+- **矛盾证据对齐**：龙虎榜席位 × ETF 申赎（常滞后盘面一日）× 相关性 × 情绪四路是否自洽。
+- **持仓 thesis 失效条件核验**：`holdings` active × open `trade_thesis` 逐条重算失效线；残留行标数据缺口，清理须用户确认。

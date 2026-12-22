@@ -28,7 +28,7 @@ make market-envelope DATE=YYYY-MM-DD
 
 盘后用 `make ingest-health` 查看状态，按事实日查证。默认接口受限补采只走 [ingest-inspector](../../ingest-inspector/SKILL.md)。`cmd_post` 主报告、`cmd_evening` 溢价回填和关注池日报仅排除钉钉，严重异动反馈含失败报告均关闭推送。
 
-2026-09-13 调度合并：Top20 次日反馈已并入 `main.py post` 的20:00盘后同批流程，复用 registry、严格日历和收盘闸门，只采当日并重画20日趋势；失败隔离。旧 Top20 独立自动化已停用，20:40 盘后采集校验任务仍保留；手工 `scripts/tools/top20_feedback.py` 仍可补历史。共用编排 `services/top20_feedback_report.py`。
+Top20 次日反馈已并入 `main.py post` 的 20:00 盘后同批流程，复用 registry、严格日历和收盘闸门，只采当日并重画 20 日趋势（失败隔离）；旧独立自动化已停用，20:40 盘后采集校验任务保留；手工补历史用 `scripts/project-python scripts/tools/top20_feedback.py`（共用编排 `services/top20_feedback_report.py`）。
 
 ## 跨资产盘后快照
 
@@ -90,15 +90,13 @@ scripts/project-python scripts/main.py regulatory --query --date YYYY-MM-DD --ty
 
 ## 行业增量、调整风险与中字头
 
-2026-09-20：既有20:00盘后链新增全量沪深A股 `raw_data.sector_increment`（含ST剔B股，采集时申万二级快照），展示增额/份额变化/市场净增额贡献；净增额过小不算贡献，缺口保留partial/source_failed，复盘HTML②同日只读消费。`trend-leader daily`附加前复权放量启动后回踩观察及最多12只股东户数/已披露业绩证据卡，不改变池准入/退出；只认观察日前公告。无新调度/业务表/推送开关。详见 [口径与验证](../../../../docs/sector-increment-and-trend-evidence.md)。
-
-2026-09-16：既有20:00盘后采集同批生成 `raw_data.sector_adjustment_risk`，行业＋概念活跃榜、日线MACD预警及可得的60分钟确认，复盘HTML②自动消费。模块自身无推送／新业务表／状态机；单独补采仅运行 `scripts/project-python scripts/tools/sector_adjustment_risk.py --date YYYY-MM-DD --input-by codex_automation`，输出本地JSON/HTML。不得为此补跑整个post。见 [说明](../../../../docs/sector-adjustment-risk.md)。
-
-2026-11-04 中字头赚钱效应：既有20:00 post复用全市场行情和事实日名称快照，统计简称以“中”开头的非ST/退市/B股；强势前三与上涨容量前三作为[判断]核心观察，同值并列、缺源暂停排名。随原盘后信封保存并在正式复盘④来源重算展示；不自动写人工最票/关注池/计划、不新增调度或推送。见 `docs/zhong-prefix-effect.md`。
+- **行业增量（`raw_data.sector_increment`）**：随 20:00 盘后链统计全量沪深 A 股（含 ST 剔 B 股，采集时申万二级快照），展示增额、份额变化与市场净增额贡献；净增额过小不算贡献，缺口保留 `partial/source_failed`，复盘 HTML ② 同日只读消费；无新调度、业务表或推送开关。详见 [口径与验证](../../../../docs/sector-increment-and-trend-evidence.md)。
+- **活跃板块调整风险（`raw_data.sector_adjustment_risk`）**：随 20:00 盘后同批生成，覆盖行业＋概念活跃榜、日线 MACD 预警与 60 分钟确认，复盘 HTML ② 自动消费；单独补采运行 `scripts/project-python scripts/tools/sector_adjustment_risk.py --date YYYY-MM-DD --input-by codex_automation`，不得为此补跑整批 `post`。见 [说明](../../../../docs/sector-adjustment-risk.md)。
+- **中字头赚钱效应**：随 20:00 `post` 复用全市场行情与事实日名称快照，统计简称以「中」开头的非 ST/退市/B 股；强势前三与上涨容量前三作 `[判断]` 核心观察，同值并列、缺源暂停排名，随盘后信封保存并在正式复盘 ④ 只读重算展示；不写最票/关注池/计划、不新增调度或推送。见 [说明](../../../../docs/zhong-prefix-effect.md)。
 
 ## 盘面跟踪（market_followup）
 
-2026-12-12 独立工作日 21:55 [盘面跟踪](../../../../docs/market-followup.md)仅落本地。最近开放日补采用 `scripts/project-python scripts/tools/market_followup.py daily --date YYYY-MM-DD --input-by USER`，历史只用 `build`，无推送。候选形态、竞价和前排变化是研究标签，回看必须分开有效和到期样本。历史不足不补零。持仓与交易分析只限本机 private.html。
+独立工作日 21:55 [盘面跟踪](../../../../docs/market-followup.md) 仅落本地、无推送。最近开放日补采用 `scripts/project-python scripts/tools/market_followup.py daily --date YYYY-MM-DD --input-by USER`，历史只用 `build`。候选形态、竞价和前排变化为研究标签，回看分开有效与到期样本，历史不足不补零；持仓与交易分析只限本机 `private.html`。
 
 ## 公募新基金募集来源自动采集
 
