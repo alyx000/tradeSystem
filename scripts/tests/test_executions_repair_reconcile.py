@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from db import queries as Q
 from db.connection import get_connection
 from db.migrate import migrate
@@ -317,5 +319,64 @@ def test_repair_reconcile_voids_semantic_duplicate_executions(tmp_path):
             (5300, 9593.0, "semantic_duplicate_component"),
             (12200, 20325.2, "semantic_duplicate_exact"),
         ]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("route", ["import", "repair"])
+@pytest.mark.parametrize("balance", [0, 1500])
+@pytest.mark.parametrize("owner", ["other_account", "later_cycle", "same_day_reentry", "same", "unlinked"])
+def test_holding_thesis_isolation(tmp_path, route, balance, owner):
+    from db.schema import init_schema
+    from services.broker_executions.repair import repair_reconcile
+    from services.trade_thesis import lifecycle, repository
+
+    conn = get_connection(tmp_path / "test.db")
+    try:
+        init_schema(conn)
+        target = repository.create(conn, _make_thesis())
+        if owner in ("later_cycle", "same_day_reentry"):
+            repository.close(conn, thesis_id=target, closed_at="2026-06-18", input_by="test")
+            opening = "2026-06-19" if owner == "later_cycle" else "2026-06-18"
+            linked = repository.create(conn, _make_thesis(opened_at=opening))
+        elif owner == "other_account":
+            linked = repository.create(conn, _make_thesis(account_id="other"))
+        else:
+            linked = target if owner == "same" else None
+        # 活跃持仓按标准化代码唯一，带交易所后缀也不能被其他思路覆盖。
+        code = "601696.SH" if owner in ("same", "unlinked") or balance else "601696"
+        Q.upsert_holding(conn, stock_code=code, stock_name="测试股", shares=400,
+                         status="active", thesis_id=linked, input_by="test")
+        Q.insert_broker_execution(conn, **_exec_row(thesis_id=target, import_run_id="sample"))
+        if not balance:
+            Q.insert_broker_execution(conn, **_exec_row(
+                direction="sell", direction_raw="卖出", exec_time="11:00:00",
+                balance_after=0, thesis_id=target, import_run_id="sample",
+            ))
+        conn.commit()
+        before = Q.get_holdings(conn, status=None)
+        for _ in range(2):
+            if route == "import":
+                result = lifecycle.sync_holdings_from_executions(conn, import_run_id="sample")
+            else:
+                repair_reconcile(conn, dry_run=True)
+                assert Q.get_holdings(conn, status=None) == before
+                result = repair_reconcile(conn, dry_run=False)
+            after = Q.get_holdings(conn, status=None)
+            if owner in ("other_account", "later_cycle", "same_day_reentry"):
+                assert after == before
+                assert repository.get_by_id(conn, linked).status == "open"
+                if route == "repair" and not balance:
+                    assert repository.get_by_id(conn, target).status == "closed"
+                if route == "import":
+                    assert result["skipped"] == 1
+                else:
+                    assert result["holdings_closed"] == result["active_holdings_upserted"] == 0
+            else:
+                assert len(after) == 1 and after[0]["shares"] == balance
+                assert after[0]["status"] == ("active" if balance else "closed")
+                if balance:
+                    assert after[0]["thesis_id"] == target
+            before = after
     finally:
         conn.close()

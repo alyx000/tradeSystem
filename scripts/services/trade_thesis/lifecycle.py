@@ -1,6 +1,7 @@
 """半自动建议器 — 纯函数,便于单测(plan 关键服务设计)."""
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Any, Iterable
 
@@ -27,6 +28,12 @@ def _build_open_command_template(*, account_id: str, stock_code: str, biz_date: 
     )
 
 
+def _open_thesis_for_execution(conn: sqlite3.Connection, account_id: str, stock_code: str, biz_date: str):
+    """旧成交不能归到成交日之后才建立的交易思路。"""
+    thesis = repository.find_open_thesis(conn, account_id=account_id, stock_code=stock_code)
+    return thesis if thesis is not None and thesis.opened_at <= biz_date else None
+
+
 def suggest_open_for_executions(
     conn: sqlite3.Connection, executions: Iterable[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -39,9 +46,7 @@ def suggest_open_for_executions(
         stock_code = row["stock_code"]
         biz_date = row["biz_date"]
 
-        existing = repository.find_open_thesis(
-            conn, account_id=account_id, stock_code=stock_code,
-        )
+        existing = _open_thesis_for_execution(conn, account_id, stock_code, biz_date)
         if existing is None:
             out.append({
                 "action": "open",
@@ -74,9 +79,7 @@ def suggest_close_for_holdings(
         account_id = evt["account_id"]
         stock_code = evt["stock_code"]
 
-        existing = repository.find_open_thesis(
-            conn, account_id=account_id, stock_code=stock_code,
-        )
+        existing = _open_thesis_for_execution(conn, account_id, stock_code, evt["biz_date"])
         if existing is not None:
             out.append({
                 "action": "close",
@@ -126,9 +129,7 @@ def detect_thesis_triggers(
     for row in rows:
         if row.direction != "buy":
             continue
-        existing = repository.find_open_thesis(
-            conn, account_id=row.account_id, stock_code=row.stock_code,
-        )
+        existing = _open_thesis_for_execution(conn, row.account_id, row.stock_code, row.biz_date)
         if existing is None:
             out.append({
                 "action": "open",
@@ -183,7 +184,7 @@ def link_thesis_to_executions(
     orphan = 0
     rows = conn.execute(
         """
-        SELECT id, account_id, stock_code FROM broker_executions
+        SELECT id, account_id, stock_code, biz_date FROM broker_executions
          WHERE import_run_id = ? AND thesis_id IS NULL
            AND COALESCE(is_void, 0) = 0
         """,
@@ -194,9 +195,7 @@ def link_thesis_to_executions(
         if exclude_ids and int(be_id) in exclude_ids:
             orphan += 1
             continue
-        existing = repository.find_open_thesis(
-            conn, account_id=acct, stock_code=code,
-        )
+        existing = _open_thesis_for_execution(conn, acct, code, r[3])
         if existing is not None:
             conn.execute(
                 "UPDATE broker_executions SET thesis_id = ? WHERE id = ?",
@@ -246,6 +245,10 @@ def sync_holdings_from_executions(
             continue
 
         stock_code = thesis[0]
+        if queries.holding_thesis_conflicts(conn, stock_code, thesis_id):
+            logging.getLogger(__name__).warning("同代码持仓已关联其他交易思路，跳过本次持仓同步")
+            skipped += 1
+            continue
         balance_row = conn.execute(
             """
             SELECT
@@ -287,26 +290,9 @@ def sync_holdings_from_executions(
             active += 1
             continue
 
-        cur = conn.execute(
-            """
-            UPDATE holdings
-               SET shares = 0, status = 'closed', input_by = 'system',
-                   updated_at = datetime('now')
-             WHERE thesis_id = ? AND status = 'active'
-            """,
-            (thesis_id,),
+        closed += queries.close_holding_from_execution(
+            conn, stock_code, thesis_id, bind_unlinked=True,
         )
-        if cur.rowcount == 0:
-            cur = conn.execute(
-                """
-                UPDATE holdings
-                   SET shares = 0, status = 'closed', thesis_id = ?, input_by = 'system',
-                       updated_at = datetime('now')
-                 WHERE stock_code = ? AND status = 'active'
-                """,
-                (thesis_id, stock_code),
-            )
-        closed += cur.rowcount
 
     return {"active": active, "closed": closed, "skipped": skipped}
 

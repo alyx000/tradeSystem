@@ -174,6 +174,46 @@ class TestImportStrictMode:
 # I4: 已有 open thesis 时 buy 自动关联 thesis_id(plan R2)
 # ──────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("side, allow_orphan", [("卖出", False), ("买入", True), ("买入", False)])
+def test_import_before_open_date_does_not_touch_current_thesis(
+    db_conn, fake_source, import_dirs, side, allow_orphan,
+):
+    from services.trade_thesis import lifecycle, repository
+
+    thesis_id = _create_thesis_for(db_conn, code="002663")
+
+    def submit(day, direction, *, preview=False):
+        rows = _normalize([_make_payload(biz_date=day, direction=direction, shares="400")], fake_source)
+        return import_executions(
+            db_conn, rows, source_file=str(fake_source), source_format="tsv-gbk",
+            input_by="test", report_root=import_dirs[1], archive_root=import_dirs[0],
+            dry_run=preview, enforce_strict_thesis=True, allow_orphan_buy=allow_orphan,
+        )
+
+    current = submit("20260514", "买入")
+    assert current.thesis_triggers[0]["thesis_id"] == thesis_id
+    preview = submit("20260513", side, preview=True)
+    assert db_conn.execute("SELECT COUNT(*) FROM broker_executions").fetchone()[0] == 1
+    result = submit("20260513", side)
+    assert not result.auto_closed_thesis_ids
+    assert tuple(db_conn.execute("SELECT status, shares, thesis_id FROM holdings").fetchone()) == (
+        "active", 400, thesis_id,
+    )
+    current_thesis = repository.get_by_id(db_conn, thesis_id)
+    assert current_thesis.status == "open" and current_thesis.closed_at is None
+    old = db_conn.execute("SELECT thesis_id FROM broker_executions WHERE biz_date = '2026-05-13'").fetchone()
+    event = dict(account_id="default", stock_code="002663", biz_date="2026-05-13")
+    if side == "买入":
+        assert preview.thesis_triggers[0]["action"] == result.thesis_triggers[0]["action"] == "open"
+        assert lifecycle.suggest_open_for_executions(db_conn, [dict(event, direction="buy")])[0]["action"] == "open"
+        if not allow_orphan:
+            assert result.errors and old is None
+            return
+    else:
+        assert lifecycle.suggest_close_for_holdings(db_conn, [dict(event, new_balance=0)])[0]["action"] == "historical_orphan"
+    assert old is not None and old["thesis_id"] is None
+
+
 class TestImportAttachToExistingThesis:
     def test_import_groups_buy_into_existing_open_thesis(
         self, db_conn, fake_source, import_dirs,
