@@ -197,6 +197,11 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     check.add_argument("--json", action="store_true", help="输出 JSON 结果")
     check.add_argument("--input-by", default="USER", help="检查请求者（自动任务显式传launchd）")
     intraday_rule_management.register(commands)
+    calendar = commands.add_parser("sync-calendar", help="校验并补齐上交所年历，不覆盖已有日期")
+    calendar.add_argument("--year", type=int, required=True, help="上海当年或下一年")
+    calendar.add_argument("--input-by", required=True, help="日历补齐请求者")
+    calendar.add_argument("--dry-run", action="store_true", help="联网核对，不写库")
+    calendar.add_argument("--json", action="store_true")
     status = commands.add_parser("status", help="只读查看阈值、当天逐规则检查、缺口与发送回执")
     status.add_argument("--all", action="store_true", help="包括当前配置内尚未生效和已过期的规则")
     status.add_argument("--json", action="store_true", help="输出 JSON 结果")
@@ -224,6 +229,21 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 def handle_command(config: dict, args: argparse.Namespace) -> int:
     command = getattr(args, "intraday_monitor_command", None)
+    if command == "sync-calendar":
+        from providers.tushare_provider import TushareProvider
+        from services.intraday_monitor.calendar_sync import sync_calendar
+
+        settings = config.get("providers", {}).get("tushare", {})
+        result = sync_calendar(year=args.year, input_by=args.input_by, dry_run=args.dry_run,
+                               provider=TushareProvider(settings) if settings.get("enabled") else None)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        elif result["status"] == "error":
+            print(result["error"])
+        else:
+            print(f"{args.year} 上交所日历：{result['open_days']} 个交易日，"
+                  f"原缺 {result['missing']} 天，新增 {result['inserted']} 天")
+        return 1 if result["status"] == "error" else 0
     if command == "rule":
         return intraday_rule_management.handle(args)
     if command == "status":
@@ -239,6 +259,7 @@ def handle_command(config: dict, args: argparse.Namespace) -> int:
     if command not in {"check", "e2e-test"}:
         logger.error(
             "用法: python3 scripts/main.py intraday-monitor "
+            "sync-calendar --year YEAR --input-by USER [--dry-run] [--json] | "
             "status [--all] [--json] | check [--dry-run] [--json] | e2e-test [--rule-id RULE_ID] --input-by USER "
             "--confirm-real-push [--json]"
         )

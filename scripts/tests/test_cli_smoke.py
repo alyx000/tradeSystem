@@ -546,6 +546,8 @@ ARCHITECTURE_COMMANDS = [
     ["intraday-monitor", "check"],
     ["intraday-monitor", "check", "--dry-run"],
     ["intraday-monitor", "check", "--json"],
+    ["intraday-monitor", "sync-calendar", "--year", "2027", "--input-by", "USER"],
+    ["intraday-monitor", "sync-calendar", "--year", "2027", "--input-by", "USER", "--dry-run", "--json"],
     # intraday-summary (全市场盘中半小时快照差分总结)
     ["intraday-summary", "run"],
     ["intraday-summary", "run", "--dry-run"],
