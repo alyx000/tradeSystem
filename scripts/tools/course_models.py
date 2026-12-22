@@ -448,6 +448,8 @@ def run_yin_break(
         report = scan_yin_break(
             tp,
             day_iso,
+            history_root=Path(args.archive_root) / ".cache" if args.save else None,
+            history_actor=args.input_by if args.save else None,
             mode=args.mode,
             sina_provider=sp,
             watch_days=args.watch_days,

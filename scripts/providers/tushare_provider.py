@@ -680,13 +680,20 @@ class TushareProvider(DataProvider):
         timeout = getattr(self.pro, "_timeout", None)
         return min(timeout, 30) if type(timeout) in (int, float) else 30
 
+    def market_window_reader(self):
+        """只在本次扫描内复用已校验的 L/D/P 原始名单。各日单独按上市区间和停牌核验。"""
+        from copy import copy
+        reader = copy(self)
+        reader._window_listing_pages = {}
+        return reader
+
     def _check_market_members(self, day, codes, deadline):
         """上市名单按事实日过滤。仅有明确的全天停牌记录才允许少行情。"""
         from utils.market_coverage import check_exchanges
         check_exchanges(day, codes)
         universe = self.get_stock_universe_as_of(day, exact_day=True, deadline=deadline)
         if not universe.success or not universe.data:
-            raise ValueError("日线覆盖缺上市证券清单")
+            raise ValueError("日线覆盖缺上市证券清单 " + source_failure_kind(universe.error))
         active = set()
         for row in universe.data:
             end = str(row.get("delist_date") or "").replace("-", "")
@@ -705,6 +712,8 @@ class TushareProvider(DataProvider):
         missing = active - halted - codes
         extra = codes - (active - halted)
         if missing or extra:
+            if hasattr(self, "_window_listing_pages"):
+                self._window_listing_pages.clear()
             detail = " ".join(f"{ex}缺{sum(c.endswith(ex) for c in missing)}" for ex in ("SH", "SZ", "BJ"))
             raise ValueError(f"{day} 证券范围不符 {detail} 多出{len(extra)}")
 
@@ -903,6 +912,11 @@ class TushareProvider(DataProvider):
             df = self.pro.limit_list_d(trade_date=d, limit_type="U")
             if df.empty:
                 return DataResult(data=None, source=self.name, error=f"无涨停数据: {date}")
+            window = hasattr(self, "_window_listing_pages")
+            if window and ("trade_date" not in df or any(str(v).replace("-", "") != d for v in df["trade_date"])):
+                raise ValueError("涨停榜日期缺失或错位")
+            if window and ("limit" not in df or any(v != "U" for v in df["limit"])):
+                raise ValueError("涨停榜类型缺失或错位")
             stocks = []
             for _, row in df.iterrows():
                 stocks.append({
@@ -924,6 +938,8 @@ class TushareProvider(DataProvider):
                 "count": len(stocks),
                 "stocks": stocks,
             }
+            if window:
+                summary["trade_date"] = d
             return DataResult(data=summary, source="tushare:limit_list_d")
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
@@ -2977,6 +2993,9 @@ class TushareProvider(DataProvider):
             pages = {}
             page_size = 2000
             history = None if exact_day else getattr(self, "_stock_universe_history_cache", None)
+            window = getattr(self, "_window_listing_pages", None) if exact_day else None
+            if window:
+                history, pages = window["history"], window["pages"]
             if history is None:
                 raw_rows = []
                 fields = (
@@ -3054,6 +3073,8 @@ class TushareProvider(DataProvider):
                     item.setdefault("code", item.get("ts_code"))
                     selected.append(item)
 
+            if window is not None and not window:
+                window.update(history=history, pages=pages)
             return DataResult(
                 data=sorted(
                     selected,

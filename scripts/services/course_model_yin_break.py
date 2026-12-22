@@ -79,6 +79,8 @@ def scan_yin_break(
     now: datetime | None = None,
     cal_map: dict[str, bool] | None = None,
     before_live: Callable[[], None] | None = None,
+    history_root=None,
+    history_actor=None,
 ) -> dict[str, Any]:
     """扫描目标交易日的涨停次日放量大阴线突破（待突破名单 + 标准突破 + 回踩十字星 + 次日反包变体）。"""
     if mode not in ("post", "live"):
@@ -132,7 +134,14 @@ def scan_yin_break(
             "source_errors": [],
         }
 
-    cache = _MarketDayCache(tushare_provider)
+    from providers.tushare_provider import TushareProvider
+    from services.course_yin_history import YinHistory
+
+    history = None
+    if type(tushare_provider) is TushareProvider:
+        history = YinHistory(tushare_provider.market_window_reader(), day_iso, mode == "live",
+                             history_root, history_actor)
+    cache = _MarketDayCache(history or tushare_provider)
 
     live_quotes_map: dict[str, dict[str, Any]] | None = None
     live_stale: list[dict[str, Any]] = []
@@ -176,6 +185,7 @@ def scan_yin_break(
                     "active_pool": [],
                     "stale_or_missing": [],
                     "source_errors": cache.source_errors,
+                    "history_audit": history.audit if history else {},
                 }
             check_now = shanghai_now(now)
             raw_map = _quotes_by_code(rt_res.data, day_iso, kind="live")
@@ -236,6 +246,8 @@ def scan_yin_break(
     for key in ("breakouts", "variants", "new_entries", "pullback_dojis", "variant_watchlist", "active_pool"):
         ld[key] = risk.keep(ld.get(key) or [])
 
+    if history:
+        cache.source_errors.extend(f"{d} {code} 日线与每日指标收盘冲突" for d, code in history.audit["close_conflicts"])
     cache.source_errors = list(dict.fromkeys(cache.source_errors))
     if (not any(cache._limit_up.values()) or "adj_factor" not in cache.sources
             or (max_mv_billion is not None and "total_mv" not in cache.sources)
@@ -279,5 +291,6 @@ def scan_yin_break(
         "active_pool": ld.get("active_pool") or [],
         "stale_or_missing": live_stale,
         "suspended": cache.exclusions,
-        "source_errors": cache.source_errors[:20],
+        "source_errors": cache.source_errors,
+        "history_audit": history.audit if history else {},
     }
