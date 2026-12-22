@@ -1,0 +1,39 @@
+"""课程模式三（涨停次日放量大阴线突破）盘后跨日跟踪机制。
+
+纯本地研究跟踪：
+- 仅跟踪课程模式三盘后确认的首次突破与一字板次日反包变体；
+- 五条关键位（大阴线最高价、大阴线实体上沿、突破日最低价、MA5、MA10）严格前复权；
+- 不写业务库、不推送钉钉、不写关注池或交易计划、不输出买卖建议。
+"""
+
+from .rules import (
+    DEFAULT_ARCHIVE_RETENTION_DAYS,
+    DEFAULT_EXTENDED_MAX_DAYS,
+    DEFAULT_INCLUDE_VARIANTS,
+    DEFAULT_MA10_BREAK_DAYS,
+    DEFAULT_MAX_TRACK_DAYS,
+    DEFAULT_YIN_OPEN_BREAK_DAYS,
+    EVENT_LABELS,
+    EXIT_REASON_LABELS,
+    LEVEL_KEYS,
+    LEVEL_LABELS,
+    LEVEL_STATUS_LABELS,
+    SCHEMA_VERSION,
+    STAGE_LABELS,
+)
+
+__all__ = [
+    "SCHEMA_VERSION",
+    "DEFAULT_MAX_TRACK_DAYS",
+    "DEFAULT_EXTENDED_MAX_DAYS",
+    "DEFAULT_YIN_OPEN_BREAK_DAYS",
+    "DEFAULT_MA10_BREAK_DAYS",
+    "DEFAULT_INCLUDE_VARIANTS",
+    "DEFAULT_ARCHIVE_RETENTION_DAYS",
+    "LEVEL_KEYS",
+    "LEVEL_LABELS",
+    "LEVEL_STATUS_LABELS",
+    "STAGE_LABELS",
+    "EXIT_REASON_LABELS",
+    "EVENT_LABELS",
+]
