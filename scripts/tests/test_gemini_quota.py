@@ -17,6 +17,10 @@ from utils import gemini_quota
     (429, "spend limit per minute", False),
     (429, "spend limit for a rolling 10-minute window", False),
     (429, "monthly spend limit reached", True),
+    (429, "Your project has exceeded its monthly spending cap.", True),
+    (429, "Your project is temporarily rate-limited to prevent exceeding its monthly spending cap.", True),
+    (429, "daily spend cap exceeded", True),
+    (429, "per-minute spending cap", False),
     (429, "Quota exceeded: tokens/day", True),
     (429, "insufficient credits", True),
     (429, "credit balance exhausted", True),
@@ -65,3 +69,24 @@ def test_neon_output_excludes_thoughts_and_rejects_wrong_or_incomplete_response(
     candidate["finishReason"] = "MAX_TOKENS"
     with pytest.raises(RuntimeError, match="未完成"):
         gemini_quota.generation_text(response, "gemini-4-neon")
+
+
+def test_open_gemini_raises_quota_error_for_monthly_spending_cap_without_body_leak(monkeypatch):
+    import urllib.request
+
+    raw_body = json.dumps({
+        "error": {
+            "code": 429,
+            "message": "Your project has exceeded its monthly spending cap. SECRET_TOKEN_123",
+            "status": "RESOURCE_EXHAUSTED",
+        }
+    }).encode()
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=0: (_ for _ in ()).throw(HTTPError("https://example.test", 429, "", {}, io.BytesIO(raw_body))),
+    )
+    req = urllib.request.Request("https://example.test", method="POST")
+    with pytest.raises(gemini_quota.GeminiQuotaError, match="quota_exhausted") as exc:
+        gemini_quota.open_gemini(req, timeout=5)
+    assert "SECRET_TOKEN_123" not in str(exc.value)

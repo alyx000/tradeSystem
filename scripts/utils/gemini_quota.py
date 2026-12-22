@@ -50,7 +50,7 @@ def is_quota_error(status: int, detail: str) -> bool:
     # 429 的通用提示也会提到 billing。优先看具体的额度周期。
     detail = detail.lower()
     return bool(re.search(
-        r"per[ _-]?(?:day|month)|/(?:day|month)|(?:daily|monthly) (?:quota|spend limit|limit)"
+        r"per[ _-]?(?:day|month)|/(?:day|month)|(?:daily|monthly) (?:quota|spend(?:ing)? (?:limit|cap)|limit)"
         r"|insufficient credits?|credit balance (?:exhausted|depleted)|out of credits",
         detail,
     ))
