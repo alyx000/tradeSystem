@@ -57,7 +57,7 @@ make today-close # 跑今天的收盘后主流程
 | 断板与最票 | [断板反包盘后](docs/board-break-rebreak.md)、[断板盘中复核](docs/board-break-intraday.md)、[每日最票就绪检查](docs/daily-leaders-readiness.md)、[每日最票精简稿](docs/daily-leaders-compact.md) | 双分支全候选 PK、09:35/09:40/14:50 交接、21:00 就绪检查 |
 | 盘后统计与广度 | [盘面跟踪与个人复盘](docs/market-followup.md)、[创业板指历史权重](docs/chinext-weights.md)、[连板股票池](docs/consecutive-pool.md)、[连续跌停](docs/consecutive-limit-down.md)、[市场广度（±5%）](docs/market-strength.md)、[中字头赚钱效应](docs/zhong-prefix-effect.md)、[两融明细披露](.agents/topics/operations.md#公告与两融披露)、[上证日均线](docs/shanghai-index-ma.md) | 20:00 盘后主链及 21:55 盘面跟踪产物；次新股、低价股与历史天量明细见 [market-tasks](.agents/skills/market-tasks/SKILL.md) |
 | 板块、趋势与反馈 | [容量趋势](docs/capacity-trend.md)、[强势股次日反馈](docs/strong-stock-feedback.md)、[题材启动与反馈](docs/theme-launch.md)、[涨停回撤证据](docs/limit-pullback-evidence.md)、[波段证据卡](docs/wave-evidence.md)、[量能与缺口](docs/review-volume-gap.md)、[板块调整风险](docs/sector-adjustment-risk.md) | 盘后只读统计与正式复盘消费；「板块核心联动」已停用，仅保留[旧档口径](docs/sector-core-linkage.md)供历史核验 |
-| 回测、选股与风控 | [本地量化回测](docs/backtest/README.md)、[每日成绩单](docs/backtest/scorecard.md)、[统一信号历史库](docs/backtest/signals.md)、[盘后六组形态复核](docs/shape-pilot.md)、[选股风险过滤](docs/selection-risk.md)、[大阴线突破提醒](docs/shape-review.md) | 独立回测与成绩看板、六组匿名复核、立案/退市/避雷风险过滤、涨停次日放量大阴线突破 |
+| 回测、选股与风控 | [本地量化回测](docs/backtest/README.md)、[每日成绩单](docs/backtest/scorecard.md)、[统一信号历史库](docs/backtest/signals.md)、[盘后六组形态复核](docs/shape-pilot.md)、[选股风险过滤](docs/selection-risk.md)、[大阴线突破提醒](docs/shape-review.md)、[过大阴突破跨日跟踪](docs/yin-break-tracker.md) | 独立回测与成绩看板、六组匿名复核、立案/退市/避雷风险过滤、涨停次日放量大阴线突破与五线跨日跟踪 |
 | 手写复盘、运维与存储 | [手写复盘规范](.agents/skills/daily-review/references/handwritten-review.md)、[运行健康](docs/operations-health.md)、[存储维护](docs/storage-maintenance.md)、[公募新基金募集](docs/fund-subscription-collection.md)、[OpenAI API 接入](docs/openai-api.md) | `data/handwritten-review/index.html`、`ops_health.py`、每周透明压缩与容量巡检、公募募集归档、纯文本 LLM 切换 |
 | 课程模型与独立研究 | [独立研究与摘要](.agents/topics/research.md) | 期权、调研、筹码、分笔、课程模型、公众号与慧博研报只读边界 |
 
@@ -87,6 +87,7 @@ make today-close # 跑今天的收盘后主流程
 - **选股风险过滤**：[本机过滤依据](data/reports/selection-risk/index.html)按可核公告长期过滤立案/证券监管调查/严重违规、退市风险提示、ST 与开盘啦「避雷啦」已核名单，不回写历史信号、持仓、关注池或计划（详见 [范围、时点和缺口](docs/selection-risk.md)）。
 - **课程扫描与大阴线突破**：
   - 涨停次日放量大阴线突破（1～3 板涨停次日放量 ≥2 倍阴线实体跌 ≥3%、总市值 ≤200 亿，40 交易日内首次收盘突破大阴线复权最高价且收阳涨 >5%）由 `scripts/project-python scripts/tools/course_models.py yin-break --date YYYY-MM-DD`（盘中 `--mode live`）及 `backtest yin-break --days 5 --end-date YYYY-MM-DD` 核验（显式 `--save --input-by USER` 才写本地报告，缓存复用 `data/reports/course-models/.cache/yin-day-v1/` 并隔离停牌 `-100%` 占位行，口径见 [突破提醒](docs/shape-review.md)）。
+  - [过大阴突破跨日跟踪](docs/yin-break-tracker.md)纯本地跟踪课程模式三标准突破与一字板次日反包变体的五条前复权关键位（阴高、阴实、突低、MA5、MA10）与阶段流转，不推送、不写业务库。看板位于 `data/reports/course-models/yin-break-tracker/index.html`，查询用 `scripts/project-python -B scripts/tools/yin_break_tracker.py status`。
   - 0811 梯量与二波、0823 平台首破本地只读回放：`scripts/project-python -B scripts/tools/course_0811.py --date YYYY-MM-DD --no-push` 与 `scripts/project-python -B scripts/tools/course_0823.py --date YYYY-MM-DD`（仅在长窗缺末日时校验末根并记录 `close_source`，退出码 2 查覆盖与缺口）。
 
 ## 目录结构

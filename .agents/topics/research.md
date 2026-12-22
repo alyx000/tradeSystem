@@ -28,7 +28,7 @@
 
 以下仅描述已部署的原任务，缺脚本或本机说明时标记未核验。保留课程附件原路径和原件，仅对本机核验清单中的缺件回源，查 `scripts/project-python -B scripts/tools/course_media_read.py status --input-by USER` 和运行目录 `docs/course-media.md`。
 
-- 课程三模式含涨停大阴线突破与变体。四个原任务提前 7 分钟唤醒，首次工具调用按原槽位只启动一次 `scripts/project-python -B scripts/automations/course_models_daily.py --slot 0935|1400|1450|2015 --save --input-by codex_automation --push`（槽位四选一）。仅轮询原进程。手工预览 `--no-push`，历史样卡实发须逐次明确授权，不补发、不写业务库。
+- 课程三模式含涨停大阴线突破与变体。四个原任务提前 7 分钟唤醒，首次工具调用按原槽位只启动一次 `scripts/project-python -B scripts/automations/course_models_daily.py --slot 0935|1400|1450|2015 --save --input-by codex_automation --push`（槽位四选一）。仅轮询原进程。手工预览 `--no-push`，历史样卡实发须逐次明确授权，不补发、不写业务库。20:15 正式槽位收尾同步更新纯本地[过大阴突破跨日跟踪](../../docs/yin-break-tracker.md)（`yin_break_tracker.py status` 只读查询，看板在 `data/reports/course-models/yin-break-tracker/index.html`，不推送、不写业务库）。
 - [六组形态复核](../../docs/shape-pilot.md)复用 22:45 原任务，从 2026-12-14 起最多 20 个开放日。与 0408、0323 共用每月 40 美元上限。只存本地，核计费回执，`shape_pilot.py preview` 为历史预览，`summary` 查汇总，不补跑。
 - [形态复核](../../docs/shape-review.md)分查 09:40 过实体、课程过整根和 MACD 双突破。正式命中后由 GPT-6.3 Astra 逐股复核，查 `astra`、`shape_reviews` 与 `review`。存疑、失败、未核单列，意见不改原名单。手工单日仅显式 `--astra` 付费，历史禁推。
 
