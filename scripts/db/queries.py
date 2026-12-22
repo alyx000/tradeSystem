@@ -487,6 +487,35 @@ def _active_holdings_by_code(conn: sqlite3.Connection, stock_code: str) -> list[
     return _rows_to_list(rows)
 
 
+def holding_thesis_conflicts(conn: sqlite3.Connection, stock_code: str, thesis_id: int | None) -> bool:
+    """成交派生持仓前按与 upsert 相同的代码口径核对已有归属。"""
+    return conn.execute(
+        f"""
+        SELECT 1 FROM holdings
+         WHERE status = 'active' AND {holding_code_norm_sql('stock_code')} = ?
+           AND thesis_id IS NOT NULL AND thesis_id IS NOT ?
+         LIMIT 1
+        """,
+        (_normalize_stock_code_for_match(stock_code), thesis_id),
+    ).fetchone() is not None
+
+
+def close_holding_from_execution(
+    conn: sqlite3.Connection, stock_code: str, thesis_id: int | None, *, bind_unlinked: bool,
+) -> int:
+    """仅关闭同思路或尚未关联的同码持仓。导入可补关联，历史对账保留未关联状态。"""
+    return conn.execute(
+        f"""
+        UPDATE holdings
+           SET shares = 0, status = 'closed', input_by = 'system',
+               thesis_id = COALESCE(thesis_id, ?), updated_at = datetime('now')
+         WHERE status = 'active' AND {holding_code_norm_sql('stock_code')} = ?
+           AND (thesis_id IS NULL OR thesis_id = ?)
+        """,
+        (thesis_id if bind_unlinked else None, _normalize_stock_code_for_match(stock_code), thesis_id),
+    ).rowcount
+
+
 _SYSTEM_INPUT_BY = "system"
 
 

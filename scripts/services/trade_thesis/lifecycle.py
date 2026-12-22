@@ -1,6 +1,7 @@
 """半自动建议器 — 纯函数,便于单测(plan 关键服务设计)."""
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Any, Iterable
 
@@ -244,6 +245,10 @@ def sync_holdings_from_executions(
             continue
 
         stock_code = thesis[0]
+        if queries.holding_thesis_conflicts(conn, stock_code, thesis_id):
+            logging.getLogger(__name__).warning("同代码持仓已关联其他交易思路，跳过本次持仓同步")
+            skipped += 1
+            continue
         balance_row = conn.execute(
             """
             SELECT
@@ -285,26 +290,9 @@ def sync_holdings_from_executions(
             active += 1
             continue
 
-        cur = conn.execute(
-            """
-            UPDATE holdings
-               SET shares = 0, status = 'closed', input_by = 'system',
-                   updated_at = datetime('now')
-             WHERE thesis_id = ? AND status = 'active'
-            """,
-            (thesis_id,),
+        closed += queries.close_holding_from_execution(
+            conn, stock_code, thesis_id, bind_unlinked=True,
         )
-        if cur.rowcount == 0:
-            cur = conn.execute(
-                """
-                UPDATE holdings
-                   SET shares = 0, status = 'closed', thesis_id = ?, input_by = 'system',
-                       updated_at = datetime('now')
-                 WHERE stock_code = ? AND status = 'active'
-                """,
-                (thesis_id, stock_code),
-            )
-        closed += cur.rowcount
 
     return {"active": active, "closed": closed, "skipped": skipped}
 

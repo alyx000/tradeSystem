@@ -192,23 +192,17 @@ def _close_current_state_for_zero_balance(
     row: sqlite3.Row,
     report: dict[str, Any],
 ) -> None:
-    cur = conn.execute(
-        """
-        UPDATE holdings
-           SET shares = 0, status = 'closed', input_by = 'system',
-               updated_at = datetime('now')
-         WHERE stock_code = ? AND status = 'active'
-        """,
-        (row["stock_code"],),
+    closed = queries.close_holding_from_execution(
+        conn, row["stock_code"], row["thesis_id"], bind_unlinked=False,
     )
-    if cur.rowcount:
-        report["holdings_closed"] += cur.rowcount
+    if closed:
+        report["holdings_closed"] += closed
         report["operations"].append({
             "action": "close_holding",
             "stock_code": row["stock_code"],
             "stock_name": row["stock_name"],
             "closed_at": row["biz_date"],
-            "rows": cur.rowcount,
+            "rows": closed,
         })
 
     thesis = conn.execute(
@@ -219,10 +213,11 @@ def _close_current_state_for_zero_balance(
            AND stock_code = ?
            AND status = 'open'
            AND opened_at <= ?
+           AND (? IS NULL OR id = ?)
          ORDER BY opened_at DESC, id DESC
          LIMIT 1
         """,
-        (row["account_id"], row["stock_code"], row["biz_date"]),
+        (row["account_id"], row["stock_code"], row["biz_date"], row["thesis_id"], row["thesis_id"]),
     ).fetchone()
     if thesis is None:
         return
@@ -264,6 +259,15 @@ def _upsert_current_holding(
             "biz_date": row["biz_date"],
             "direction": row["direction"],
             "reason": "positive_balance_without_thesis",
+        })
+        return
+
+    if (row["thesis_id"] not in (None, thesis["id"])
+            or queries.holding_thesis_conflicts(conn, row["stock_code"], thesis["id"])):
+        report["operations"].append({
+            "action": "skip_holding_thesis_conflict",
+            "execution_id": row["id"],
+            "stock_code": row["stock_code"],
         })
         return
 
