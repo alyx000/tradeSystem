@@ -487,3 +487,148 @@ def test_backup_document_model_and_cache(monkeypatch, tmp_path, override):
         meta["thinking_level"] = "LOW"
         result.metadata_json.write_text(json.dumps(meta))
         assert not document_intake.completed_result(source, "gemini", out)
+
+
+def test_document_auto_fallback_to_openai_when_gemini_keys_exhausted(monkeypatch, tmp_path):
+    source = tmp_path / "chart.png"
+    source.write_bytes(b"\x89PNG\r\n")
+    out = tmp_path / "out"
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-primary")
+    monkeypatch.setenv("GEMINI_API_KEY_BACK", "gem-backup")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secret")
+
+    gem_calls, openai_calls = [], []
+
+    def fail_gemini(api_key, *args, **kwargs):
+        gem_calls.append(api_key)
+        raise document_intake.GeminiQuotaError("quota_exhausted (HTTP 429)")
+
+    def ok_openai(api_key, path, **kwargs):
+        openai_calls.append((api_key, path.name, kwargs["model"]))
+        return "[事实] " + "这是由 OpenAI 兜底生成的完整有效结构化文档内容。" * 4
+
+    monkeypatch.setattr(document_intake, "_understand_document", fail_gemini)
+    monkeypatch.setattr(document_intake, "openai_understand_document", ok_openai)
+
+    result = document_intake.process_file(source, "gemini", out)
+    assert gem_calls == ["gem-primary", "gem-backup"]
+    assert openai_calls == [("sk-openai-secret", "chart.png", "gpt-6.3-astra")]
+
+    meta = json.loads(result.metadata_json.read_text(encoding="utf-8"))
+    assert meta["provider"] == "openai"
+    assert meta["model"] == "gpt-6.3-astra"
+    assert meta["fallback_from"] == "gemini"
+    assert "thinking_level" not in meta
+    assert "backup_default" not in meta
+    assert "sk-openai-secret" not in result.metadata_json.read_text(encoding="utf-8")
+    assert "sk-openai-secret" not in result.structured_markdown.read_text(encoding="utf-8")
+
+    # auto 与 openai 模式均可复用缓存，但仅 gemini 模式与更换 openai 模型不复用
+    assert document_intake.completed_result(source, "gemini", out, provider="auto") is not None
+    assert document_intake.completed_result(source, "gemini", out, provider="openai") is not None
+    assert document_intake.completed_result(source, "gemini", out, provider="gemini") is None
+    assert document_intake.completed_result(source, "gemini", out, provider="auto", openai_model="gpt-5.4") is None
+
+
+def test_document_provider_gemini_blocks_openai_fallback(monkeypatch, tmp_path):
+    source = tmp_path / "doc.pdf"
+    source.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-primary")
+    monkeypatch.delenv("GEMINI_API_KEY_BACK", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secret")
+    monkeypatch.setattr(
+        document_intake,
+        "_understand_document",
+        lambda *args, **kwargs: (_ for _ in ()).throw(document_intake.GeminiQuotaError("quota")),
+    )
+    monkeypatch.setattr(
+        document_intake,
+        "openai_understand_document",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not call openai")),
+    )
+    with pytest.raises(document_intake.GeminiQuotaError):
+        document_intake.process_file(source, "gemini", tmp_path / "out", provider="gemini")
+
+
+def test_document_provider_openai_direct_and_quality_gate(monkeypatch, tmp_path):
+    source = tmp_path / "note.png"
+    source.write_bytes(b"png")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-direct")
+
+    monkeypatch.setattr(document_intake, "openai_understand_document", lambda *args, **kwargs: "太短")
+    with pytest.raises(document_intake.GeminiOutputQualityError, match="too short"):
+        document_intake.process_file(source, "gemini", tmp_path / "out", provider="openai")
+
+    valid_text = "[事实] " + "这是 OpenAI 直连生成的有效结构化图表解析结果。" * 4
+    monkeypatch.setattr(document_intake, "openai_understand_document", lambda *args, **kwargs: valid_text)
+    result = document_intake.process_file(
+        source,
+        "gemini",
+        tmp_path / "out",
+        provider="openai",
+        openai_model="gpt-5.4",
+    )
+    meta = json.loads(result.metadata_json.read_text(encoding="utf-8"))
+    assert meta["provider"] == "openai"
+    assert meta["model"] == "gpt-5.4"
+    assert "fallback_from" not in meta
+    assert document_intake.completed_result(source, "gemini", tmp_path / "out", provider="auto") is None
+    assert document_intake.completed_result(
+        source,
+        "gemini",
+        tmp_path / "out",
+        provider="openai",
+        openai_model="gpt-5.4",
+    ) is not None
+
+
+def test_document_auto_blank_gemini_key_fallback_hybrid_retry_and_cache_normalization(monkeypatch, tmp_path):
+    source = tmp_path / "scan.png"
+    source.write_bytes(b"\x89PNG\r\n")
+    out = tmp_path / "out"
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-key")
+    monkeypatch.setattr(document_intake.time, "sleep", lambda n: None)
+    monkeypatch.setattr(document_intake, "extract_local_text", lambda p: "本地辅助文字")
+
+    valid_text = "[事实] " + "这是 OpenAI 重试后成功返回的混合模式结构化解析结果。" * 4
+    calls = []
+
+    def flaky_openai(api_key, path, **kwargs):
+        calls.append((kwargs["raw_text"], kwargs["model"]))
+        if len(calls) == 1:
+            raise document_intake.OpenAIMediaError("code 429", retryable=True)
+        return valid_text
+
+    monkeypatch.setattr(document_intake, "openai_understand_document", flaky_openai)
+
+    result = document_intake.process_file(source, "hybrid", out, openai_model="   ")
+    assert len(calls) == 2
+    assert calls[0] == ("本地辅助文字", "gpt-6.3-astra")
+    meta = json.loads(result.metadata_json.read_text(encoding="utf-8"))
+    assert meta["requested_model"] == document_intake.DEFAULT_MODEL
+    # None 与显式 DEFAULT_MODEL 缓存互通，换其他 Gemini 模型则失效
+    assert document_intake.completed_result(source, "hybrid", out, model=document_intake.DEFAULT_MODEL) is not None
+    assert document_intake.completed_result(source, "hybrid", out, model="gemini-2.5-flash") is None
+
+
+def test_document_auto_does_not_fallback_on_non_quota_gemini_error(monkeypatch, tmp_path):
+    source = tmp_path / "doc.pdf"
+    source.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-key")
+    monkeypatch.setattr(
+        document_intake,
+        "_understand_document",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("upstream 500")),
+    )
+    monkeypatch.setattr(
+        document_intake,
+        "openai_understand_document",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not fallback on non-quota error")),
+    )
+    with pytest.raises(RuntimeError, match="upstream 500"):
+        document_intake.process_file(source, "gemini", tmp_path / "out")

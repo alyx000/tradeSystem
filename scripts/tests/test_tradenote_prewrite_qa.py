@@ -332,3 +332,95 @@ def test_generated_audio_raw_requires_matching_output_hash(tmp_path, monkeypatch
     raw.write_text("tampered", encoding="utf-8")
     with pytest.raises(qa.QaError, match="output hash mismatch"):
         qa.validate_generated_raw(raw.resolve(), source_dir, manifest_sources, "N1")
+
+
+def test_generated_openai_audio_raw_is_validated_and_unknown_suffix_rejected(tmp_path, monkeypatch):
+    source_dir = tmp_path / "2026-08-04"
+    source_dir.mkdir()
+    source = source_dir / "lesson.mp3"
+    source.write_bytes(b"audio")
+    audio_root = tmp_path / "audio_transcripts"
+    monkeypatch.setattr(qa, "AUDIO_TRANSCRIPT_ROOT", audio_root)
+    raw = audio_root / source_dir.name / "lesson.openai.md"
+    raw.parent.mkdir(parents=True)
+    raw.write_text("# lesson\n\n## Transcript\n\nOpenAI 兜底有效转写内容。\n", encoding="utf-8")
+    metadata = raw.with_name("lesson.openai.metadata.json")
+    metadata.write_text(
+        json.dumps(
+            {
+                "source": str(source.resolve()),
+                "source_sha256": qa.file_sha256(source),
+                "provider": "openai",
+                "model": "gpt-4o-transcribe",
+                "quality_status": "passed",
+                "quality_rules_version": 1,
+                "output_sha256": qa.file_sha256(raw),
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest_sources = {source.resolve()}
+
+    qa.validate_generated_raw(raw.resolve(), source_dir, manifest_sources, "N1")
+    raw.write_text("tampered", encoding="utf-8")
+    with pytest.raises(qa.QaError, match="output hash mismatch"):
+        qa.validate_generated_raw(raw.resolve(), source_dir, manifest_sources, "N1")
+
+    unknown = audio_root / source_dir.name / "lesson.unknown.md"
+    unknown.write_text("bad", encoding="utf-8")
+    with pytest.raises(qa.QaError, match="unsupported filename suffix"):
+        qa.validate_generated_raw(unknown.resolve(), source_dir, manifest_sources, "N1")
+
+    # 校验 provider 与后缀一致性
+    raw.write_text("# lesson\n\n## Transcript\n\nOpenAI 兜底有效转写内容。\n", encoding="utf-8")
+    metadata.write_text(
+        json.dumps(
+            {
+                "source": str(source.resolve()),
+                "source_sha256": qa.file_sha256(source),
+                "provider": "gemini",
+                "quality_status": "passed",
+                "quality_rules_version": 1,
+                "output_sha256": qa.file_sha256(raw),
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(qa.QaError, match="provider mismatch"):
+        qa.validate_generated_raw(raw.resolve(), source_dir, manifest_sources, "N1")
+
+
+def test_generated_openai_document_intake_is_validated(tmp_path, monkeypatch):
+    source_dir = tmp_path / "2026-08-04"
+    source_dir.mkdir()
+    source = source_dir / "note.png"
+    source.write_bytes(b"png")
+    intake_root = tmp_path / "tradenote-intake"
+    monkeypatch.setattr(qa, "DOCUMENT_INTAKE_ROOT", intake_root)
+    doc_dir = intake_root / source_dir.name / "gemini" / "note-abc"
+    doc_dir.mkdir(parents=True)
+    structured = doc_dir / "note.structured.md"
+    structured.write_text("[事实] OpenAI 兜底文档理解结果。\n", encoding="utf-8")
+    metadata = doc_dir / "note.metadata.json"
+    metadata.write_text(
+        json.dumps(
+            {
+                "source": str(source.resolve()),
+                "source_sha256": qa.file_sha256(source),
+                "mode": "gemini",
+                "provider": "openai",
+                "model": "gpt-6.3-astra",
+                "fallback_from": "gemini",
+                "structured_markdown": str(structured.resolve()),
+                "structured_sha256": qa.file_sha256(structured),
+                "quality_rules_version": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest_sources = {source.resolve()}
+
+    qa.validate_generated_raw(structured.resolve(), source_dir, manifest_sources, "N1")
+    structured.write_text("tampered", encoding="utf-8")
+    with pytest.raises(qa.QaError, match="output hash mismatch"):
+        qa.validate_generated_raw(structured.resolve(), source_dir, manifest_sources, "N1")

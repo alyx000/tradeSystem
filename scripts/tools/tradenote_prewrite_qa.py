@@ -293,11 +293,17 @@ def validate_generated_raw(raw_path: Path, source_dir: Path, manifest_sources: s
     intake_root = (DOCUMENT_INTAKE_ROOT / source_dir.name).resolve()
     prewrite_raw_root = (PREWRITE_RAW_ROOT / source_dir.name).resolve()
     if path_within(raw_path, audio_root):
-        source_stem = raw_path.name.removesuffix(".gemini.md")
+        if raw_path.name.endswith(".gemini.md"):
+            audio_suffix = ".gemini"
+        elif raw_path.name.endswith(".openai.md"):
+            audio_suffix = ".openai"
+        else:
+            raise QaError(f"{label} audio transcript has unsupported filename suffix: {raw_path}")
+        source_stem = raw_path.name.removesuffix(f"{audio_suffix}.md")
         candidates = [source for source in manifest_sources if source.stem == source_stem]
         if not candidates:
             raise QaError(f"{label} audio transcript has no matching source in sealed manifest: {raw_path}")
-        metadata_path = raw_path.with_name(f"{source_stem}.gemini.metadata.json")
+        metadata_path = raw_path.with_name(f"{source_stem}{audio_suffix}.metadata.json")
     elif path_within(raw_path, intake_root):
         metadata_candidates = list(raw_path.parent.glob("*.metadata.json"))
         if len(metadata_candidates) != 1:
@@ -323,6 +329,11 @@ def validate_generated_raw(raw_path: Path, source_dir: Path, manifest_sources: s
     if path_within(raw_path, audio_root):
         if metadata.get("quality_status") != "passed" or metadata.get("quality_rules_version") != 1:
             raise QaError(f"{label} audio transcript metadata did not pass current quality rules: {metadata_path}")
+        meta_provider = metadata.get("provider")
+        if audio_suffix == ".openai" and meta_provider != "openai":
+            raise QaError(f"{label} openai audio transcript metadata provider mismatch: {metadata_path}")
+        if audio_suffix == ".gemini" and meta_provider not in (None, "gemini"):
+            raise QaError(f"{label} gemini audio transcript metadata provider mismatch: {metadata_path}")
         output_sha = metadata.get("output_sha256")
     elif path_within(raw_path, prewrite_raw_root):
         if metadata.get("quality_status") != "passed" or metadata.get("quality_rules_version") != 1:

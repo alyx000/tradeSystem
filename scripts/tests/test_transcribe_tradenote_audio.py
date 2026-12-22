@@ -200,3 +200,158 @@ def test_audio_switch_only_after_daily_quota(tmp_path, monkeypatch, override):
     assert "attempt=3" in status
     for path in audio.output_paths(source, output.parent):
         assert "secret" not in path.read_text()
+
+
+def test_audio_auto_fallback_to_openai_after_gemini_keys_exhausted(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY_BACK", "backup-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-secret")
+    monkeypatch.setattr(audio.time, "sleep", lambda n: None)
+    source = tmp_path / "lesson.mp3"
+    source.write_bytes(b"audio-bytes")
+    gemini_keys, openai_calls = [], []
+    transcript = "\n".join(f"[00:{index:02d}] 这是 OpenAI 兜底生成的第{index}段音频转写内容。" for index in range(30))
+
+    def fail_gemini(api_key, path, model):
+        gemini_keys.append(api_key)
+        raise audio.GeminiQuotaError("quota_exhausted (HTTP 429)")
+
+    def ok_openai(api_key, path, model):
+        openai_calls.append((api_key, path.name, model))
+        return transcript
+
+    monkeypatch.setattr(audio, "transcribe_attempt", fail_gemini)
+    monkeypatch.setattr(audio, "transcribe_openai_attempt", ok_openai)
+
+    _, status, output = audio.transcribe_one("main-secret", source, tmp_path / "out", None, 3)
+    assert "attempt=3" in status
+    assert output.name == "lesson.openai.md"
+    assert gemini_keys == ["main-secret", "backup-secret"]
+    assert openai_calls == [("openai-secret", "lesson.mp3", "gpt-4o-transcribe")]
+
+    meta_path = audio.output_paths(source, output.parent, provider="openai")[1]
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["provider"] == "openai"
+    assert meta["model"] == "gpt-4o-transcribe"
+    assert meta["fallback_from"] == "gemini"
+    assert meta["quality_status"] == "passed"
+    assert "secret" not in output.read_text(encoding="utf-8")
+    assert "secret" not in meta_path.read_text(encoding="utf-8")
+
+    # 缓存命中与隔离
+    assert audio.completed_output(source, output.parent, None, provider="auto") == output
+    assert audio.completed_output(source, output.parent, None, provider="openai") == output
+    assert audio.completed_output(source, output.parent, None, provider="gemini") is None
+    _, repeat_status, repeat_out = audio.transcribe_one("main-secret", source, tmp_path / "out", None, 3)
+    assert repeat_status == "SKIPPED" and repeat_out == output
+
+
+def test_audio_provider_gemini_blocks_openai_fallback(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY_BACK", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-secret")
+    source = tmp_path / "lesson.mp3"
+    source.write_bytes(b"audio-bytes")
+    monkeypatch.setattr(
+        audio,
+        "transcribe_attempt",
+        lambda *args, **kwargs: (_ for _ in ()).throw(audio.GeminiQuotaError("quota")),
+    )
+    monkeypatch.setattr(
+        audio,
+        "transcribe_openai_attempt",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not call openai")),
+    )
+    with pytest.raises(RuntimeError, match="quota"):
+        audio.transcribe_one("main-secret", source, tmp_path / "out", None, 3, provider="gemini")
+
+
+def test_audio_provider_openai_direct_and_retryable_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-secret")
+    monkeypatch.setattr(audio.time, "sleep", lambda n: None)
+    source = tmp_path / "lesson.mp3"
+    source.write_bytes(b"audio-bytes")
+    valid = "\n".join(f"[00:{index:02d}] OpenAI 直连重试成功的第{index}段转写正文。" for index in range(30))
+    responses = iter([audio.OpenAIMediaError("code 429", retryable=True), valid])
+
+    def fake_openai(api_key, path, model):
+        item = next(responses)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(audio, "transcribe_openai_attempt", fake_openai)
+    _, status, output = audio.transcribe_one(
+        "",
+        source,
+        tmp_path / "out",
+        None,
+        3,
+        provider="openai",
+        openai_model="gpt-transcribe",
+    )
+    assert "attempt=2" in status
+    assert output.name == "lesson.openai.md"
+    meta = json.loads(audio.output_paths(source, output.parent, provider="openai")[1].read_text(encoding="utf-8"))
+    assert meta["provider"] == "openai"
+    assert meta["model"] == "gpt-transcribe"
+    assert "fallback_from" not in meta
+
+
+def test_audio_auto_transient_then_quota_still_falls_back_with_openai_retry_and_normalized_cache(tmp_path, monkeypatch):
+    import io
+    from urllib.error import HTTPError
+
+    monkeypatch.setenv("GEMINI_API_KEY_BACK", "backup-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    monkeypatch.setattr(audio.time, "sleep", lambda n: None)
+    source = tmp_path / "lesson.mp3"
+    source.write_bytes(b"mp3-bytes")
+    valid = "\n".join(f"[00:{index:02d}] 经历限流和配额耗尽后由OpenAI重试完成的第{index}段转写。" for index in range(30))
+
+    gem_seq = iter([
+        HTTPError("url", 429, "rpm", {}, io.BytesIO(b'{"error":{"message":"per minute"}}')),
+        audio.GeminiQuotaError("quota_exhausted (HTTP 429)"),
+        audio.GeminiQuotaError("quota_exhausted (HTTP 429)"),
+    ])
+    oa_seq = iter(["短", valid])
+    monkeypatch.setattr(audio, "transcribe_attempt", lambda *a, **kw: (_ for _ in ()).throw(next(gem_seq)))
+
+    def fake_openai(api_key, path, model):
+        return next(oa_seq)
+
+    monkeypatch.setattr(audio, "transcribe_openai_attempt", fake_openai)
+    _, status, output = audio.transcribe_one("primary-key", source, tmp_path / "out", None, 3, openai_model="   ")
+    assert output.name == "lesson.openai.md"
+    assert "attempt=5" in status
+    meta = json.loads(audio.output_paths(source, output.parent, provider="openai")[1].read_text(encoding="utf-8"))
+    assert meta["requested_model"] == audio.DEFAULT_MODEL
+    assert audio.completed_output(source, output.parent, audio.DEFAULT_MODEL, provider="auto") == output
+    assert audio.completed_output(source, output.parent, "gemini-2.5-flash", provider="auto") is None
+
+
+def test_audio_auto_missing_gemini_key_non_quota_guard_and_main_exit_codes(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio, "_load_scripts_dotenv", lambda: None)
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert audio.main(["--input-dir", str(tmp_path), "--provider", "auto"]) == 2
+    assert audio.main(["--input-dir", str(tmp_path), "--provider", "openai"]) == 2
+    assert audio.main(["--input-dir", str(tmp_path), "--max-attempts", "0"]) == 2
+
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    source = tmp_path / "clip.mp3"
+    source.write_bytes(b"mp3")
+    valid = "\n".join(f"[00:{index:02d}] 缺失Gemini密钥时直接由OpenAI完成的第{index}段转写。" for index in range(30))
+    monkeypatch.setattr(audio, "transcribe_openai_attempt", lambda *a, **kw: valid)
+    _, _, output = audio.transcribe_one("", source, tmp_path / "out", None, 3)
+    assert output.name == "clip.openai.md"
+
+    # Gemini 非配额错误不误切 OpenAI
+    monkeypatch.setattr(audio, "transcribe_attempt", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("bad audio")))
+    monkeypatch.setattr(
+        audio,
+        "transcribe_openai_attempt",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not fallback on non-quota error")),
+    )
+    with pytest.raises(RuntimeError, match="bad audio"):
+        audio.transcribe_one("gem-key", source, tmp_path / "out2", None, 3)

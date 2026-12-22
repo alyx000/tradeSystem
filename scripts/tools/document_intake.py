@@ -31,6 +31,12 @@ from utils.gemini_quota import (
     model_metadata,
     open_gemini,
 )
+from utils.openai_media import (
+    OpenAIMediaError,
+    default_document_model as default_openai_document_model,
+    openai_api_key,
+    understand_document as openai_understand_document,
+)
 
 SUPPORTED_SUFFIXES = {
     ".pdf",
@@ -351,6 +357,18 @@ def output_paths(path: Path, mode: str, out_dir: Path) -> tuple[Path, Path, Path
     return raw_path, structured_path, metadata_path, error_path
 
 
+def _gemini_api_key() -> str:
+    return (os.environ.get("GEMINI_API_KEY") or "").strip() or (os.environ.get("GOOGLE_API_KEY") or "").strip()
+
+
+def _resolve_openai_model(openai_model: str | None) -> str:
+    return (openai_model or "").strip() or default_openai_document_model()
+
+
+def _normalized_requested_model(model: str | None) -> str:
+    return (model or "").strip() or DEFAULT_MODEL
+
+
 def metadata_payload(
     path: Path,
     mode: str,
@@ -359,8 +377,22 @@ def metadata_payload(
     model: str | None,
     prompt: str | None,
     fingerprint: SourceFingerprint | None = None,
+    *,
+    provider: str | None = None,
+    fallback_from: str | None = None,
+    requested_model: str | None = None,
 ) -> dict:
     fingerprint = fingerprint or source_fingerprint(path)
+    if mode in {"gemini", "hybrid"}:
+        if provider == "openai":
+            model_fields = {"provider": "openai", "model": _resolve_openai_model(model)}
+            if fallback_from:
+                model_fields["fallback_from"] = fallback_from
+                model_fields["requested_model"] = _normalized_requested_model(requested_model)
+        else:
+            model_fields = model_metadata(model or DEFAULT_MODEL)
+    else:
+        model_fields = {"model": None}
     return {
         "source": str(fingerprint.path),
         "source_size": fingerprint.size,
@@ -369,7 +401,7 @@ def metadata_payload(
         "mode": mode,
         "raw_markdown": str(raw_path) if raw_path else None,
         "structured_markdown": str(structured_path) if structured_path else None,
-        **(model_metadata(model or DEFAULT_MODEL) if mode in {"gemini", "hybrid"} else {"model": None}),
+        **model_fields,
         "prompt_hash": prompt_hash(prompt) if mode in {"gemini", "hybrid"} else None,
         "quality_rules_version": CACHE_QUALITY_RULES_VERSION,
         "raw_sha256": file_sha256(raw_path) if raw_path and raw_path.is_file() else None,
@@ -386,11 +418,30 @@ def metadata_for(
     prompt: str | None,
     fingerprint: SourceFingerprint | None = None,
     backup_default: bool = False,
+    *,
+    provider: str | None = None,
+    fallback_from: str | None = None,
+    requested_model: str | None = None,
 ) -> str:
-    payload = metadata_payload(path, mode, raw_path, structured_path, model, prompt, fingerprint=fingerprint)
+    payload = metadata_payload(
+        path,
+        mode,
+        raw_path,
+        structured_path,
+        model,
+        prompt,
+        fingerprint=fingerprint,
+        provider=provider,
+        fallback_from=fallback_from,
+        requested_model=requested_model,
+    )
     if backup_default:
         payload["backup_default"] = True
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def _metadata_matches(existing: dict, expected: dict, keys: tuple[str, ...]) -> bool:
+    return all(existing.get(key) == expected.get(key) for key in keys)
 
 
 def completed_result(
@@ -399,6 +450,9 @@ def completed_result(
     out_dir: Path,
     prompt: str | None = None,
     model: str | None = None,
+    *,
+    provider: str = "auto",
+    openai_model: str | None = None,
 ) -> ProcessResult | None:
     raw_path, structured_path, metadata_path, _ = output_paths(path, mode, out_dir)
     raw_done = mode == "gemini" or (raw_path.exists() and raw_path.stat().st_size > 0)
@@ -408,15 +462,7 @@ def completed_result(
             existing = json.loads(metadata_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             return None
-        expected = metadata_payload(
-            path,
-            mode,
-            raw_path if mode in {"local", "hybrid"} else None,
-            structured_path if mode in {"gemini", "hybrid"} else None,
-            model,
-            prompt,
-        )
-        for key in (
+        base_keys = (
             "source",
             "source_size",
             "source_mtime_ns",
@@ -428,9 +474,49 @@ def completed_result(
             "quality_rules_version",
             "raw_sha256",
             "structured_sha256",
-        ):
-            if existing.get(key) != expected.get(key):
-                return None
+        )
+        matched = False
+        if mode == "local":
+            expected = metadata_payload(path, mode, raw_path, None, model, prompt)
+            matched = _metadata_matches(existing, expected, base_keys)
+        else:
+            existing_provider = existing.get("provider")
+            if provider in {"auto", "gemini"} and existing_provider in (None, "gemini"):
+                expected = metadata_payload(
+                    path,
+                    mode,
+                    raw_path if mode == "hybrid" else None,
+                    structured_path,
+                    model,
+                    prompt,
+                )
+                matched = _metadata_matches(existing, expected, base_keys)
+            if not matched and provider == "openai" and existing_provider == "openai":
+                expected = metadata_payload(
+                    path,
+                    mode,
+                    raw_path if mode == "hybrid" else None,
+                    structured_path,
+                    _resolve_openai_model(openai_model),
+                    prompt,
+                    provider="openai",
+                )
+                matched = _metadata_matches(existing, expected, base_keys + ("provider",))
+            if not matched and provider == "auto" and existing_provider == "openai" and existing.get("fallback_from") == "gemini":
+                expected = metadata_payload(
+                    path,
+                    mode,
+                    raw_path if mode == "hybrid" else None,
+                    structured_path,
+                    _resolve_openai_model(openai_model),
+                    prompt,
+                    provider="openai",
+                    fallback_from="gemini",
+                    requested_model=_normalized_requested_model(model),
+                )
+                matched = _metadata_matches(existing, expected, base_keys + ("provider", "fallback_from", "requested_model"))
+        if not matched:
+            return None
         if mode in {"gemini", "hybrid"}:
             try:
                 validate_gemini_output(path, structured_path.read_text(encoding="utf-8"))
@@ -537,6 +623,48 @@ def upload_gemini_file(api_key: str, path: Path) -> tuple[dict, str]:
     return file_obj, mime_type
 
 
+def run_openai_document_understanding(
+    path: Path,
+    raw_text: str | None = None,
+    prompt: str | None = None,
+    model: str | None = None,
+    *,
+    audit: dict | None = None,
+    fallback_from: str | None = None,
+) -> str:
+    api_key = openai_api_key()
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY is missing")
+    selected = _resolve_openai_model(model)
+    max_output_tokens, _ = gemini_output_limits(path)
+    timeout = int(os.environ.get("DOCUMENT_INTAKE_GEMINI_TIMEOUT_SECONDS", DEFAULT_GEMINI_TIMEOUT_SECONDS))
+    text = ""
+    for attempt in range(3):
+        try:
+            text = openai_understand_document(
+                api_key,
+                path,
+                prompt=prompt or DEFAULT_PROMPT,
+                raw_text=raw_text,
+                model=selected,
+                max_output_tokens=max_output_tokens,
+                timeout=timeout,
+            )
+            break
+        except OpenAIMediaError as exc:
+            if not exc.retryable or attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    validate_gemini_output(path, text)
+    if audit is not None:
+        audit["provider"] = "openai"
+        audit["model"] = selected
+        audit.pop("backup_default", None)
+        if fallback_from:
+            audit["fallback_from"] = fallback_from
+    return text
+
+
 def run_gemini_document_understanding(
     path: Path,
     raw_text: str | None = None,
@@ -545,20 +673,62 @@ def run_gemini_document_understanding(
     keep_remote_file: bool = False,
     *,
     audit: dict | None = None,
+    provider: str = "auto",
+    openai_model: str | None = None,
 ) -> str:
-    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if provider == "openai":
+        return run_openai_document_understanding(
+            path,
+            raw_text=raw_text,
+            prompt=prompt,
+            model=openai_model,
+            audit=audit,
+        )
+    api_key = _gemini_api_key()
     if not api_key:
+        if provider == "auto" and openai_api_key():
+            return run_openai_document_understanding(
+                path,
+                raw_text=raw_text,
+                prompt=prompt,
+                model=openai_model,
+                audit=audit,
+                fallback_from="gemini",
+            )
         raise RuntimeError("GEMINI_API_KEY/GOOGLE_API_KEY is missing")
     selected = model or DEFAULT_MODEL
     try:
         return _understand_document(api_key, path, raw_text, prompt, selected, keep_remote_file)
     except GeminiQuotaError:
         backup = backup_key(api_key)
-        if not backup:
-            raise
-    if audit is not None and not model:
-        audit["backup_default"] = True
-    return _understand_document(backup, path, raw_text, prompt, selected, keep_remote_file)
+        if backup:
+            try:
+                if audit is not None and not model:
+                    audit["backup_default"] = True
+                return _understand_document(backup, path, raw_text, prompt, selected, keep_remote_file)
+            except GeminiQuotaError:
+                if audit is not None:
+                    audit.pop("backup_default", None)
+                if provider == "auto" and openai_api_key():
+                    return run_openai_document_understanding(
+                        path,
+                        raw_text=raw_text,
+                        prompt=prompt,
+                        model=openai_model,
+                        audit=audit,
+                        fallback_from="gemini",
+                    )
+                raise
+        if provider == "auto" and openai_api_key():
+            return run_openai_document_understanding(
+                path,
+                raw_text=raw_text,
+                prompt=prompt,
+                model=openai_model,
+                audit=audit,
+                fallback_from="gemini",
+            )
+        raise
 
 
 def _understand_document(api_key, path, raw_text, prompt, model, keep_remote_file) -> str:
@@ -621,8 +791,19 @@ def process_file(
     model: str | None = None,
     force: bool = False,
     keep_remote_file: bool = False,
+    *,
+    provider: str = "auto",
+    openai_model: str | None = None,
 ) -> ProcessResult:
-    done = completed_result(path, mode, out_dir, prompt=prompt, model=model)
+    done = completed_result(
+        path,
+        mode,
+        out_dir,
+        prompt=prompt,
+        model=model,
+        provider=provider,
+        openai_model=openai_model,
+    )
     if done and not force:
         return done
     initial_fingerprint = source_fingerprint(path)
@@ -634,7 +815,7 @@ def process_file(
     raw_path: Path | None = None
     structured_path: Path | None = None
     raw_text: str | None = None
-    audit = {}
+    audit: dict = {}
 
     if mode in {"local", "hybrid"}:
         raw_text = extract_local_text(path)
@@ -648,28 +829,50 @@ def process_file(
         )
 
     if mode in {"gemini", "hybrid"}:
-        structured_text = run_gemini_document_understanding(
-            path,
-            raw_text=raw_text,
-            prompt=prompt,
-            model=model,
-            keep_remote_file=keep_remote_file,
-            audit=audit,
-        )
+        call_kwargs: dict = {
+            "raw_text": raw_text,
+            "prompt": prompt,
+            "model": model,
+            "keep_remote_file": keep_remote_file,
+            "audit": audit,
+        }
+        if provider != "auto" or openai_model is not None:
+            call_kwargs["provider"] = provider
+            call_kwargs["openai_model"] = openai_model
+        structured_text = run_gemini_document_understanding(path, **call_kwargs)
         structured_path = structured_output_path
+        if audit.get("provider") == "openai":
+            md_meta = {"mode": mode, "provider": "openai", "model": str(audit["model"])}
+            if audit.get("fallback_from"):
+                md_meta["fallback_from"] = str(audit["fallback_from"])
+        else:
+            md_meta = {"mode": mode, **model_metadata(model or DEFAULT_MODEL)}
         write_markdown(
             structured_path,
             f"{stem} structured understanding",
             path,
             structured_text,
-            {"mode": mode, **model_metadata(model or DEFAULT_MODEL)},
+            md_meta,
         )
 
     if source_fingerprint(path) != initial_fingerprint:
         raise RuntimeError(f"Source file changed during processing: {path}")
+    actual_provider = audit.get("provider")
+    actual_model = audit.get("model") if actual_provider == "openai" else model
     metadata_path.write_text(
-        metadata_for(path, mode, raw_path, structured_path, model, prompt, fingerprint=initial_fingerprint,
-                     backup_default=audit.get("backup_default", False)),
+        metadata_for(
+            path,
+            mode,
+            raw_path,
+            structured_path,
+            actual_model,
+            prompt,
+            fingerprint=initial_fingerprint,
+            backup_default=audit.get("backup_default", False),
+            provider=actual_provider,
+            fallback_from=audit.get("fallback_from"),
+            requested_model=model if audit.get("fallback_from") else None,
+        ),
         encoding="utf-8",
     )
     return ProcessResult(path, mode, raw_path, structured_path, metadata_path)
@@ -698,10 +901,17 @@ def process_inputs_summary(
     fail_fast: bool = False,
     force: bool = False,
     keep_remote_file: bool = False,
+    *,
+    provider: str = "auto",
+    openai_model: str | None = None,
 ) -> ProcessingSummary:
     files = discover_inputs(input_path)
     if not files:
         raise RuntimeError(f"No supported image/PDF files found: {input_path}")
+    extra_kwargs: dict = {}
+    if provider != "auto" or openai_model is not None:
+        extra_kwargs["provider"] = provider
+        extra_kwargs["openai_model"] = openai_model
     if workers <= 1 or fail_fast:
         results = []
         failures = []
@@ -715,6 +925,7 @@ def process_inputs_summary(
                     model=model,
                     force=force,
                     keep_remote_file=keep_remote_file,
+                    **extra_kwargs,
                 ))
             except Exception as exc:
                 if fail_fast:
@@ -738,6 +949,7 @@ def process_inputs_summary(
                 model=model,
                 force=force,
                 keep_remote_file=keep_remote_file,
+                **extra_kwargs,
             ): path
             for path in files
         }
@@ -765,6 +977,9 @@ def process_inputs(
     allow_partial: bool = False,
     force: bool = False,
     keep_remote_file: bool = False,
+    *,
+    provider: str = "auto",
+    openai_model: str | None = None,
 ) -> list[ProcessResult]:
     summary = process_inputs_summary(
         input_path,
@@ -776,6 +991,8 @@ def process_inputs(
         fail_fast=fail_fast,
         force=force,
         keep_remote_file=keep_remote_file,
+        provider=provider,
+        openai_model=openai_model,
     )
     if summary.failures and not allow_partial:
         raise PartialProcessingError(summary.results, summary.failures)
@@ -789,10 +1006,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         choices=["local", "gemini", "hybrid"],
         default="hybrid",
-        help="local=OCR/text only, gemini=Gemini only, hybrid=both.",
+        help="local=OCR/text only, gemini=cloud only, hybrid=both.",
     )
     parser.add_argument("--out-dir", type=Path, default=default_output_dir())
-    parser.add_argument("--model", help="指定主备共用模型，主备均默认使用 Gemini 4 Neon High")
+    parser.add_argument("--model", help="指定 Gemini 主备共用模型，主备均默认使用 Gemini 4 Neon High")
+    parser.add_argument(
+        "--provider",
+        choices=["auto", "gemini", "openai"],
+        default="auto",
+        help="云端理解提供方：auto=优先Gemini主备并在配额耗尽时自动兜底OpenAI，gemini=仅Gemini，openai=仅OpenAI",
+    )
+    parser.add_argument("--openai-model", help="指定 OpenAI 文档理解模型（默认 gpt-6.3-astra）")
     parser.add_argument("--prompt-file", type=Path, help="Optional custom Gemini prompt.")
     parser.add_argument("--workers", type=int, default=1, help="Number of files to process in parallel.")
     parser.add_argument("--fail-fast", action="store_true", help="Stop on the first failed file.")
@@ -838,7 +1062,16 @@ def serialize_summary(results: list[ProcessResult], failures: list[ProcessFailur
     )
 
 
+def _load_scripts_dotenv() -> None:
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+
+
 def main(argv: Iterable[str] | None = None) -> int:
+    _load_scripts_dotenv()
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     try:
         prompt = args.prompt_file.read_text(encoding="utf-8") if args.prompt_file else None
@@ -852,6 +1085,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             fail_fast=args.fail_fast,
             force=args.force,
             keep_remote_file=args.keep_remote_file,
+            provider=args.provider,
+            openai_model=args.openai_model,
         )
     except Exception as exc:
         print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
