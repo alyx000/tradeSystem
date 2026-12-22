@@ -13,7 +13,7 @@ alwaysApply: true
 ## 实现时
 
 1. 逻辑改动须在同一提交周期增补单测。缺陷优先用能复现的回归测试。用临时目录和模拟服务隔离数据库、网络、付费调用和发送。优先放在 [scripts/tests](../../scripts/tests/)，仓库集成可放在 [tests](../../tests/)。
-2. 核对默认值、权限、失败恢复、边界与 lint。只改相关文件。按[同步规则](skills-sync.md)核对文档、命令索引与技能依赖，只有行为或对应说明改变才更新。安装、启动或用户功能改变时核对 `README.md`。
+2. 核对默认值、权限、失败恢复、边界与 lint。只改相关文件。按[同步规则](skills-sync.md)核对文档、命令索引与技能依赖，只有行为或对应说明改变才更新；文档变更遵循原地更新与单一真源，禁止在头尾堆叠日期补丁段落。安装、启动或用户功能改变时核对 `README.md`。
 3. 禁止拿正式盘前盘后任务、真实账本或通知作测试数据。`scripts/tests/test_pushers.py` 为手工实发联调，须另行授权。仅使用 `--no-push` 仍可能写库或调用模型。
 
 ## 验收时
@@ -22,7 +22,7 @@ alwaysApply: true
 | --- | --- |
 | 只读问题 | 复现或只读核对，明确未验证项 |
 | 纯文档、样式或展示文案 | 相关链接、预览、布局或渲染检查，注明无逻辑变更 |
-| 协作入口、技能或规则 | `make check-agents`、`make commands-check`、`scripts/project-python -B -m pytest -q scripts/tests/test_check_agents.py scripts/tests/test_agent_symlinks.py scripts/tests/test_cli_smoke.py` |
+| 协作入口、技能或规则 | `make check-agents`、`make commands-check`、`scripts/project-python -B -m pytest -q scripts/tests/test_check_agents.py scripts/tests/test_agent_symlinks.py scripts/tests/test_doc_hygiene.py scripts/tests/test_cli_smoke.py` |
 | 后端、CLI、API、采集或报告逻辑 | 目标 pytest 和 `make check-scripts`，按需追加根目录用例。签名检查不能代替行为验证 |
 | Web 逻辑 | 目标前端测试和 `make check-web` |
 | 跨前后端或全仓 | `make check` 和受影响场景验证 |

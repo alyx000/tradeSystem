@@ -250,7 +250,7 @@
 
 ## 自动化检查
 
-`make check-agents` 只读核对规则、引用与可选的运行目录，见[巡检说明](../ai-workflow-audit.md)。按[同步规则](../rules/skills-sync.md)核对真实命令、路由、受影响的 Skill 与链接。`make commands-check` 校验 Make 命令索引，`scripts/project-python -B -m pytest scripts/tests/test_cli_smoke.py scripts/tests/test_agent_symlinks.py` 校验命令样例与软链接。两者均不逐行解析本表。后端改动另跑 `make check-scripts`，命令索引确需更新且获授权后才跑 `make commands-doc`。
+`make check-agents` 只读核对规则、引用与可选的运行目录，见[巡检说明](../ai-workflow-audit.md)。按[同步规则](../rules/skills-sync.md)核对真实命令、路由、受影响的 Skill 与链接。`make commands-check` 校验 Make 命令索引，`scripts/project-python -B -m pytest scripts/tests/test_cli_smoke.py scripts/tests/test_agent_symlinks.py scripts/tests/test_check_agents.py scripts/tests/test_doc_hygiene.py` 校验命令样例、软链接拓扑、协作入口与文档卫生门禁（禁补丁堆叠、禁本机绝对路径、入口体积上限、复盘图形面板与 JS 注册表一致）。后端改动另跑 `make check-scripts`，命令索引确需更新且获授权后才跑 `make commands-doc`。
 
 ## 变更流程
 

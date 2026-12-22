@@ -12,6 +12,10 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 - 修改 `scripts/main.py`、`scripts/api/routes/*.py`、`.agents/skills/**/*.md` 后，必须检查 `INDEX.md`、本规则及受影响的技能。入口、依赖或归属改变才改索引，同步方法改变才改本规则。仅正文修订可报告核对无差异，禁止追加变更流水。
 - `globs` 供编辑器匹配。其他入口和服务改动也按影响核对，包括 `scripts/services/calendar_sync.py`、`scripts/utils/pattern.py`、`scripts/cli/pattern_scan.py`、`scripts/services/pattern_scan/*.py`。
 - 索引记命令和路由，示例优先用等价 Make 入口，Python 用 `scripts/project-python`。细节归附录，临时监控查回执，历史查 Git。
+- **原地更新与单一真源（防 Prompt 债务）**：
+  - 变更规则或展示口径时，**直接原地修改唯一归属文档的对应章节并删除已废止表述**；禁止在文件头尾按日期倒序叠放补丁段落，也禁止留存新旧冲突的补丁覆盖句式。
+  - 每份契约只归属一个真源文档，其他入口只写相对链接，不跨文件整段复制；禁止写入本机绝对路径（如 `/Users/...`）链接，也禁止把临时个股监控实例写入入口文档。
+  - 文档体积、无补丁堆叠与复盘图形面板一致性由 `scripts/tests/test_doc_hygiene.py` 自动守门。
 
 ## 改动影响对照表
 
@@ -65,7 +69,7 @@ globs: "scripts/db/cli.py, scripts/db/migrate.py, scripts/db/schema.py, scripts/
 ```sh
 make check-agents
 make commands-check
-scripts/project-python -B -m pytest -q scripts/tests/test_cli_smoke.py scripts/tests/test_agent_symlinks.py scripts/tests/test_check_agents.py
+scripts/project-python -B -m pytest -q scripts/tests/test_cli_smoke.py scripts/tests/test_agent_symlinks.py scripts/tests/test_check_agents.py scripts/tests/test_doc_hygiene.py
 git diff --check
 ```
 
