@@ -16,7 +16,7 @@ KEY_VERSIONS: dict[str, int] = {
 
 # 快照 payload 版本（`value_watch_daily.logic_version` 列 + 报告页脚）：标记这份快照由
 # 哪一代口径算出，任一族 bump 即 +1。不参与事件键，不影响账本去重。
-LOGIC_VERSION = 2
+LOGIC_VERSION = 3
 
 # ① 红利买入触发（回撤 episode）
 BASIS_WINDOW = 120                      # 波段高点滚动窗口（交易日）
@@ -28,7 +28,17 @@ BASIS_WINDOW = 120                      # 波段高点滚动窗口（交易日�
 # 中间最浅 7.14% 却被拆成两轮）。两道门正交，都保留。
 HYSTERESIS_PP = 2
 BANK_INDEX = "801780.SI"                # 申万一级银行指数
+# 2026-12-22 首次核验，之前 119 个开放日只作预热，不补发上线前事件。
+INDEX_ANCHOR = "2026-06-30"
+INDEX_START = "2026-12-22"
+CSI_LOW_VOL = "930955"
+SP_LOW_VOL = "SPCLLHCP"
+DIVIDEND_INDICES = {
+    CSI_LOW_VOL: "中证红利低波动100",
+    SP_LOW_VOL: "标普中国A股大盘红利低波50",
+}
 DRAWDOWN_TARGETS: dict[str, list[int]] = {
+    **{code: [10] for code in DIVIDEND_INDICES},
     "801780.SI": [10, 15],              # 银行板块指数：10%/15% 两档
     "600900.SH": [10],                  # 长江电力：仅 10% 档（老师未给 15% 档）
 }

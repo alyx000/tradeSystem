@@ -17,8 +17,11 @@ import sqlite3
 from pushers.dingtalk_pusher import DingTalkPusher
 from utils.trade_date import resolve_latest_closed_trade_date
 
-from . import collector, engine, formatter, notify, repo
+from . import collector, dividend_indices, engine, formatter, notify, repo
 from .config import (
+    DIVIDEND_INDICES,
+    INDEX_START,
+    SP_LOW_VOL,
     DRAWDOWN_TARGETS,
     HISTORY_ANCHOR_DATE,
     LOGIC_VERSION,
@@ -92,7 +95,11 @@ def _collect_and_replay(conn, registry, provider, date: str):
 
     drawdown: dict[str, "dict | None"] = {}
     for code, buckets in DRAWDOWN_TARGETS.items():
-        if code.endswith(".SI"):
+        if code in DIVIDEND_INDICES:
+            if date < INDEX_START:
+                continue
+            series, source_status[code] = dividend_indices.collect(conn, code, date)
+        elif code.endswith(".SI"):
             try:
                 raw = collector.fetch_sw_index_series(provider, code, HISTORY_ANCHOR_DATE, date)
             except RuntimeError as e:   # 恰 2000 行截断 → 单标的降级,不终止其他标的
@@ -105,6 +112,13 @@ def _collect_and_replay(conn, registry, provider, date: str):
             drawdown[code] = None
             continue
         snap, events = engine.drawdown_events(code, _upto(series, date), buckets)
+        if code == SP_LOW_VOL:
+            snap["closes"] = {bar["date"]: bar["close"] for bar in series}
+        if code in DIVIDEND_INDICES:
+            for ev in events:
+                ev.facts.update(as_of=date, close=snap["current_close"],
+                                drawdown=snap["current_drawdown_pct"],
+                                peak=snap["basis"], peak_day=snap["basis_date"])
         drawdown[code] = snap
         all_events += events
 

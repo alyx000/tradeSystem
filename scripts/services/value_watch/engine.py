@@ -16,9 +16,11 @@ episode crossing_date 与 scarcity 临界周随之漂移 → 键变 → 账本�
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from .config import (
     BASIS_WINDOW,
+    DIVIDEND_INDICES,
     HYSTERESIS_PP,
     INVALIDATE_WEEKS,
     KEY_VERSIONS,
@@ -79,16 +81,22 @@ def drawdown_events(code: str, closes: list[dict],
         window = closes[lo:i + 1]
         bmax = max(window, key=lambda b: b["close"])
         basis_val[i], basis_date[i] = bmax["close"], bmax["date"]
-        dd[i] = (basis_val[i] - closes[i]["close"]) / basis_val[i] * 100 if basis_val[i] else 0.0
+        if code in DIVIDEND_INDICES:
+            # 小数点位恰好触档时避免二进制减法把 10% 算成 9.99999…。
+            peak = Decimal(str(basis_val[i]))
+            dd[i] = float((peak - Decimal(str(closes[i]["close"]))) * 100 / peak)
+        else:
+            dd[i] = (basis_val[i] - closes[i]["close"]) / basis_val[i] * 100 if basis_val[i] else 0.0
 
     events: list[Event] = []
     bucket_state: dict[str, dict] = {}   # str 键:json round-trip 后 int 键会变字符串,统一 str 消歧
     for b in sorted(buckets):
         open_enter: "Event | None" = None   # 持有对象引用,exit 时直接置位,免全量扫描
         entry_basis_date = ""               # 进入时的滚动高点日,退出须已换人
-        for i in range(n):
+        first = basis_window - 1 if code in DIVIDEND_INDICES else 0
+        for i in range(first, n):
             above = dd[i] >= b
-            prev_above = dd[i - 1] >= b if i > 0 else False
+            prev_above = dd[i - 1] >= b if i > first else False
             # 两道退出门:迟滞挡贴线抖动,基准刷新挡"读数变浅但这轮回撤未结束"
             recovered = (dd[i] < b - HYSTERESIS_PP
                          and basis_date[i] != entry_basis_date)
