@@ -27,6 +27,12 @@ def _build_open_command_template(*, account_id: str, stock_code: str, biz_date: 
     )
 
 
+def _open_thesis_for_execution(conn: sqlite3.Connection, account_id: str, stock_code: str, biz_date: str):
+    """旧成交不能归到成交日之后才建立的交易思路。"""
+    thesis = repository.find_open_thesis(conn, account_id=account_id, stock_code=stock_code)
+    return thesis if thesis is not None and thesis.opened_at <= biz_date else None
+
+
 def suggest_open_for_executions(
     conn: sqlite3.Connection, executions: Iterable[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -39,9 +45,7 @@ def suggest_open_for_executions(
         stock_code = row["stock_code"]
         biz_date = row["biz_date"]
 
-        existing = repository.find_open_thesis(
-            conn, account_id=account_id, stock_code=stock_code,
-        )
+        existing = _open_thesis_for_execution(conn, account_id, stock_code, biz_date)
         if existing is None:
             out.append({
                 "action": "open",
@@ -74,9 +78,7 @@ def suggest_close_for_holdings(
         account_id = evt["account_id"]
         stock_code = evt["stock_code"]
 
-        existing = repository.find_open_thesis(
-            conn, account_id=account_id, stock_code=stock_code,
-        )
+        existing = _open_thesis_for_execution(conn, account_id, stock_code, evt["biz_date"])
         if existing is not None:
             out.append({
                 "action": "close",
@@ -126,9 +128,7 @@ def detect_thesis_triggers(
     for row in rows:
         if row.direction != "buy":
             continue
-        existing = repository.find_open_thesis(
-            conn, account_id=row.account_id, stock_code=row.stock_code,
-        )
+        existing = _open_thesis_for_execution(conn, row.account_id, row.stock_code, row.biz_date)
         if existing is None:
             out.append({
                 "action": "open",
@@ -183,7 +183,7 @@ def link_thesis_to_executions(
     orphan = 0
     rows = conn.execute(
         """
-        SELECT id, account_id, stock_code FROM broker_executions
+        SELECT id, account_id, stock_code, biz_date FROM broker_executions
          WHERE import_run_id = ? AND thesis_id IS NULL
            AND COALESCE(is_void, 0) = 0
         """,
@@ -194,9 +194,7 @@ def link_thesis_to_executions(
         if exclude_ids and int(be_id) in exclude_ids:
             orphan += 1
             continue
-        existing = repository.find_open_thesis(
-            conn, account_id=acct, stock_code=code,
-        )
+        existing = _open_thesis_for_execution(conn, acct, code, r[3])
         if existing is not None:
             conn.execute(
                 "UPDATE broker_executions SET thesis_id = ? WHERE id = ?",
