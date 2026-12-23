@@ -28,15 +28,34 @@ logger = logging.getLogger(__name__)
 
 # 通达信行情主站（多服务器 fallback）。部分节点虽然 TCP 可连，却不再提供 880xxx
 # 板块指数，因此节点选择必须以目标代码的有效 K 线为准，不能只验证 connect()。
-# 2026-09-13：原节点只返回两字节响应；以下节点已实测 880823 日线。
+# 2026-12-23：通达信主站拒收 pytdx 旧版 SetupCmd3（0x0fdb），导致所有 K 线返回两字节 0x2003；
+# 已通过 patch_tdx_hq_api_setup 跳过 SetupCmd3，并剔除超时节点 139.9.52.158 / 103.221.142.82。
+# 以下节点已实测 880003/880823/881385 日线(800根)、周线(20根)、5分钟(800根)与个股分钟可用。
 _DEFAULT_SERVERS = [
-    ("139.9.52.158", 7709),
+    ("122.51.120.217", 7709),
+    ("124.71.187.122", 7709),
     ("103.251.85.94", 7709),
+    ("111.229.247.189", 7709),
     ("59.36.5.11", 7709),
-    ("103.221.142.82", 7709),
     ("117.34.114.16", 7709),
     ("159.75.55.232", 7709),
 ]
+
+
+def patch_tdx_hq_api_setup(api):
+    """在真实 pytdx TdxHq_API 实例上跳过被行情主站拒收的旧版 SetupCmd3（0x0fdb）。
+
+    不修改类对象，也不触碰测试替身（MagicMock / FakeAPI），保持全部既有单测 mock 兼容。
+    """
+    if type(api).__module__ == "pytdx.hq" and type(api).__name__ == "TdxHq_API":
+        from pytdx.parser import setup_commands
+
+        def _setup_without_cmd3() -> None:
+            setup_commands.SetupCmd1(api.client).call_api()
+            setup_commands.SetupCmd2(api.client).call_api()
+
+        api.setup = _setup_without_cmd3
+    return api
 
 _AVG_PRICE_CODE = "880003"  # 通达信「平均股价」
 AVG_PRICE_CODE = "880003.TDX"  # 盘中独立规范身份，不复用同花顺全A或ETF
@@ -178,7 +197,7 @@ class TdxProvider(DataProvider):
             if can_request is not None and not can_request():
                 rejected.append('实时采集窗口已结束')
                 break
-            api = TdxHq_API()
+            api = patch_tdx_hq_api_setup(TdxHq_API())
             try:
                 if not api.connect(host,port,time_out=self._timeout):
                     rejected.append(f'{host}:{port} 连接失败')
@@ -362,7 +381,7 @@ class TdxProvider(DataProvider):
             timeout = self._timeout if socket_timeout is None else min(self._timeout, socket_timeout)
             if remaining is not None:
                 timeout = min(timeout, remaining)
-            api = TdxHq_API(heartbeat=True)
+            api = patch_tdx_hq_api_setup(TdxHq_API(heartbeat=True))
             keep_connection = False
             try:
                 if api.connect(host, port, time_out=timeout):

@@ -9,7 +9,7 @@ import requests
 from pytdx.hq import TdxHq_API
 from pytdx.parser.base import BaseParser
 
-from providers.tdx_provider import _DEFAULT_SERVERS
+from providers.tdx_provider import _DEFAULT_SERVERS, patch_tdx_hq_api_setup
 from services.board_break_intraday.data import TZ, number
 
 
@@ -110,7 +110,7 @@ def capture_one(day, code, *, process_only=False):
     # 复用已配置节点，每票独立连接；记录实际应答节点。
     nodes = sorted(_DEFAULT_SERVERS, key=lambda node: node[0] != '103.251.85.94')
     for host, port in nodes[:3]:
-        api = TdxHq_API(raise_exception=True)
+        api = patch_tdx_hq_api_setup(TdxHq_API(raise_exception=True))
         try:
             if not api.connect(host, port, time_out=3):
                 continue

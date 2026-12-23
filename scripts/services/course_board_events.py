@@ -313,14 +313,14 @@ def build(conn, root, day, actor, feed):
 def dated_open_checks(code, day, items, ceiling):
     """异动16不带日期；用指定日交易明细核到同证券、分钟及价，秒数仍归属东财。"""
     from pytdx.hq import TdxHq_API
-    from providers.tdx_provider import _DEFAULT_SERVERS
+    from providers.tdx_provider import _DEFAULT_SERVERS, patch_tdx_hq_api_setup
     needed = {e['time'][:5] for e in items}
     if not needed:
         return dict(status='not_applicable', checks=[])
     if not re.fullmatch(r'\d{6}\.(SZ|SH)', code):
         return dict(status='unsupported_market',checks=[])
     for host,port in sorted(_DEFAULT_SERVERS,key=lambda n:n[0]!='103.251.85.94')[:3]:
-        api = TdxHq_API(raise_exception=True)
+        api = patch_tdx_hq_api_setup(TdxHq_API(raise_exception=True))
         try:
             if not api.connect(host,port,time_out=3):
                 continue

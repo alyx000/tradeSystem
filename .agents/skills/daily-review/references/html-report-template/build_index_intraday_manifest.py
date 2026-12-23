@@ -317,8 +317,9 @@ def build_manifest(
     rows: dict[tuple[str, str], dict] = {}
     errors: dict[tuple[str, str], str] = {}
     connected = False
+    from providers.tdx_provider import patch_tdx_hq_api_setup
     for host, port in (servers or _default_servers()):
-        api = TdxHq_API(heartbeat=True)
+        api = patch_tdx_hq_api_setup(TdxHq_API(heartbeat=True))
         try:
             if not api.connect(host, port, time_out=timeout):
                 continue

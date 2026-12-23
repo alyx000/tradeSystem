@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from providers.tdx_provider import TdxProvider
+from providers.tdx_provider import TdxProvider, patch_tdx_hq_api_setup
 
 
 def _bars(rows):
@@ -106,3 +106,32 @@ class TestTdxProviderAvgPrice:
             r = prov.get_index_weekly("avg_price", "2026-03-30", "2026-05-29")
         assert not r.success
         api.disconnect.assert_called_once()  # 取数抛异常也要释放连接
+
+
+class TestPatchTdxHqApiSetup:
+    def test_real_tdx_hq_api_skips_setup_cmd3(self):
+        from pytdx.hq import TdxHq_API
+
+        api = TdxHq_API()
+        api.client = MagicMock()
+        patched = patch_tdx_hq_api_setup(api)
+        assert patched is api
+
+        with (
+            patch("pytdx.parser.setup_commands.SetupCmd1") as cmd1,
+            patch("pytdx.parser.setup_commands.SetupCmd2") as cmd2,
+            patch("pytdx.parser.setup_commands.SetupCmd3") as cmd3,
+        ):
+            api.setup()
+
+        cmd1.assert_called_once_with(api.client)
+        cmd1.return_value.call_api.assert_called_once()
+        cmd2.assert_called_once_with(api.client)
+        cmd2.return_value.call_api.assert_called_once()
+        cmd3.assert_not_called()
+
+    def test_mock_or_fake_api_untouched(self):
+        fake = MagicMock()
+        orig_setup = fake.setup
+        assert patch_tdx_hq_api_setup(fake) is fake
+        assert fake.setup is orig_setup
