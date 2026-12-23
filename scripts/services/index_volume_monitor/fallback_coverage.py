@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 import re
 
-from .core import MAX_DELAY, MIN_DELAY, event_id, meets_growth, money, windows_at
+from .core import MAX_DELAY, MIN_DELAY, event_id, meets_growth, money, windows_at, verified_feed
 from .rules import INDEX_NAMES, LEGACY_INDEX_VOLUME_GROWTH, IndexVolumeRule, baseline_receipt_rules
 
 
@@ -55,7 +55,7 @@ def checked_evaluation(row, stamp, end, previous, rule):
             or row["rule_id"] != rule.rule_id or row["threshold_pct"] != rule.growth_pct
             or row["window_end"] != end.isoformat() or row["end_time"] != end.strftime("%H:%M")
             or row["start_time"] != (end - timedelta(minutes=period)).strftime("%H:%M")
-            or row["source"] != "eastmoney:index_5min" or row["amount_unit"] != "CNY"
+            or not verified_feed(row) or row["amount_unit"] != "CNY"
             or datetime.fromisoformat(row["captured_at"]) != stamp):
         raise ValueError("比较回执身份错位")
     amount, base = money(row["current_amount"]), money(row["previous_amount"])

@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import datetime
 
-from .core import MAX_DELAY, MIN_DELAY, event_id, meets_growth, money, windows_at
+from .core import MAX_DELAY, MIN_DELAY, event_id, meets_growth, money, windows_at, verified_feed
 from .rules import INDEX_NAMES
 
 
@@ -19,7 +19,7 @@ def attach_volume_splits(evaluations):
             batches[key][event["period_minutes"]] = event
     for pair in batches.values():
         fifteen = pair.get(15)
-        if fifteen is None or fifteen["source"] != "eastmoney:index_5min":
+        if fifteen is None or not verified_feed(fifteen):
             continue
         tail = fifteen.get("last_5m_amounts")
         five = pair.get(5)
@@ -45,7 +45,7 @@ def _verified(event):
         end = datetime.fromisoformat(event["window_end"])
         taken = datetime.fromisoformat(event["captured_at"])
         if (period not in (5, 15) or any(data[k] != event[k] for k in IDENTITY)
-                or event["source"] != "eastmoney:index_5min" or event["amount_unit"] != "CNY"
+                or not verified_feed(event) or event["amount_unit"] != "CNY"
                 or event["name"] != INDEX_NAMES[event["code"]]
                 or event["trade_date"] != end.date().isoformat()
                 or not end + MIN_DELAY <= taken <= end + MAX_DELAY

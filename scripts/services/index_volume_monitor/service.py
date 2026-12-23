@@ -22,6 +22,7 @@ from .targeted_retry import (
     can_retry, claim_retry, opening_ready_at, retry_counts, retry_deadline, retryable_data_status,
 )
 from .volume_split import attach_volume_splits
+from .core import verified_feed
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_STATE_PATH = ROOT / "data/runs/intraday-monitor/index-volume-state.json"
@@ -57,7 +58,7 @@ def _validate(state, rule):
                 or e["matched"] is not True or e["threshold_pct"] != rule.growth_pct
                 or str((current/previous-1)*100) != e["growth_pct"]
                 or datetime.fromisoformat(e["expires_at"]) != end+MAX_DELAY
-                or e["source"] != "eastmoney:index_5min" or e["amount_unit"] != "CNY"
+                or not verified_feed(e) or e["amount_unit"] != "CNY"
                 or not meets_growth(current,previous,rule.growth_pct)):
             raise ValueError("待发指数成交额事件损坏")
         if e["event_id"] in state["sent_event_ids"] or e["event_id"] in pending_ids:
@@ -81,7 +82,7 @@ def _default_pusher():
     return DingTalkPusher(config={})
 
 
-def _fetch(registry, code, previous, day, single_request=False):
+def _fetch(registry, code, previous, day, single_request=False, cutoff=None):
     try:
         options = {"max_attempts": 1} if single_request else {}
         result = registry.call_specific("eastmoney","get_index_intraday_bars",code,previous,day,period_minutes=5,**options)
@@ -89,6 +90,11 @@ def _fetch(registry, code, previous, day, single_request=False):
         if result.source != "eastmoney:index_5min":
             return (None, "指数K线来源非法"), ()
         if not result.success:
+            # 只对首查两个东财节点都出现临时网络错误的情形启用独立备源。
+            if (not single_request and cutoff and len(attempts) == 2
+                    and attempts[-1].get("endpoint") == "eastmoney_7"
+                    and can_retry(result.error, result.error, day)):
+                return _tdx_fallback(registry, code, previous, day, cutoff, result.error, attempts)
             return (None, result.error), attempts
         if not isinstance(result.data,list) or not result.data or any(
             not isinstance(row,dict) or type(row.get("period_minutes")) is not int
@@ -99,6 +105,23 @@ def _fetch(registry, code, previous, day, single_request=False):
     except Exception as exc:
         return (None, f"{code}: 指数K线调用异常 {type(exc).__name__}"), ()
 
+
+
+def _tdx_fallback(registry, code, previous, day, cutoff, original_error, attempts):
+    transport = {"route": "direct", "endpoint": "tdx"}
+    try:
+        provider = registry.get_provider("tdx")
+        if provider is None or not provider.supports("get_index_amount_5m") or (
+                not provider._initialized and not provider.initialize()):
+            return (None, original_error), attempts
+        reply = registry.call_specific("tdx", "get_index_amount_5m", code, previous, day, cutoff)
+        if (reply.success and reply.source == "tdx:index_5min" and isinstance(reply.data, list)
+                and reply.data and all(row["period_minutes"] == 5 for row in reply.data)):
+            return (reply.data, None), (*attempts, {**transport, "outcome": "valid_bars"})
+    except Exception:
+        # 备源错误不得掩盖原始失败或改变同窗定向补查资格。
+        pass
+    return (None, original_error), (*attempts, {**transport, "outcome": "source_failed"})
 
 
 def _compare_with_fallback(code, period, end, previous, rows, error, rule, fallback):
@@ -141,6 +164,7 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     results = {}
     transports = {}
     backup_codes = set()
+    tdx_codes = set()
     provider_error = None
     if needed:
         fallback = ArchiveFallback(reports / "ohlcv-5m", now, db_path=db_path)
@@ -160,13 +184,17 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
             with ThreadPoolExecutor(max_workers=4) as pool:
                 # 每票独立会话/有界重试，最多4个worker；不因一票失败中断其他指数。
                 requested_codes = needed
-                futures = {code:pool.submit(_fetch,registry,code,previous,now.date().isoformat(),bool(retry)) for code in needed}
+                cutoff = slots[0][1].strftime("%H:%M")
+                futures = {code:pool.submit(_fetch,registry,code,previous,now.date().isoformat(),
+                                            bool(retry), cutoff) for code in needed}
                 for code, future in futures.items():
                     results[code], attempts = future.result()
                     if attempts:
                         transports[code] = attempts
                         if attempts[-1].get("endpoint") == "eastmoney_7" and results[code][0]:
                             backup_codes.add(code)
+                        if attempts[-1].get("endpoint") == "tdx" and results[code][0]:
+                            tdx_codes.add(code)
         for code in needed:
             rows,error = results[code]
             for period,end in slots:
@@ -176,7 +204,9 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
                 try:
                     if provider_error:
                         raise ValueError(provider_error)
-                    if code in backup_codes:
+                    if code in tdx_codes:
+                        e = compare_window(code, period, end, previous, rows, rule=rule, tdx=True)
+                    elif code in backup_codes:
                         # 历史成交额可能随节点有微差，只用同一响应中的两日完整窗口。
                         e = compare_window(code, period, end, previous, rows, rule=rule)
                         e["kline_endpoint"] = "eastmoney_7"
@@ -195,7 +225,8 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     finished = shanghai_now(clock())
     expired = windows_at(finished,periods=rule.periods) != slots
     if fetched is not None and results:
-        fetched.update(rows=results, backup_codes=backup_codes, captured_at=finished.isoformat(),
+        fetched.update(rows={c: v for c, v in results.items() if c not in tdx_codes},
+                       backup_codes=backup_codes, captured_at=finished.isoformat(),
                        requested_codes=requested_codes,
                        acquisition="delayed_monitor_fetch" if expired else "monitor_fetch")
     # 迟到的原值按实际取得时间进入侧档；已过期的窗口不发送、不推进已检查基线。
@@ -204,7 +235,7 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     attach_volume_splits(evaluations)
     for evaluation in evaluations:
         rows, _ = results[evaluation["code"]]
-        archive = {} if evaluation["code"] in backup_codes else fallback.read_day(evaluation["trade_date"])
+        archive = {} if "kline_endpoint" in evaluation else fallback.read_day(evaluation["trade_date"])
         evaluation["window_price"] = window_price(evaluation, rows, archive, finished)
     covered = len(checked & allowed)
     status = "complete" if covered == len(allowed) else ("partial" if covered else "source_failed")
@@ -212,8 +243,11 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     opening = {}
     opening_end = next((end for period,end in slots if end.strftime("%H:%M") == "10:00"), None)
     if opening_end is not None:
+        opening_rows = dict(results)
+        for code in tdx_codes:
+            opening_rows[code] = (None, "东财分时不可用；通达信仅用于成交额提醒")
         opening["opening_environment"] = opening_observation(
-            results, rule.codes, opening_end, previous, rule=rule,
+            opening_rows, rule.codes, opening_end, previous, rule=rule,
             input_by=input_by, captured_at=now.isoformat())
         for item in opening["opening_environment"]["items"]:
             if item["code"] in backup_codes:
@@ -269,7 +303,8 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
         try:
             pending = state["pending_events"]
             content = render_alert(
-                pending, previous_windows=previous_windows(pending, reports, as_of=send_now, rule=rule),
+                pending, previous_windows=previous_windows(pending, reports, as_of=send_now,
+                                                           rule=rule, evaluations=evaluations),
                 checked_ids=checked, sent_ids=state["sent_event_ids"], codes=rule.codes,
             )
             pusher = factory()

@@ -2,11 +2,10 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from .core import MAX_DELAY, MIN_DELAY, money, windows_at
+from .core import MAX_DELAY, MIN_DELAY, money, windows_at, verified_feed
 from .rules import INDEX_NAMES
 
 OHLC = ("open", "high", "low", "close")
-SOURCE = "eastmoney:index_5min"
 BAD_EVIDENCE = (AttributeError, KeyError, TypeError, ValueError, OverflowError)
 
 
@@ -60,7 +59,7 @@ def _change(event, block):
             or event["trade_date"] != end.date().isoformat() or event["end_time"] != end.strftime("%H:%M")
             or event["start_time"] != (end - timedelta(minutes=period)).strftime("%H:%M")
             or not end + MIN_DELAY <= request_at <= received_at <= end + MAX_DELAY
-            or event["source"] != SOURCE or block["source"] != SOURCE or event["amount_unit"] != "CNY"
+            or not verified_feed(event) or block["source"] != event["source"] or event["amount_unit"] != "CNY"
             or block["code"] != event["code"] or INDEX_NAMES[event["code"]] != event["name"]):
         raise ValueError("指数价格来源或窗口不符")
     bars = block["bars"]
@@ -73,7 +72,8 @@ def _change(event, block):
         if bar["origin"] == "live":
             valid = taken == received_at
         else:
-            valid = bar["origin"] == "archive" and closed <= taken <= request_at
+            valid = (bar["origin"] == "archive" and "kline_endpoint" not in event
+                     and closed <= taken <= request_at)
         if not valid:
             raise ValueError("五分钟价格取得时刻或来源不符")
         _prices(bar)
@@ -99,7 +99,7 @@ def window_price(event, live_rows, day_archive, received_at):
                     raise ValueError("五分钟价格身份或时刻不符")
                 live[stamp] = row
         request_at = datetime.fromisoformat(event["captured_at"])
-        block = {"status": "complete", "code": event["code"], "source": SOURCE,
+        block = {"status": "complete", "code": event["code"], "source": event["source"],
                  "observed_at": received_at.isoformat(),
                  "bars": [_take_bar(stamp, live.get(stamp), item, request_at, received_at) for stamp in stamps]}
         block["change_pct"] = str(_change(event, block))

@@ -8,9 +8,12 @@ from .core import MAX_DELAY, MIN_DELAY, event_id, windows_at
 from .fallback_coverage import checked_evaluation, checked_scope
 
 
-def previous_windows(events, report_root, *, as_of, rule):
+def previous_windows(events, report_root, *, as_of, rule, evaluations=()):
     """按本窗事件 ID 返回相邻前窗证据，涵盖监控名单中本窗未达标的指数。"""
     wanted = defaultdict(dict)
+    # 同一时段内各指数可独立切换。跨来源不把口径差异解释成市场变化。
+    current_feeds = {e["event_id"]: (e["source"], e.get("kline_endpoint"))
+                     for e in (*evaluations, *events)}
     groups = {(e["period_minutes"], e["window_end"], e["previous_trade_date"]) for e in events}
     for period, stamp, previous in groups:
         end = datetime.fromisoformat(stamp)
@@ -62,7 +65,11 @@ def previous_windows(events, report_root, *, as_of, rule):
                 except (KeyError, ValueError, OverflowError, TypeError, AttributeError):
                     conflicts.add(key)
                     continue
-                pair = (amount, base)
+                feed = (row["source"], row.get("kline_endpoint"))
+                if key in current_feeds and feed != current_feeds[key]:
+                    conflicts.add(key)
+                    continue
+                pair = (amount, base, feed)
                 if row.get("captured_at") != captured_at or (key in amounts and pair != amounts[key]):
                     conflicts.add(key)
                 else:

@@ -6,8 +6,8 @@
 
 周线仅支持 avg_price，日线支持 avg_price/880823.TDX/881385.TDX；
 盘中分钟快照支持880003.TDX与881385.TDX。
-其它代码拒绝，本 provider 不参与
-沪深创科四指数的取数（那些走 tushare/akshare）。调用方用 registry.call_specific("tdx",…)
+沪深创科四指数仅由 get_index_amount_5m 提供独立的五分钟成交额备源。
+调用方用 registry.call_specific("tdx",…)
 直连本 provider，绕开「tushare 对未知 code 返回空列表也算 success」的遮蔽问题。
 """
 from __future__ import annotations
@@ -155,7 +155,7 @@ def _daily_rows(bars, index_code: str, start_date: str, end_date: str) -> list[d
 
 
 class TdxProvider(DataProvider):
-    """pytdx → 通达信专用指数，不参与标准宽基的身份替换。"""
+    """pytdx → 通达信专用指数及四宽基独立成交额备源。"""
 
     name = "tdx"
     priority = 4  # 排在 tushare(1)/akshare(2) 之后；实际通过 call_specific 直连，priority 仅占位
@@ -171,7 +171,8 @@ class TdxProvider(DataProvider):
         return True
 
     def get_capabilities(self) -> list[str]:
-        return ["get_index_weekly", "get_index_daily_range", "get_realtime_quotes", "get_tdx_index_5m"]
+        return ["get_index_weekly", "get_index_daily_range", "get_realtime_quotes",
+                "get_tdx_index_5m", "get_index_amount_5m"]
 
     def get_stock_minutes(self, stock_code: str, trade_date: str, *, validate=None, can_request=None) -> DataResult:
         """沪深个股最近800根未复权1分钟（category=8），不与指数身份混用。
@@ -300,6 +301,53 @@ class TdxProvider(DataProvider):
                           note="最新1分钟K线close，并非逐笔价；不提供昨收及当日累计量额" +
                                ("; " + "; ".join(errors) if errors else ""))
 
+    def get_index_amount_5m(self, code, previous, today, cutoff):
+        """四宽基成交额专用：两日原生五分钟线来自同一节点、同一响应。"""
+        from services.index_volume_monitor.bar_archive import ENDS
+        from services.index_volume_monitor.rules import INDEX_NAMES
+        source = "tdx:index_5min"
+        if code not in INDEX_NAMES or previous >= today or cutoff not in ENDS:
+            return DataResult(None, source, error="通达信指数成交额请求无效")
+        market = 1 if code.endswith(".SH") else 0
+        wanted = {f"{day} {t}" for day in (previous, today) for t in ENDS
+                  if day == previous or t <= cutoff}
+
+        def parse(bars):
+            selected, last = [], ""
+            for row in bars:
+                if (not isinstance(row, dict) or row.get("code", code[:6]) != code[:6]
+                        or type(row.get("market", market)) is not int or row.get("market", market) != market):
+                    raise ValueError("指数身份错位")
+                stamp = row.get("datetime")
+                if (not isinstance(stamp, str) or stamp <= last or stamp[11:] not in ENDS
+                        or datetime.strptime(stamp, "%Y-%m-%d %H:%M").strftime("%Y-%m-%d %H:%M") != stamp):
+                    raise ValueError("指数时间网格异常")
+                last = stamp
+                if stamp not in wanted:
+                    continue
+                values = {key: row.get(key) for key in ("open", "high", "low", "close", "amount")}
+                if (any(type(v) not in (int, float) or not math.isfinite(v) or v < 0.01 for v in values.values())
+                        or not values["low"] <= min(values["open"], values["close"])
+                        <= max(values["open"], values["close"]) <= values["high"]):
+                    raise ValueError("指数价格或成交额异常")
+                # pytdx 的 amount 是元，vol 是独立的原生成交量，不作金额替代。
+                values["amount"] = str(values["amount"])
+                selected.append(dict(ts_code=code, trade_time=stamp, period_minutes=5,
+                                     amount_unit="CNY", **values))
+            if len(selected) != len(wanted):
+                raise ValueError("两日应到五分钟线不全")
+            return selected
+
+        api, rows, _ = self._connect(0, 128, code[:6], transform=parse, market=market,
+                                     budget_seconds=_INTRADAY_BUDGET_SECONDS,
+                                     socket_timeout=_INTRADAY_SOCKET_TIMEOUT)
+        if api is None or not rows:
+            return DataResult(None, source, error="通达信指数五分钟取数失败或缺根")
+        try:
+            return DataResult(rows, source, timeliness=Timeliness.RECENT)
+        finally:
+            api.disconnect()
+
     def get_tdx_index_5m(self, code, days, cutoff):
         """取同一节点、沪市market=1的原生5分钟指数行情。保留请求身份和响应时间。"""
         from services.index_volume_monitor.bar_archive import ENDS
@@ -364,7 +412,8 @@ class TdxProvider(DataProvider):
         return DataResult(None, source, error=error or "通达信无已闭合5分钟K线")
 
     def _connect(self, category: int, count: int, code: str = _AVG_PRICE_CODE, transform=None,
-                 *, budget_seconds: float | None = None, socket_timeout: float | None = None, with_node=False):
+                 *, budget_seconds: float | None = None, socket_timeout: float | None = None, with_node=False,
+                 market=_TDX_MARKET_SH):
         """逐节点验证目标代码；可转换并校验响应，失败继续下一节点。"""
         try:
             from pytdx.hq import TdxHq_API
@@ -391,7 +440,7 @@ class TdxProvider(DataProvider):
                     if deadline is not None and monotonic() >= deadline:
                         validation_errors.add("盘中节点尝试预算耗尽")
                         break
-                    bars = api.get_index_bars(category, _TDX_MARKET_SH, code, 0, count)
+                    bars = api.get_index_bars(category, market, code, 0, count)
                     # 空响应无法证明节点提供此指数，可能是不支持该代码或源不可用；
                     # 保留“无有效数据”，不解释成已确认历史深度为0。非空浅历史才
                     # 标 insufficient_depth；两者都会换节点且全部失败时绝不返回成功。

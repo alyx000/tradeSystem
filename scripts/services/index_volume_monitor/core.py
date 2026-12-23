@@ -13,6 +13,14 @@ MAX_DELAY = timedelta(minutes=5)
 ALERT_TITLE = "指数分时成交额放量"
 
 
+def verified_feed(event):
+    """校验原生五分钟来源，禁止通达信明细冒充东财归档证据。"""
+    if event.get("source") == "tdx:index_5min":
+        return event.get("kline_endpoint") == "tdx" and "data_origin" not in event
+    return (event.get("source") == "eastmoney:index_5min"
+            and event.get("kline_endpoint") in (None, "eastmoney_7"))
+
+
 def windows_at(now: datetime, *, periods=None) -> list[tuple[int,datetime]]:
     now = shanghai_now(now)
     periods = INDEX_VOLUME_GROWTH.periods if periods is None else periods
@@ -79,7 +87,7 @@ def checked_window_total(parts, whole):
 
 
 def compare_window(code: str, minutes: int, end: datetime, previous_day: str, rows: object,
-                   *, rule=INDEX_VOLUME_GROWTH, previous_window_amount=None) -> dict:
+                   *, rule=INDEX_VOLUME_GROWTH, previous_window_amount=None, tdx=False) -> dict:
     if (code not in rule.codes or type(minutes) is not int or not isinstance(rows,list) or not rows
             or end.tzinfo is None or end.utcoffset() != timedelta(hours=8)
             or (minutes,end) not in windows_at(end+MIN_DELAY,periods=rule.periods)
@@ -87,6 +95,8 @@ def compare_window(code: str, minutes: int, end: datetime, previous_day: str, ro
         raise ValueError("指数成交额输入契约非法")
     by_time = {}
     base_minutes = rows[0].get("period_minutes") if isinstance(rows[0], dict) else None
+    if tdx and (base_minutes != 5 or previous_window_amount is not None):
+        raise ValueError("通达信仅使用单次回包的五分钟原值")
     if type(base_minutes) is not int or base_minutes not in (5,15) or minutes % base_minutes:
         raise ValueError("指数成交额基础周期非法")
     for row in rows:
@@ -127,6 +137,8 @@ def compare_window(code: str, minutes: int, end: datetime, previous_day: str, ro
             "window_end":end.isoformat(),"expires_at":(end+MAX_DELAY).isoformat(),
             "source":f"eastmoney:index_{base_minutes}min",
             "calculation":f"{base_minutes}分钟原值；{minutes}分钟为同一交易时段内相邻{minutes//base_minutes}根合计"}
+    if tdx:
+        evaluation.update(source="tdx:index_5min", kline_endpoint="tdx")
     if previous_window_amount is not None and None in parts:
         evaluation["calculation"] = "当日三根5分钟成交额合计，上日为已核验的15分钟整窗回执"
     if minutes == 15 and base_minutes == 5 and 5 in rule.periods and f"{previous_day} {labels[-1]}" in by_time:
@@ -269,6 +281,9 @@ def render_alert(events: list[dict], *, previous_windows=None, checked_ids=(), s
         lines.extend(["", line])
     first = events[0]
     baseline = f"较上一交易日 {first['previous_trade_date']} 同时段 · 触发条件≥{first['threshold_pct']}%"
+    backup = list(dict.fromkeys(e["name"] for e in events if e.get("source") == "tdx:index_5min"))
+    if backup:
+        baseline += " · 通达信备源：" + "、".join(backup)
     if any(e.get("data_origin") for e in events):
         baseline += " · 含东财同源归档"
         origins = [e["data_origin"] for e in events if isinstance(e.get("data_origin"), dict)]
