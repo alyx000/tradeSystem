@@ -37,6 +37,8 @@ scripts/project-python scripts/main.py intraday-monitor check --dry-run --input-
 
 ## 指数放量与十点环境
 
+东财首查双节点临时断连时，成交额提醒可用通达信同一响应中的两日完整原生五分钟线。核对回执的 `kline_transport`、`source` 和 `kline_endpoint`。通达信结果不混入东财归档或十点环境，不据跨来源相邻窗口描述趋势。
+
 - **指数分时放量**（规则标识 `index-volume-growth-50pct-5m-15m`）：上证指数、深证成指、创业板指、科创50 监控固定已完成 5/15 分钟成交额，较严格上一交易日同窗增加 ≥50% 推钉钉（旧 30% 回执按原规则核验，历史命中和发送账本按版本隔离，未命中静默）。使用东方财富原生 5 分钟金额（元），15 分钟按同一交易时段三根合计；缺日历/行情/零基数不补 0。复用 180 秒任务与独立第三账本 `index-volume-state.json`，收盘后 1～5 分钟窗口内重试、过期不补发；切换 guard 保护三账本，不改原价格规则。详见 [指数放量规则](../../../../docs/index-volume-monitor.md)。
 - **十点环境观察**：30 分钟仅用于 [十点环境](../../../../docs/opening-environment.md) 的 `opening_environment` 证据，金额检查完成后不因环境缺口单独重试。
 
