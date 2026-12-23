@@ -98,7 +98,37 @@ def test_sp_quality(conn, feeds):
     assert di.collect(conn, SP, DAY)[1] == "source_failed"
 
 
-def test_push_retry_debounce_recovery(conn, feeds, monkeypatch):
+@pytest.mark.parametrize("quote, reference, expected", [
+    (90, 89.99, "ok"),
+    (90, 90.01, "ok"),
+    (1000, 1000.01, "ok"),
+    (3000, 3000.01, "ok"),
+    (3000, 2999.99, "ok"),
+    (3000, 3000.0099, "ok"),
+    (3000, 3000.0101, "source_failed"),
+    (3000, 2999.9899, "source_failed"),
+    (3000, None, "source_failed"),
+    (None, 3000, "source_failed"),
+    (float("nan"), 3000, "partial"),
+    (3000, float("nan"), "source_failed"),
+])
+def test_sp_reference_tolerance_keeps_primary_close(conn, feeds, quote, reference, expected):
+    _, detail, meta = feeds
+    meta["regularMarketPrice"] = quote
+    row = next(item for item in detail["price_series"] if item["trade_date"] == DAY)
+    row["close"] = reference
+    bars, status = di.collect(conn, SP, DAY)
+    assert status == expected
+    if expected == "ok":
+        assert bars[-1] == {"date": DAY, "close": quote}
+    else:
+        assert bars is None
+
+
+@pytest.mark.parametrize("reference_close", [90, 90.01])
+def test_push_retry_debounce_recovery(conn, feeds, monkeypatch, reference_close):
+    row = next(item for item in feeds[1]["price_series"] if item["trade_date"] == DAY)
+    row["close"] = reference_close
     monkeypatch.setattr(service.collector, "fetch_sw_index_series", lambda *a: None)
     monkeypatch.setattr(service.collector, "fetch_stock_series", lambda *a: None)
     monkeypatch.setattr(service, "resolve_latest_closed_trade_date", lambda *a, **k: DAY)

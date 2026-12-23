@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import requests
@@ -92,9 +93,13 @@ def _sp(conn, days):
     missing = set(days) - prices.keys()
     if missing:
         ref = _sp_reference()
-        if end in prices and end in ref and (not _positive(ref[end])
-                                             or abs(ref[end] - prices[end]) > 0.01):
-            raise ValueError("标普当日点位冲突")
+        if end in prices and end in ref:
+            if not _positive(ref[end]) or type(prices[end]) not in (int, float):
+                raise ValueError("标普当日点位异常")
+            # 恰差 0.01 点仍在容差内。主源 NaN 由 collect 统一标为 partial。
+            gap = abs(Decimal(str(ref[end])) - Decimal(str(prices[end])))
+            if not gap.is_nan() and gap > Decimal("0.01"):
+                raise ValueError("标普当日点位冲突")
         prices.update({day: ref[day] for day in missing if day in ref})
     return prices
 
