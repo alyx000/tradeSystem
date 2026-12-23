@@ -227,7 +227,7 @@
 - 先核对[复盘日期与信号覆盖](../../README.md#复盘日期与信号覆盖)。每日分析读[八步提问](daily-review/references/eight-step-prompt-templates.md)、[手写复盘](daily-review/references/handwritten-review.md)、[指数分析](daily-review/references/index-analysis.md)、[增量资金](daily-review/references/incremental-capital.md)、[连续跌停](daily-review/references/consecutive-limit-down.md)及[题材反馈](daily-review/references/theme-feedback-display.md)对应章节。
 - 正式 HTML 按[事实与展示核验](daily-review/references/report-evidence.md)、[多路复盘](daily-review/references/multi-agent-review.md)、[组装与验收](daily-review/references/html-report-template/README.md)、[内容规范](daily-review/references/html-report-template/template-content.md)、[老师锚点](daily-review/references/html-report-template/teacher-anchors.md)、[图表规范](daily-review/references/html-report-template/visuals.md)执行。核对来源、覆盖、桌面与手机展示。
 - 每日短线复盘与盘前预案（支持指定日期）读 [review-and-plan](review-and-plan/SKILL.md)、[短线复盘永久模板与排版规范](review-and-plan/references/review-template-rules.md)、[盘前预案规范](review-and-plan/references/premarket-plan-rules.md)与[交互式 HTML 看板规范](review-and-plan/references/html-dashboard-rules.md)；落盘经 `lint_review_doc.py` 校验后再走 `handwritten_review.py`。
-- 手写短线复盘确认录入并在本机构建成功后，按 [review-and-plan](review-and-plan/SKILL.md) 核验私有 Drive 归档（`sync_review_gdrive.py`）、零账本 Notion 观察卡和幂等私有日历时间锚（`sync_review_gcalendar.py`）。不延伸到正式日报、两日或每周账本。
+- 手写短线复盘确认录入并在本机构建成功后，按 [review-and-plan](review-and-plan/SKILL.md) 自动通过标准 CLI `daily-leaders confirm --input-by USER` 写入用户确认的当日最票，并核验私有 Drive 归档（`sync_review_gdrive.py`）、零账本 Notion 观察卡和幂等私有日历时间锚（`sync_review_gcalendar.py`）。不延伸到正式日报、两日或每周账本。
 - [周度综合复盘](daily-review/references/weekly-review.md)与交易账本复盘分开。仅按授权执行 [Sites 交付](daily-review/references/sites-delivery.md)。
 
 ### 其他流程

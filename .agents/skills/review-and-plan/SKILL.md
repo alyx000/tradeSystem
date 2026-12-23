@@ -11,7 +11,7 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 2. **盘前完整预案**（触发词：「给我完整的预案」「生成今日盘前预案」「生成 `12-14` 预案」「今日交易预案」）
 3. **交互式 HTML 作战看板（默认自动同步交付）**：每次执行短线复盘或盘前预案时，**默认自动同步绘制 1 份独立交互式 HTML 作战看板 Artifact**（无需用户额外说「画 html」；也可按「画个 html / 做成交互看板 / 在浏览器打开」单独触发），按 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 强制置顶节点、当日最票、跨日情绪核心、次开放日观察锚与精简 5–8 大核心主线近 7 日每日方向追踪。
 
-> 与 `daily-review` 的边界：`daily-review` 负责 9 路多 Agent 正式 HTML（`data/reports/复盘_*.html`）及数据库八步表单；本 Skill 负责**人机协作的精炼短线复盘（落盘 `data/handwritten-review/`）**与**盘前实盘执行预案**，默认**不写** `daily_reviews`、`teacher_notes`、`trade_plans`、`watchlist`、`leader_tracking`、`trading_cognitions` 或 `cognition_instances`，**不触发任何钉钉推送**。
+> 与 `daily-review` 的边界：`daily-review` 负责 9 路多 Agent 正式 HTML（`data/reports/复盘_*.html`）及数据库八步表单；本 Skill 负责**人机协作的精炼短线复盘（落盘 `data/handwritten-review/`）**与**盘前实盘执行预案**，确认录入前严格只读；**仅在用户明确回复「确认录入」后**，除本地归档与私有云端同步外，经用户常驻授权自动通过标准 CLI `daily-leaders confirm --date YYYY-MM-DD --input-by USER --leaders-file ...` 将已确认的「当日最票」写入 `daily_reviews` 第 5 步并同步 `leader_tracking`；始终**不写** `teacher_notes`、`trade_plans`、`watchlist`、`trading_cognitions` 或 `cognition_instances`，**不触发任何钉钉推送**。
 
 ---
 
@@ -34,6 +34,7 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 5. **主营与概念标签严区分**：连板股与热门高标必须通过 Tushare `stock_company` 核对主营业务，明确区分主业与未核概念标签（如白色家电股挂「量子科技」标签），未核依据单列进「原文待核事项」；写任何「新高」必须经 2 年／10 年前复权历史高点核验。
 6. **大白话与高结构化防拥挤交付**：面向人阅读的正文、标题与表格一律使用「跨日情绪核心」「当日最票」「申万二级行业」「通达信直连」「交易所披露」「个人交易思路」「已录入交易认知」等自然中文金融表达，**严禁暴露晦涩缩写（`L1 / L2 / SW L2`）及底层程序类名、数据表/字段名、内部认知编号、接口或文件名（如 `TdxProvider`、`limit_list_d`、`trade_thesis`、`thesis_review`、`trading_cognitions`、`cog_xxx`、`feeTotal`、`executed_as_planned`、`stop_hit`、`source_failed`、`market-alerts.csv`、`TZZB MCP` 等）**；同时生成盘后复盘与盘前预案（或单份篇幅较长）时，**拆成独立 Markdown 文档（Artifact）输出**，不在聊天气泡堆砌长文与窄宽表；严格执行两份附录中的防拥挤分表与卡片化排版规范。
 7. **强制对照已录入交易认知（只读）**：无论是盘后复盘还是盘前预案，**必须检索截至目标日的已录入交易认知库**（由 `collect_review_plan.py` 自动拉取，也可按当日主题加 `--cog-keywords` 补充检索），从中筛选 **3–5 条最贴合当日盘面或次日情景的已有认知**做显式验证与盘前纪律锚挂载，避免“录了不用”；本流程只读对照，如需新增认知或写验证实例仍交由 `cognition-evolution` 经用户确认后执行。
+8. **生成后强制委托 Codex 做独立只读数据审查**：每次完成盘后复盘草稿、盘前完整预案或交互式 HTML 作战看板初稿（以及大范围修订）后、交付用户前，**必须通过本机 `codex exec -s read-only` 委托独立只读审查者核查全部数据与口径**（重点核对：指数与持仓动态 5 周线/均线、涨跌停/连板/极端负反馈口径与历史极值宣称、龙虎榜 1 日/3 日席位不混加、主营业务 vs 概念标签、出监管次日首日反馈 vs 后续日区分、双线异动空间、账户对账与多份文档交叉一致，以及零红线违规）；发现 P0/P1 错误须先同步修正全部产出并重跑 `lint_review_doc.py` 后再交付用户（审查全程只读、不写库、不推送、不暴露原始账户 ID；若本机 `codex` 不可用须在交付时如实注明未审）。
 
 ---
 
@@ -66,9 +67,9 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 - 风格化章节严禁机械复读 `trend-leader` 池进出人数，必须综合脚本输出的市值分层、低价股效应、10cm/20cm 首板及连板溢价、断板次日反馈、炸板率与资金流向给出真实判断。
 - 必须对照脚本拉出的**已录入交易认知**，精选 3–5 条与当日行情（如高开抛压、主线拥挤、机构回踩、跨资产共振、轮动切换）最相关的认知，在复盘中给出「当日盘面验证 / 次日触发边界」简明对照（正文用自然中文标题，不暴露内部 `cog_xxx` 编号）。
 
-### Step 3：输出草稿并等待用户修订确认
+### Step 3：独立只读数据审查、输出草稿并等待用户修订确认
 
-- 按 [references/review-template-rules.md](references/review-template-rules.md) 输出高结构化清爽草稿（以独立 Markdown 文档呈现，保留全部 4 个标准 `## ` 标题：`前日锚点逐条验证`、`固定对象跨日反馈`、`次日具体条件`、`原文待核事项`，且严守标准 Markdown 以兼容 `handwritten_review.py` HTML 渲染），对话中仅附链接与 4 项人工待确认清单。
+- 按 [references/review-template-rules.md](references/review-template-rules.md) 完成复盘草稿（以及同步绘制的交互式 HTML 看板）后，**先通过 `codex exec -s read-only` 委托独立只读数据审查**，将审查报告落入会话 `scratch/`，逐条修正全部 P0/P1 数据与口径误差并通过 `lint_review_doc.py` 校验，再交付用户（以独立 Markdown 文档呈现，保留全部 4 个标准 `## ` 标题：`前日锚点逐条验证`、`固定对象跨日反馈`、`次日具体条件`、`原文待核事项`，且严守标准 Markdown 以兼容 `handwritten_review.py` HTML 渲染），对话中仅附链接与 4 项人工待确认清单。
 - 若用户提出局部修订，先按要求重查数据（如重抓 TDX 或补拉新增老师观点），更新草稿供复核；**未收到「确认录入」前绝不落盘**。
 
 ### Step 4：归档前静态 Lint 校验与正式落盘
@@ -96,7 +97,19 @@ scripts/project-python scripts/tools/handwritten_review.py build --input-by USER
 cat data/handwritten-review/YYYY-MM-DD/receipt.json
 ```
 
-4. **自动同步至本人私有 Google Drive、Notion 盯盘数据库与 Google Calendar（仅在 Step 4.3 本地归档与构建成功后执行）**：
+4. **自动录入已确认「当日最票」（经用户常驻授权，仅在 Step 4.3 本地归档与构建成功后执行）**：
+   - 将本次经用户确认的「当日最票」名单组装为标准 JSON 落入 scratch `YYYY-MM-DD-leaders.json`（含 `date` 与 `top_leaders`；每项含 `stock`、规范 `stock_code`、当前申万二级 `sector` [未映射标 `未分类`]、`leader_role` [`趋势中军`/`连板核心`/`前排活跃`/`弹性前排`] 与精炼 `attribute`，严格满足全局个股唯一、同板块同属性唯一且不混入未确认备选），走标准 CLI 写入复盘第 5 步并同步 `leader_tracking`：
+
+```bash
+scripts/project-python scripts/main.py daily-leaders confirm \
+  --date YYYY-MM-DD \
+  --input-by USER \
+  --leaders-file /path/to/YYYY-MM-DD-leaders.json
+```
+
+   - 回读命令输出的 JSON 结果（核对 `ok: true` 与 `synced_leader_tracking` 计数）；若确认名单为空或触发同板块同属性冲突，立即停止并向用户说明，严禁绕过 CLI 直写数据库。
+
+5. **自动同步至本人私有 Google Drive、Notion 盯盘数据库与 Google Calendar（仅在 Step 4.3 本地归档与构建成功后执行）**：
 
    - **4a. Google Drive 完整归档备份**（原地更新 `YYYY-MM-DD.md` 与 `index.html` 至未共享私有目录 `1IKkTHaX0zK-iZ05wpTLZ-HH26Cyibwgt`，核验 `shared=false` 与零账户 ID）：
 
@@ -147,6 +160,8 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 4. **四大核心观察方向与标的强弱锚**（结合上一开放日跨日情绪核心、当日最票、出监管正反馈、断板反包 PK 前排与隔夜外盘映射）
 5. **当日高标双线异动红线警戒速查表**（10 日 100% 与 30 日 200% 双线取小）
 6. **09:15–15:00 分时段执行清单、新开仓硬门槛与已录入交易认知纪律锚**（结合上一开放日复盘与已录入认知库精选 3–5 条贴合当日盘面的核心认知，写明对应场景与失效边界；高仓位或周五临近周末时优先做减法，严禁盘中情绪高潮追高）
+
+> 交付前同样执行核心铁律第 8 条：通过 `codex exec -s read-only` 交叉核验隔夜外盘终值/盘后报价、两融最新披露、持仓失效锚与交互式 HTML 看板的一致性，修正全部 P0/P1 误差后再交付用户。
 
 ---
 

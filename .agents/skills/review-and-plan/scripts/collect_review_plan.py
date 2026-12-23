@@ -298,6 +298,61 @@ def _compute_dual_line_deviation(
         print(f"  {ts_code} {name:6s} (close={p_today:.2f}) | kpl_d1={kpl} | " + " / ".join(cells))
 
 
+def _align_top_list_and_inst(
+    tl: pd.DataFrame,
+    ti: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """按股票选定单一榜单口径（优先 1 日榜、次选 3 日榜），并将 top_inst 严格对齐到同一口径后双边去重。
+
+    避免同一只股票同时上 1 日榜与 3 日榜时，将两套口径的机构/北向/游资席位净买混加在一起。
+    """
+    tl_work = tl.copy()
+    reason_s = tl_work["reason"].fillna("").astype(str) if "reason" in tl_work.columns else pd.Series("", index=tl_work.index)
+    tl_work["is_3d"] = reason_s.str.contains("三个交易日|3个交易日", na=False)
+    tl_sel = (
+        tl_work.sort_values(["is_3d", "net_amount"], ascending=[True, False])
+        .drop_duplicates("ts_code", keep="first")
+        .copy()
+    )
+    empty_cols = ["ts_code", "exalter", "buy", "sell", "net_buy", "reason", "is_3d"]
+    if ti is None or ti.empty:
+        return tl_sel, pd.DataFrame(columns=empty_cols)
+
+    ti_work = ti.copy()
+    has_reason = "reason" in ti_work.columns
+    if has_reason:
+        ti_work["_reason_str"] = ti_work["reason"].fillna("").astype(str).str.strip()
+        ti_work["is_3d"] = ti_work["_reason_str"].map(
+            lambda s: None if not s else bool(re.search("三个交易日|3个交易日", s))
+        )
+    else:
+        ti_work["_reason_str"] = ""
+        ti_work["is_3d"] = None
+
+    aligned_parts: list[pd.DataFrame] = []
+    for _, row in tl_sel.iterrows():
+        code = row["ts_code"]
+        sel_reason = str(row.get("reason") or "").strip() if pd.notna(row.get("reason")) else ""
+        sel_is_3d = bool(row["is_3d"])
+        sub = ti_work[ti_work["ts_code"] == code]
+        if sub.empty:
+            continue
+        matched = sub[sub["_reason_str"] == sel_reason] if (has_reason and sel_reason) else sub.iloc[0:0]
+        if matched.empty:
+            same_horizon = sub[sub["is_3d"].map(lambda v: v is sel_is_3d)]
+            if same_horizon.empty:
+                continue
+            first_reason = same_horizon["_reason_str"].iloc[0]
+            matched = same_horizon[same_horizon["_reason_str"] == first_reason]
+        deduped = matched.drop_duplicates(subset=["ts_code", "exalter", "buy", "sell", "net_buy"])
+        aligned_parts.append(deduped)
+
+    if not aligned_parts:
+        return tl_sel, pd.DataFrame(columns=empty_cols)
+    ti_aligned = pd.concat(aligned_parts, ignore_index=True).drop(columns=["_reason_str"], errors="ignore")
+    return tl_sel, ti_aligned
+
+
 def _check_ath_and_business(pro, td_ymd: str, codes: list[str], name_map: dict[str, str]) -> None:
     dt_obj = datetime.strptime(td_ymd, "%Y%m%d")
     start_10y = (dt_obj - timedelta(days=3653)).strftime("%Y%m%d")
@@ -637,38 +692,45 @@ def run_post(args: argparse.Namespace) -> None:
     else:
         print(f"  [missing_data] data/reports/board-break/{td_iso}.md 未找到或无候选")
 
-    print("\n=== 10. 龙虎榜精炼速览 (top_list + top_inst 双边去重) ===")
+    print("\n=== 10. 龙虎榜精炼速览 (top_list + top_inst 同口径榜单对齐并双边去重，1日/3日不混加) ===")
     tl = pro.top_list(trade_date=td_ymd)
     ti = pro.top_inst(trade_date=td_ymd)
     if tl is not None and not tl.empty:
-        ti_dedup = ti.drop_duplicates(subset=["ts_code", "exalter", "buy", "sell", "net_buy"]).copy()
-        tl["is_3d"] = tl["reason"].str.contains("三个交易日", na=False)
-        tl_1d = tl.sort_values(["is_3d", "net_amount"], ascending=[True, False]).drop_duplicates("ts_code", keep="first")
+        tl_1d, ti_dedup = _align_top_list_and_inst(tl, ti)
 
-        def _inst_info(code: str):
+        def _inst_info(code: str) -> tuple[float | None, float | None]:
+            if ti_dedup.empty:
+                return None, None
             sub = ti_dedup[ti_dedup["ts_code"] == code]
+            if sub.empty:
+                return None, None
             inst = sub[sub["exalter"].str.contains("机构专用", na=False)]["net_buy"].sum() / 1e8
             north = sub[sub["exalter"].str.contains("沪股通|深股通", na=False)]["net_buy"].sum() / 1e8
             return round(float(inst), 2), round(float(north), 2)
+
+        def _fmt_flow(val: float | None) -> str:
+            return "NA" if val is None else f"{val:+.2f}"
 
         print(f"上榜去重股数: {tl['ts_code'].nunique()} | Top 10 净买:")
         for _, r in tl_1d.sort_values("net_amount", ascending=False).head(10).iterrows():
             in_net, nb_net = _inst_info(r["ts_code"])
             tag = "[3日]" if r["is_3d"] else "[1日]"
-            print(f"  {tag} {r['ts_code']} {r['name']} {r['pct_change']:+.2f}% amt={r['amount']/1e8:.1f}亿 net={r['net_amount']/1e8:+.2f}亿 | 机构={in_net:+.2f} 北向={nb_net:+.2f}")
+            print(f"  {tag} {r['ts_code']} {r['name']} {r['pct_change']:+.2f}% amt={r['amount']/1e8:.1f}亿 net={r['net_amount']/1e8:+.2f}亿 | 机构={_fmt_flow(in_net)} 北向={_fmt_flow(nb_net)}")
         print("Top 8 净卖:")
         for _, r in tl_1d.sort_values("net_amount", ascending=True).head(8).iterrows():
             in_net, nb_net = _inst_info(r["ts_code"])
             tag = "[3日]" if r["is_3d"] else "[1日]"
-            print(f"  {tag} {r['ts_code']} {r['name']} {r['pct_change']:+.2f}% amt={r['amount']/1e8:.1f}亿 net={r['net_amount']/1e8:+.2f}亿 | 机构={in_net:+.2f} 北向={nb_net:+.2f}")
+            print(f"  {tag} {r['ts_code']} {r['name']} {r['pct_change']:+.2f}% amt={r['amount']/1e8:.1f}亿 net={r['net_amount']/1e8:+.2f}亿 | 机构={_fmt_flow(in_net)} 北向={_fmt_flow(nb_net)}")
         print("Top 6 机构净买:")
-        inst_grp = ti_dedup[ti_dedup["exalter"].str.contains("机构专用", na=False)].groupby("ts_code")["net_buy"].sum().sort_values(ascending=False)
-        for c, val in inst_grp.head(6).items():
-            sub_tl = tl_1d[tl_1d["ts_code"] == c]
-            if not sub_tl.empty:
-                r = sub_tl.iloc[0]
-                _, nb_net = _inst_info(c)
-                print(f"  {c} {r['name']} {r['pct_change']:+.2f}% amt={r['amount']/1e8:.1f}亿 net={r['net_amount']/1e8:+.2f}亿 | 机构={val/1e8:+.2f} 北向={nb_net:+.2f}")
+        if not ti_dedup.empty:
+            inst_grp = ti_dedup[ti_dedup["exalter"].str.contains("机构专用", na=False)].groupby("ts_code")["net_buy"].sum().sort_values(ascending=False)
+            for c, val in inst_grp.head(6).items():
+                sub_tl = tl_1d[tl_1d["ts_code"] == c]
+                if not sub_tl.empty:
+                    r = sub_tl.iloc[0]
+                    tag = "[3日]" if r["is_3d"] else "[1日]"
+                    _, nb_net = _inst_info(c)
+                    print(f"  {tag} {c} {r['name']} {r['pct_change']:+.2f}% amt={r['amount']/1e8:.1f}亿 net={r['net_amount']/1e8:+.2f}亿 | 机构={val/1e8:+.2f} 北向={_fmt_flow(nb_net)}")
 
     # ATH & 主营核验集合
     check_codes = list(dict.fromkeys(
