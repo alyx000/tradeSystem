@@ -1339,6 +1339,15 @@ STAR50_BELOW_MA20_20261112_1209 = MonitorRule(
 )
 
 
+CSI1000_BELOW_MA20_20261223_29 = MonitorRule(
+    rule_id="csi1000-below-ma20-20261223-29", instrument_name="中证1000", code="000852.SH",
+    threshold=None, direction="below", inclusive=False, emit_on_initial_match=True,
+    action_label="跌破", valid_from=date(2026, 12, 23), valid_until=date(2026, 12, 29),
+    value_unit="点", threshold_mode="intraday_ma", threshold_window=20,
+    threshold_history_mode="index", threshold_provider="tushare", threshold_label="动态20日均线",
+)
+
+
 SIX_OPEN_DECEMBER = MonitorRule(
     rule_id="six-board-open-20261202-04", instrument_name="六股一字板全部打开", code="BASKET:20261202",
     threshold=None, threshold_mode="basket_open", threshold_label="全部成员曾打开",
@@ -1632,6 +1641,7 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     DENGKANG_TOUCH_MA20_20261111_24,
     RICHU_BOARD_BREAK_20261111_12,
     STAR50_BELOW_MA20_20261112_1209,
+    CSI1000_BELOW_MA20_20261223_29,
     BESTECHNIC_TOUCH_MA20_20261113_16,
     SHUNNA_BOARD_BREAK_20261117,
     ANTU_BIO_NEAR_MONTHLY_MA5_20261123_1218,

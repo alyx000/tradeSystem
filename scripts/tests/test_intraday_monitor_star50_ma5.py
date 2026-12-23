@@ -1,4 +1,4 @@
-"""科创50及创业板指动态均线：原始指数点位、期限和告警语义。"""
+"""科创50、创业板指及中证1000动态均线：原始指数点位、期限和告警语义。"""
 import json
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -13,19 +13,24 @@ from services.intraday_monitor import (
     STAR50_BELOW_MA20_20261112_1209 as STAR50_MA20,
 )
 from services.intraday_monitor.guards import previous_open_dates
-from services.intraday_monitor.rules import DEFAULT_RULES, STAR50_BELOW_MA60_20261130 as STAR50_MA60
+from services.intraday_monitor.rules import (
+    CSI1000_BELOW_MA20_20261223_29 as CSI1000_MA20,
+    DEFAULT_RULES,
+    STAR50_BELOW_MA60_20261130 as STAR50_MA60,
+)
 from services.intraday_monitor.service import run_check
 from services.intraday_monitor import service
 from tests.test_intraday_monitor_service import _Pusher, _calendar, TZ
 
 
 # 生产窗口另由真实SSE日历核实；这里是隔离的测试日历。
-DAYS = tuple(date(2026, 8, 1) + timedelta(days=i) for i in range(136))
+DAYS = tuple(date(2026, 8, 1) + timedelta(days=i) for i in range(153))
 OPEN = tuple(d.isoformat() for d in DAYS if d.weekday() < 5)
 CLOSED = tuple(d.isoformat() for d in DAYS if d.weekday() >= 5)
 
 
-@pytest.fixture(params=[STAR50, CHINEXT, STAR50_MA20, STAR50_MA60], ids=["star50-ma5", "chinext-ma5", "star50-ma20", "star50-ma60"])
+@pytest.fixture(params=[STAR50, CHINEXT, STAR50_MA20, STAR50_MA60, CSI1000_MA20],
+                ids=["star50-ma5", "chinext-ma5", "star50-ma20", "star50-ma60", "csi1000-ma20"])
 def rule(request):
     return request.param
 
@@ -91,6 +96,7 @@ def test_registered_index_rule_and_open_day_window(rule):
         CHINEXT: ("399006.SZ", "创业板指", date(2026, 11, 10), date(2026, 11, 16), 5, 5),
         STAR50_MA20: ("000688.SH", "科创50", date(2026, 11, 12), date(2026, 12, 9), 20, 20),
         STAR50_MA60: ("000688.SH", "科创50", date(2026, 11, 30), date(2026, 11, 30), 1, 60),
+        CSI1000_MA20: ("000852.SH", "中证1000", date(2026, 12, 23), date(2026, 12, 29), 5, 20),
     }[rule]
     assert rule in DEFAULT_RULES
     assert (rule.code, rule.instrument_name, rule.direction) == (code, name, "below")
@@ -189,7 +195,8 @@ def test_missing_or_bad_evidence_never_creates_baseline_or_pushes(tmp_path, rule
     r.bad = bad
     if bad == "calendar":
         with sqlite3.connect(r.db) as conn:
-            conn.execute("DELETE FROM trade_calendar WHERE date='2026-11-07'")
+            missing = "2026-12-20" if rule is CSI1000_MA20 else "2026-11-07"
+            conn.execute("DELETE FROM trade_calendar WHERE date=?", (missing,))
     out = run(s)
     assert out["status"] == "source_failed" and not out["events"] and not p.messages
     assert rule.rule_id not in json.loads(state.read_text())["rules"]
@@ -197,7 +204,8 @@ def test_missing_or_bad_evidence_never_creates_baseline_or_pushes(tmp_path, rule
 
 @pytest.mark.parametrize("phase", ["before", "weekend", "after"])
 def test_inactive_day_never_fetches_or_pushes(tmp_path, rule, phase):
-    day = {"before": (rule.valid_from - timedelta(days=1)).isoformat(), "weekend": "2026-11-14",
+    weekend = "2026-12-26" if rule is CSI1000_MA20 else "2026-11-14"
+    day = {"before": (rule.valid_from - timedelta(days=1)).isoformat(), "weekend": weekend,
            "after": (rule.valid_until + timedelta(days=1)).isoformat()}[phase]
     s = setup(tmp_path, rule, day)
     assert run(s)["status"] in {"no_active_rules", "non_trade_day"}
