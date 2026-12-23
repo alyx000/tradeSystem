@@ -1556,6 +1556,15 @@ LIGAO_TOUCH_MA120_20261215_17 = MonitorRule(
 )
 
 
+NORTHERN_RARE_BELOW_MA10_20261223 = MonitorRule(
+    rule_id="northern-rare-below-ma10-20261223", instrument_name="北方稀土", code="600111.SH",
+    threshold=None, direction="below", inclusive=False, emit_on_initial_match=True,
+    action_label="跌破", valid_from=date(2026, 12, 23), valid_until=date(2026, 12, 23),
+    value_label="价格", value_unit="元", threshold_mode="intraday_ma", threshold_window=10,
+    threshold_provider="tushare", threshold_label="动态前复权10日均线",
+)
+
+
 LIGAO_TOUCH_MA10_20261217_23 = MonitorRule(
     rule_id="ligao-touch-ma10-20261217-23", instrument_name="立高食品", code="300973.SZ",
     threshold=None, direction="below", inclusive=True, emit_on_initial_match=True,
@@ -1662,6 +1671,7 @@ DEFAULT_RULES: tuple[MonitorRule, ...] = (
     ANJING_TOUCH_MONTHLY_MA5_20261214_20270313,
     LIGAO_TOUCH_MA120_20261215_17,
     LIGAO_TOUCH_MA10_20261217_23,
+    NORTHERN_RARE_BELOW_MA10_20261223,
     YANDONG_TOUCH_MA10_20261217_23,
     JUNTING_TOUCH_MA5_20261215_21,
 )
