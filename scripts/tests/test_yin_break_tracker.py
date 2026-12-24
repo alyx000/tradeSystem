@@ -614,6 +614,118 @@ def test_course_models_daily_2015_isolates_tracker_failure(monkeypatch, tmp_path
     assert "yin_break_tracker" not in res_np
 
 
+def _save_test_day(root, day):
+    snap = {
+        "schema": "yin-break-tracker-v1", "trade_date": day,
+        "origin": "rebuilt", "status": "empty",
+    }
+    return save_tracker_bundle(snap, "report " + day, "view " + day, root=root, input_by="USER")
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+@pytest.mark.parametrize("damage", ["missing", "truncated", "non_object", "stale"])
+def test_older_save_cannot_roll_back_latest(tmp_path, reuse, damage):
+    older, newest = "2026-12-22", "2026-12-23"
+    pointer, index = tmp_path / "latest.json", tmp_path / "index.html"
+    _save_test_day(tmp_path, "2026-12-21")
+    stale = pointer.read_bytes()
+    if reuse:
+        _save_test_day(tmp_path, older)
+    receipt = _save_test_day(tmp_path, newest)
+    original = Path(receipt["snapshot_path"]).read_bytes()
+    if damage == "missing":
+        pointer.unlink()
+    else:
+        pointer.write_bytes({"truncated": b"{", "non_object": b"[]", "stale": stale}[damage])
+    before = pointer.read_bytes() if pointer.exists() else None
+
+    history = _save_test_day(tmp_path, older)
+    assert history["reused"] is reuse and not history["updated_latest"]
+    assert index.read_text() == "view " + newest
+    assert (pointer.read_bytes() if pointer.exists() else None) == before
+    assert Path(history["view_path"]).read_text() == "view " + older
+    if damage in ("missing", "stale"):
+        assert load_latest_snapshot(root=tmp_path)["trade_date"] == newest
+    else:
+        with pytest.raises(ValueError):
+            load_latest_snapshot(root=tmp_path)
+
+    repaired = _save_test_day(tmp_path, newest)
+    assert repaired["reused"] and repaired["updated_latest"]
+    assert json.loads(pointer.read_text())["content_sha256"] == receipt["content_sha256"]
+    assert Path(receipt["snapshot_path"]).read_bytes() == original
+    assert not _save_test_day(tmp_path, newest)["updated_latest"]
+
+
+@pytest.mark.parametrize("stem", ["backup-old", "2026-12-32", "2026-W52-5"])
+def test_non_date_files_do_not_block_latest(tmp_path, stem):
+    _save_test_day(tmp_path, "2026-12-22")
+    extra = tmp_path / "snapshots" / f"{stem}.json"
+    extra.write_text("unrelated")
+    assert load_latest_snapshot(root=tmp_path)["trade_date"] == "2026-12-22"
+    assert _save_test_day(tmp_path, "2026-12-23")["updated_latest"]
+    assert load_latest_snapshot(root=tmp_path)["trade_date"] == "2026-12-23"
+    with pytest.raises(ValueError, match="trade_date"):
+        _save_test_day(tmp_path, stem)
+    assert extra.read_text() == "unrelated"
+
+
+def test_stale_pointer_does_not_hide_corrupt_newer_snapshot(tmp_path):
+    _save_test_day(tmp_path, "2026-12-22")
+    pointer = tmp_path / "latest.json"
+    previous = pointer.read_bytes()
+    receipt = _save_test_day(tmp_path, "2026-12-23")
+    pointer.write_bytes(previous)
+    path = Path(receipt["snapshot_path"])
+    snapshot = json.loads(path.read_text())
+    snapshot["status"] = "partial"
+    path.write_text(json.dumps(snapshot))
+    with pytest.raises(ValueError, match="SHA-256"):
+        load_latest_snapshot(root=tmp_path)
+    with pytest.raises(ValueError, match="SHA-256"):
+        _save_test_day(tmp_path, "2026-12-22")
+    assert (tmp_path / "index.html").read_text() == "view 2026-12-23"
+
+
+def test_save_rejects_date_with_whitespace_before_writing(tmp_path):
+    with pytest.raises(ValueError, match="trade_date"):
+        _save_test_day(tmp_path, " 2026-12-23 ")
+    assert not (tmp_path / "snapshots").exists()
+    assert not (tmp_path / "latest.json").exists()
+
+
+def test_latest_after_interrupted_pointer_write(tmp_path, monkeypatch):
+    from services.yin_break_tracker import store
+
+    older, newest = "2026-12-22", "2026-12-23"
+    _save_test_day(tmp_path, older)
+    before = (tmp_path / "latest.json").read_bytes()
+    write = store.atomic_write_text
+
+    def interrupt(path, text):
+        if path.name == "latest.json":
+            raise OSError("interrupted")
+        write(path, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "atomic_write_text", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            _save_test_day(tmp_path, newest)
+    assert load_latest_snapshot(root=tmp_path)["trade_date"] == newest
+    assert (tmp_path / "latest.json").read_bytes() == before
+    assert _save_test_day(tmp_path, newest)["updated_latest"]
+    assert load_latest_snapshot(root=tmp_path)["trade_date"] == newest
+
+
+def test_invalid_pointer_cannot_bypass_missing_predecessor(tmp_path):
+    tp = _FakeProvider()
+    (tmp_path / "latest.json").write_text("[]")
+    result = update_tracker(tp, tp.open_days[-1], tracker_root=tmp_path,
+                            course_root=tmp_path / "course", use_selection_risk=False)
+    assert result["chain_broken"] and result["status"] == "source_failed"
+    assert (tmp_path / "latest.json").read_text() == "[]"
+
+
 def test_c1_immutable_snapshot_idempotent_and_rejects_conflict(tmp_path):
     base_snap = {
         "schema": "yin-break-tracker-v1",
