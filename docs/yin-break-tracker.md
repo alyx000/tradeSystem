@@ -37,6 +37,8 @@
   - 盘后汇总报告：`reports/YYYY-MM-DD.md`
   - 不可变快照与指针：`snapshots/YYYY-MM-DD.json`（含 SHA-256 校验）与 `latest.json`
 
+历史补写和重跑只在目标日不早于现有最新日档及有效指针时更新首页。若写完日档后指针更新中断，`status` 在指针缺失或滞后时核验最新日档及其前驱链，查询本身不写盘。损坏的指针或日档会报错。按原参数重试最新日可修复缺失的首页和异常指针，原快照保持不变。
+
 ```sh
 # 离线冷启动 / 区间回放重建（不带 --save 仅预览）
 scripts/project-python -B scripts/tools/yin_break_tracker.py rebuild --end-date 2026-12-22 --days 15 --save --input-by USER --no-push

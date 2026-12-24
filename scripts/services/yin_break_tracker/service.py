@@ -58,6 +58,7 @@ from .store import (
     DEFAULT_TRACKER_ROOT,
     list_snapshot_dates,
     load_snapshot,
+    read_latest_pointer,
     save_tracker_bundle,
     stamp_snapshot,
 )
@@ -857,9 +858,8 @@ def update_tracker(
     latest_ptr_file = Path(tracker_root) / "latest.json"
     if latest_ptr_file.exists():
         try:
-            ptr_obj = json.loads(latest_ptr_file.read_text(encoding="utf-8"))
-            ptr_day = str(ptr_obj.get("trade_date") or "").strip()
-            if ptr_day and ptr_day < trade_date:
+            ptr_day = read_latest_pointer(latest_ptr_file)["trade_date"]
+            if ptr_day < trade_date:
                 dangling_latest = ptr_day
         except (OSError, ValueError, TypeError):
             dangling_latest = "unknown(corrupted_latest.json)"
