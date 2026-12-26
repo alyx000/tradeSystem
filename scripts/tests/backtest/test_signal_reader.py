@@ -47,6 +47,76 @@ def test_main_no_db_not_silently_replayed(target):
     assert not (root / store.FILE).exists()
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_0408_weak_preserves_old_picks_and_only_monitors_new_lists(
+    target, monkeypatch, legacy
+):
+    from backtest.signals import courses, playback, query
+
+    from .test_scanners import save
+
+    source, root = target
+    weak = "course-0408-weak"
+    previous = DAYS[-2]
+    monkeypatch.setattr(courses, "START", previous)
+    for prior, day in zip(DAYS[-3:-1], DAYS[-2:]):
+        plan = {
+            "trade_date": day,
+            "version": courses.PLAN_VERSION,
+            "input_by": "launchd",
+            "prepared_at": local(day, "08:40").isoformat(),
+            "signal": {
+                "date": prior,
+                "status": "complete",
+                "coverage": {
+                    k: {"status": "complete"}
+                    for k in ("weak", "volume", "reexpand", "string")
+                },
+                "models": {
+                    "weak": [{"code": A, "name": "甲"}],
+                    "volume": [{"code": A, "name": "甲"}],
+                    "string": [],
+                },
+            },
+        }
+        path = root.parent / "course-models/0408/monitor/prepared" / day
+        signed = dict(plan, sha256=store.fingerprint(plan))
+        save(path / "selection.json", signed, day, "08:50")
+    with Market(source, previous, previous) as m:
+        old = courses.prepared(m, previous, local(previous, "23:20"))[0]
+    old["origin"] = "supplement"
+    if not legacy:
+        playback.canonical(old)
+    root.mkdir(parents=True, exist_ok=True)
+    store.save(
+        root,
+        score_id="sc-old-weak",
+        actor="USER",
+        day=previous,
+        now=local(previous, "23:20"),
+        context={previous: {}},
+        batches=[old],
+        outcomes={},
+    )
+    if legacy:
+        with closing(store.connect(root, write=True)) as db, db:
+            db.execute("pragma user_version=1")
+    result = sync(source, root)
+    assert result["standard"] and weak not in (root / "models.html").read_text()
+    assert sync(source, root)["signal_history"]["new_batches"] == 0
+    rows = query.search(root, strategy=weak)["items"]
+    assert [(r["day"], r["origin"]) for r in rows] == [
+        (END, "monitor"),
+        (previous, "supplement"),
+    ]
+    assert not query.search(root, day=END, overlap=True)["items"]
+    assert query.search(root, day=END, strategy="course-0408-volume")["signals"] == 1
+    assert inspect(source, job(weak, start=previous))["verified_signals"] == 1
+    assert inspect(source, job(weak, start=END))["verified_signals"] == 0
+    with pytest.raises(ValueError, match="仅历史研究"):
+        runner.run(source, root, END, 36, "USER", [weak], now=local(END, "23:20"))
+
+
 @pytest.mark.parametrize("state", ["complete", "unarchived"])
 def test_retired_breakout_stays_queryable_without_new_batches_or_scores(target, state):
     from backtest.signals import playback, query

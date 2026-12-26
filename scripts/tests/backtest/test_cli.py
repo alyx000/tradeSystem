@@ -49,6 +49,11 @@ def test_architecture_parser_isolated_and_reject_push():
     assert any(x["name"] == "board-break" for x in data["strategies"])
     flags = {x["name"]: x["standard_scorecard"] for x in data["strategies"]}
     assert flags["limit-contraction"] and not flags["limit-contraction-close"]
+    assert "course-0408-weak" not in flags
+    assert {"course-0408-volume", "course-0408-string"} <= flags.keys()
+    weak = cli("inspect", "--strategy", "course-0408-weak")["strategy"]
+    assert weak["history_only"] and not weak["standard_scorecard"]
+    assert weak["stages"] == ["prepared"]
     assert cli("inspect", "--strategy", "limit-contraction-close")["strategy"] == next(
         x for x in data["strategies"] if x["name"] == "limit-contraction-close"
     )

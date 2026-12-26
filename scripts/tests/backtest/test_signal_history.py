@@ -464,7 +464,7 @@ def test_0408_frozen_list_not_limited_to_triggered_or_reviewed(source, monkeypat
         "signal": {
             "models": {
                 "volume": [{"code": A, "name": "甲"}, {"code": B, "name": "乙"}],
-                "weak": [],
+                "weak": [{"code": A, "name": "甲"}],
                 "string": [],
             },
             "coverage": {
@@ -476,10 +476,39 @@ def test_0408_frozen_list_not_limited_to_triggered_or_reviewed(source, monkeypat
     monkeypatch.setattr(courses.receipts, "read_plan", lambda *_: plan)
     with Market(source, DAY, d) as m:
         rows = courses.prepared(m, d, local(d, "23:20"))
-        assert [r["n"] for r in rows] == [0, 2, 0] and rows[1]["origin"] == "supplement"
-        assert rows[1]["basis_day"] == DAYS[-2] and rows[1]["day"] == d
+        assert [r["n"] for r in rows] == [1, 2, 0]
+        assert [r["origin"] for r in rows] == ["monitor", "supplement", "supplement"]
+        assert all(r["basis_day"] == DAYS[-2] and r["day"] == d for r in rows)
+        assert rows[0]["prepared_by"] == "launchd"
+        assert rows[0]["rows"][0]["code"] == A
+        assert rows[0]["rows"][0]["available_at"] == local(d, "09:15").isoformat()
+        plan["signal"]["models"]["weak"] = []
+        empty = courses.prepared(m, d, local(d, "23:20"))[0]
+        assert empty["origin"] == "monitor"
+        assert empty["state"] == "complete" and empty["n"] == 0
         plan["input_by"] = "USER"
-        assert courses.prepared(m, d, local(d, "23:20"))[1]["origin"] == "monitor"
+        manual = courses.prepared(m, d, local(d, "23:20"))
+        assert all(r["origin"] == "monitor" for r in manual)
+
+
+@pytest.mark.parametrize("state", ["unarchived", "source_failed"])
+def test_0408_weak_missing_or_invalid_is_monitor_only(source, monkeypatch, state):
+    from backtest.data.point_in_time import Market
+    from backtest.signals import courses
+
+    from .test_scanners import save
+
+    d = DAYS[-1]
+    monkeypatch.setattr(courses, "START", d)
+    if state == "source_failed":
+        path = source / "data/reports/course-models/0408/monitor/prepared" / d
+        save(path / "selection.json", {}, d, "08:40")
+    with Market(source, d, d) as m:
+        rows = [
+            b for b in courses.read(m, local(d, "23:20")) if b["stage"] == "prepared"
+        ]
+    assert [r["origin"] for r in rows] == ["monitor", "supplement", "supplement"]
+    assert all(r["state"] == state and r["n"] is None for r in rows)
 
 
 @pytest.mark.parametrize("actor,child_actor", [

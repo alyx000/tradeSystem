@@ -117,10 +117,15 @@ class Strategy:
     stages: tuple[str, ...]
     archive: str
     replay: Replay | None
+    history_only: bool = False
 
     @property
     def standard_scorecard(self) -> bool:
-        return self.replay is not None and self.name not in OFFLINE_REPLAYS
+        return (
+            not self.history_only
+            and self.replay is not None
+            and self.name not in OFFLINE_REPLAYS
+        )
 
     def describe(self):
         from .signals.store import FILE
@@ -134,6 +139,7 @@ class Strategy:
             "mode": "local_only",
             "signal_source": FILE,
             "standard_scorecard": self.standard_scorecard,
+            **({"history_only": True} if self.history_only else {}),
         }
 
 
@@ -143,7 +149,7 @@ def strategies():
 
 
 def catalog():
-    """手动研究保留全部已注册策略，包括离线复算和补充选股。"""
+    """当前可选策略，包括离线复算和补充选股。"""
     from .strategies import board_break, post, scanners
 
     return [
@@ -169,7 +175,6 @@ def catalog():
                     "0323 · 正式盘后选股",
                     ("wave", "weekly", "monthly", "earnings"),
                 ),
-                ("course-0408-weak", "0408 · 弱转强事前名单", ("prepared",)),
                 ("course-0408-volume", "0408 · 均量线事前名单", ("prepared",)),
                 ("course-0408-string", "0408 · 串阳首阴事前名单", ("prepared",)),
             )
@@ -177,7 +182,20 @@ def catalog():
     ]
 
 
-def strategy(name):
+def strategy(name, *, include_history=True):
+    # 旧实验和显式离线研究仍须能解析原策略，回放只读取已封存的补充选股。
+    if name == "course-0408-weak":
+        if not include_history:
+            raise ValueError("0408 弱转强事前名单仅历史研究可用")
+        return Strategy(
+            name,
+            "0408 · 弱转强事前名单（仅历史研究）",
+            "supplement-v1",
+            ("prepared",),
+            "signals.sqlite3",
+            None,
+            history_only=True,
+        )
     for item in catalog():
         if item.name == name:
             return item

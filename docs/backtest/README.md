@@ -57,7 +57,7 @@ scripts/project-python -B scripts/main.py backtest list --runs --json
 scripts/project-python -B scripts/main.py backtest compare --runs RUN_ID_1 RUN_ID_2 --json
 ```
 
-- `inspect` 不指定日期时返回策略描述和默认参数。指定日期则必须同时提供起止日，核对 `coverage.signal_source`、版本和时槽。`list` 的 `standard_scorecard` 标记标准日更范围。补充选股和已停止日更的 C 组复算可单独回测。`list --runs` 只核对清单，`compare` 校验全部文件后比较 2 至 12 次实验。
+- `inspect` 不指定日期时返回策略描述和默认参数。指定日期则必须同时提供起止日，核对 `coverage.signal_source`、版本和时槽。`list` 的 `standard_scorecard` 标记标准日更范围。补充选股和已停止日更的 C 组复算可单独回测。R35 弱转强事前名单退出策略目录和成绩单入口。离线查询 `backtest inspect --strategy course-0408-weak` 返回 `history_only=true`，仅[原补充选股](signals.md#回测怎样取数)可回测。`list --runs` 只核对清单，`compare` 校验全部文件后比较 2 至 12 次实验。
 - `run` 默认 `vectorbt`，生成独立信号研究。`rqalpha` 额外模拟共享现金组合。`optimize` 默认双引擎，在输入参数组合之外逐一模拟各网格和同窗基准。`--config` 支持本地 YAML、JSON 或相同操作的旧 `config.json`，显式命令行选项覆盖对应字段。禁止重复键、别名、路径和执行指令。`--strategy` 与 `--stage` 可重复。
 - `--cohort pk|ranked|all|observed|not-observed|rejected|mechanical` 分别指定原榜前 K、同榜全体、全部候选、正式观察、正式名单外、明确不纳入、纯量价前 K。`pk` 必须有完整原榜，`mechanical` 为当前规则单独重算，并列全部保留。默认只取完整批次，`--include-partial` 可单独做敏感性实验，不能把缺失判断变成入选。
 - `--entry minute` 限实际可用后第一根完整交易分钟，`next-window` 为实际可用后且信号日之后首个符合条件的开放日，使用 09:32、09:42 实际行情时点之间的累积量额差。`--hold 1|2|3|5`，`--stop-loss 0.03|0.05|0.07|off`，`--allocation equal|fixed`，`--weight`、`--max-exposure`、`--participation` 均用小数比例。`--commission-bps`、`--slippage-bps` 用基点，`--minimum-fee`、`--initial-cash` 用元。`--min-amount-yi` 用亿元，`--index-ma 0|5|20` 用严格上日上证，`--min-sector-pct` 用截止前申万二级行业剔除个股后的涨幅中位数，单位为百分点。字段未知不能通过所需过滤。详见 `backtest run --help`。

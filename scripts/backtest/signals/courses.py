@@ -527,6 +527,13 @@ def reviews(m, day, asof):
     return result
 
 
+def _prepared_origin(mode, actor="launchd", *, legacy=False):
+    # 仅旧库升级核对已验证名单时沿用原身份，sync 仍会校验原件与旧批次一致。
+    if actor != "launchd" or (mode == "weak" and not legacy):
+        return "monitor"
+    return "supplement"
+
+
 def prepared(m, day, asof):
     """使用观察日 09:15 前已冻结的股票名单。保留基准日和人工准备身份。"""
     path = m.base / "course-models/0408/monitor/prepared" / day / "selection.json"
@@ -546,6 +553,7 @@ def prepared(m, day, asof):
     signal = plan["signal"]
     result = []
     for key in ("weak", "volume", "string"):
+        name = "course-0408-" + key
         status = signal["coverage"][key]["status"]
         if key == "volume":
             # 两个独立扫描取并集。只有至少一项完成核验，才可给出已核人数。
@@ -567,11 +575,15 @@ def prepared(m, day, asof):
         result.append(
             packet(
                 day,
-                "course-0408-" + key,
+                name,
                 "0408 · " + MODES[key],
                 "prepared",
                 PLAN_VERSION,
-                "supplement" if plan["input_by"] == "launchd" else "monitor",
+                _prepared_origin(
+                    key,
+                    plan["input_by"],
+                    legacy=(day, name, "prepared") in m.legacy_selection,
+                ),
                 state=status,
                 rows=rows,
                 source_at=cutoff.isoformat(),
@@ -611,6 +623,7 @@ def read(m, asof):
                             "0408 · " + MODES[mode],
                             "prepared",
                             PLAN_VERSION,
+                            _prepared_origin(mode),
                             state=state,
                         )
                     continue

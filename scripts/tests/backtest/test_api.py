@@ -70,7 +70,6 @@ def test_catalog_and_loopback_boundary(app):
         "course-0811",
         "course-0823",
         "course-0323",
-        "course-0408-weak",
         "course-0408-volume",
         "course-0408-string",
         "daily-leaders",
@@ -124,6 +123,7 @@ def test_catalog_and_loopback_boundary(app):
         {"job": {**CFG, "source_root": "/"}, "input_by": "USER"},
         {"job": {**CFG, "strategies": ["__import__"]}, "input_by": "USER"},
         {"job": {**CFG, "strategies": ["trend-breakout"]}, "input_by": "USER"},
+        {"job": {**CFG, "strategies": ["course-0408-weak"]}, "input_by": "USER"},
         {
             "job": {**CFG, "engine": "vectorbt", "operation": "optimize"},
             "input_by": "USER",

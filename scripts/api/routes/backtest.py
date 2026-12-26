@@ -13,6 +13,7 @@ from typing import Annotated
 
 from backtest.config import INCOMPLETE, Strict, parse_json
 from backtest.registry import catalog as signal_catalog
+from backtest.registry import strategy
 from backtest.reports import archive
 from backtest.scorecard import render as score_render
 from backtest.scorecard import storage as score_store
@@ -98,6 +99,13 @@ router = APIRouter(
 class Submit(Strict):
     input_by: str
     job: Job
+
+    @field_validator("job")
+    @classmethod
+    def selectable_strategies(cls, job):
+        for name in job.strategies:
+            strategy(name, include_history=False)
+        return job
 
     @field_validator("input_by")
     @classmethod

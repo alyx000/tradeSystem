@@ -54,7 +54,7 @@ def run(
     if names is None:
         names = all_names
     for name in names:
-        strategy(name)
+        strategy(name, include_history=False)
     if not names or len(set(names)) != len(names):
         raise ValueError("策略为空、重复或未接入")
     if sync_signals and (
