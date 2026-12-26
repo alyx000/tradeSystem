@@ -26,6 +26,7 @@ TZ = ZoneInfo("Asia/Shanghai")
 INVALID = (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError, RecursionError)
 SLOTS = ("0935", "1400", "1450", "2015")
 LABELS = {
+    "evening-scans": "晚间选股",
     "calendar-sync": "宏观事件日历", "today-pre": "盘前主批次", "recommend": "行业推荐",
     "tzzb-executions-sync": "成交流水同步", "cognition-digest": "交易认知",
     "intraday-events": "盘中异动与采样", "opening-auction-brief": "竞价简报",
@@ -330,6 +331,8 @@ def report(root, end, home):
                      outputs=sum(u["output_tokens"] for _, u in meters),
                      micro_usd=sum(u["micro_usd"] for _, u in meters))
     quotes, fresh = quote_log(root / "scripts/trade_system.log", days)
+    if "evening-scans" in jobs and "trend-leader" not in jobs and "trend-leader" in quotes:
+        quotes["evening-scans"] = quotes.pop("trend-leader")
     tasks = []
     names = {**LABELS, **{job: name for name, job in AGENTS.items()}}
     live = schedule_health.loaded(root, home)

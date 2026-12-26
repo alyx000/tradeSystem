@@ -238,3 +238,82 @@ def test_morning_timer_overlap_and_failure_isolation(tmp_path, monkeypatch):
     folder = tmp_path / "data/runs/report-slots" / BOARD
     assert "exit 2" in (folder / "2026-12-25-open-review-5m.log").read_text()
     assert "exit 0" in (folder / "2026-12-25-open-review.log").read_text()
+
+
+EVENING = "evening-scans"
+
+
+def test_evening_scans_calendar_is_union_with_independent_wrappers():
+    check_plist(EVENING, [(d, t) for d in range(1, 6) for t in (2130, 2145, 2150)])
+    for name in ("trend-leader", "value-watch", "string-yang"):
+        assert not (DEPLOY / f"com.alyx.tradesystem.{name}.plist").exists()
+        assert os.access(DEPLOY / (name + "-runner.sh"), os.X_OK)
+    assert (DEPLOY / "com.alyx.tradesystem.market-followup.plist").is_file()
+
+
+@pytest.mark.parametrize("day,hhmm,expected", [
+    (25, "21:29", []), (25, "21:30", ["trend-leader"]), (25, "21:44", ["trend-leader"]),
+    (25, "21:45", ["value-watch"]), (25, "21:49", ["value-watch"]),
+    (25, "21:50", ["value-watch","string-yang"]), (25, "22:00", ["string-yang"]),
+    (25, "22:05", []), (26, "21:50", []), (27, "21:30", []),
+])
+def test_evening_clock_guards(day, hhmm, expected):
+    when = datetime.fromisoformat(f"2026-12-{day}T{hhmm}+08:00")
+    assert [s.key for s in group.due(EVENING, when)] == expected
+
+
+def test_evening_scans_overlap_and_isolate_ledger_and_meter(tmp_path, monkeypatch):
+    from services import schedule_health
+    clock = Clock("2026-12-25T21:30:00+08:00")
+    calls = []
+
+    class Task:
+        pid = 6
+
+        def __init__(self, args, cwd, env, **_):
+            self.key = env["TRADE_SLOT_KEY"]
+            calls.append((clock.now.strftime("%H:%M"), self.key))
+            assert args == (f"deploy/launchd/{self.key}-runner.sh",)
+            assert env["TRADE_METER_ID"] == f"2026-12-25.{self.key}"
+            assert cwd == tmp_path
+            (tmp_path / "data/runs/schedule/2026-12-25").mkdir(parents=True, exist_ok=True)
+            (tmp_path / f"data/runs/schedule/2026-12-25/{self.key}.counts").write_text('{"tushare":2}\n')
+
+        def poll(self):
+            if self.key == "trend-leader" and clock.now.minute < 51:
+                return None
+            return 9 if self.key == "value-watch" else 0
+
+    monkeypatch.setattr(group.subprocess, "Popen", Task)
+    assert group.run(tmp_path, EVENING, clock, clock.advance) == 1
+    assert calls == [("21:30","trend-leader"), ("21:45","value-watch"), ("21:50","string-yang")]
+    assert group.run(tmp_path, EVENING, clock, clock.advance) == 0 and len(calls) == 3
+    report = schedule_health.summarize(tmp_path, tmp_path, EVENING, clock.now.date(), clock.now, None)
+    assert report["starts"] == report["exits"] == 3 and report["failures"] == 1
+    assert report["members"]["价值观察"]["code"] == 9
+    assert report["members"]["趋势主升"]["elapsed"] == 1260
+    assert report["counts"]["tushare"] == 6
+    assert report["members"]["串阳首阴"]["counts"]["tushare"] == 2
+
+
+def test_evening_scans_unmodified_arguments_and_cache_boundary(tmp_path, monkeypatch):
+    d = tmp_path / "deploy/launchd"
+    d.mkdir(parents=True)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    fake = scripts / "project-python"
+    fake.write_text('#!/bin/bash\nprintf "%s|%s\\n" "$*" "$TRADE_POST_QUOTES_JOB" >> invoked\n')
+    fake.chmod(0o700)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("TRADE_POST_QUOTES_JOB", raising=False)
+    for slot in group.GROUPS[EVENING]:
+        path = d / (slot.key + "-runner.sh")
+        path.write_text((DEPLOY / path.name).read_text().replace("/Users/alyx/tradeSystem", str(tmp_path)))
+        path.chmod(0o700)
+    for hm in ("21:30", "21:45", "21:50"):
+        c = Clock(f"2026-12-25T{hm}+08:00")
+        assert group.run(tmp_path, EVENING, c, lambda _: time.sleep(.01)) == 0
+    assert (tmp_path / "invoked").read_text().splitlines() == [
+        "scripts/main.py trend-leader daily|trend-leader", "scripts/main.py value-watch daily|",
+        "scripts/main.py string-yang daily|",
+    ]

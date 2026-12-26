@@ -185,7 +185,7 @@ scripts/project-python scripts/main.py market-timing signals --date YYYY-MM-DD -
 
 ## 价值投资条件监控（value-watch）
 
-原有规则来自 `teacher_notes#391`（鞠磊价值投资年课），红利低波指数参考 `teacher_notes#1620`（边风炜 2026-12-21 复盘）。工作日 21:45 per-task launchd `com.alyx.tradesystem.value-watch`（接 market-timing 21:40 之后），不进 `schedule`/APScheduler。
+原有规则来自 `teacher_notes#391`（鞠磊价值投资年课），红利低波指数参考 `teacher_notes#1620`（边风炜 2026-12-21 复盘）。工作日 21:45 晚间选股分时调度 `com.alyx.tradesystem.evening-scans` 的 `value-watch` 时段（接 market-timing 21:40 之后），不进 `schedule`/APScheduler。
 
 ```bash
 scripts/project-python scripts/main.py value-watch daily --date YYYY-MM-DD --dry-run
@@ -198,7 +198,7 @@ scripts/project-python scripts/main.py value-watch report --date YYYY-MM-DD
   - ② **卖出阶梯**：active 持仓 ∩ 四大行（工/建/农/中）+ 长电，按 `entry_price` 计算**价格涨幅**（raw close，未含分红），10/15/20% 各档首触与 20 档后回落事件；事件身份键 `canonical:entry_date:holding_id`。
   - ③ **稀缺价值**：片仔癀 `600436.SH` 周线 MA5/10/20 粘合 ≤3% **且 MA5 高于上一完成周**（「粘合再向上」，仅约束 MA5）+ 周 MACD(12/26/9) 上零轴**同周成立**；signaled 后连续 2 个完成周不满足才失效（去抖）。
 - **运行语义**：落 `value_watch_daily` 快照（一天一行，同日重跑 UPSERT）；**事件账本 `sent_events` 去重**——同一事件键只推一次，enter 类补推需当前仍成立、exit 类迟到必补；**strict 日历闸门**——目标日 = 最新已收盘交易日才推送，日历 blocked 时一律不推（落库照常）；**陈旧守卫** `stale_source`——源数据停在上一交易日时该标的本日不评估（与 `source_failed` 分开呈现）；单标的失败隔离不中断整批；非交易日守卫（`--dry-run` 豁免）。三档 = 裸 `daily`[落库+推] / `--no-push`[落库+打印候选] / `--dry-run`[全内存不落库不推送不写账本]；历史 `--date` 落库但绝不推；`report` 只读已落库快照。
-- **调度**：工作日 21:45 per-task launchd `com.alyx.tradesystem.value-watch`（接 market-timing 21:40 之后），不进 `schedule`/APScheduler；错过可接受——次日运行按事件账本自动补齐。
+- **调度**：工作日 21:45 晚间选股分时调度 `com.alyx.tradesystem.evening-scans` 的 `value-watch` 时段（接 market-timing 21:40 之后），不进 `schedule`/APScheduler；错过可接受——次日运行按事件账本自动补齐。
 - **事件键版本按族独立**（`config.KEY_VERSIONS`：`drawdown`/`ladder`/`scarcity`）：改一族口径只 bump 该族，另两族键逐字不变，历史 `sent_events` 账本继续压住它们。全局单一版本会让未改口径族被重推（ladder enter 永久 active、scarcity signal 在 signaled 期 active）。`LOGIC_VERSION` 另计，只标快照 payload 版本、不进事件键。
 - **守红线**：数字标 `[事实]`、解读标 `[判断]` 分别注明对应老师来源；非操作指令、不构成投资建议、不写计划层、不入关注池。
 - 依赖 env：`TUSHARE_TOKEN`（`pro.sw_daily` 直连）+ 钉钉凭据 `DINGTALK_WEBHOOK_TOKEN/SECRET`（推送时）。

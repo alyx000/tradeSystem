@@ -69,7 +69,7 @@ scripts/project-python scripts/main.py daily-leaders propose --date YYYY-MM-DD -
 
 ## 趋势主升漏斗扫描（trend-leader）
 
-每交易日 21:30 自动跑（launchd `com.alyx.tradesystem.trend-leader`，排在 volume-watch 21:00 + sector-correlation 21:15 之后，确保主线池 `daily_volume_concentration` 已落库），也可手动：
+每交易日 21:30 自动跑（launchd `com.alyx.tradesystem.evening-scans` 的 `trend-leader` 时段，排在 volume-watch 21:00 + sector-correlation 21:15 之后，确保主线池 `daily_volume_concentration` 已落库），也可手动：
 
 - **研究证据卡与涨停回撤证据**：`trend-leader daily` 同批附加股东户数/已披露业绩证据卡（标题显示「股票名称（代码）」，按代码覆盖最多 12 只、回看 800 自然日，仅引用观察日前已公告事实，保留未覆盖与 `partial/source_failed`，见 [证据卡口径](../../../../docs/trend-leader-research-evidence.md)），以及通过主线门的当日涨停股单板回撤/低开/日线一价/MA 穿线事实（含原检测器拒绝入池者，复用已取行情与因子并只读 20 开放日历史涨停归档，随原日报与 `.review.json` 展示，见 [涨停回撤证据](../../../../docs/limit-pullback-evidence.md)）；二者均不改变池准入/退出，不新增调度或推送开关。
 
@@ -122,7 +122,7 @@ scripts/project-python scripts/main.py monthly-pattern facts-backfill --date YYY
 
 ## 串阳首阴股票池（string-yang）
 
-每交易日 21:50 自动跑（launchd `com.alyx.tradesystem.string-yang`，排在 volume-watch 21:00、sector-correlation 21:15、trend-leader 21:30、market-timing 21:40 之后），也可手动：
+每交易日 21:50 自动跑（launchd `com.alyx.tradesystem.evening-scans` 的 `string-yang` 时段，排在 volume-watch 21:00、sector-correlation 21:15、trend-leader 21:30、market-timing 21:40 之后），也可手动：
 
 ```bash
 scripts/project-python scripts/main.py string-yang daily --date YYYY-MM-DD --dry-run

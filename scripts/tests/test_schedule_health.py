@@ -14,7 +14,7 @@ from tools import schedule_audit as page
 from utils import schedule_meter as meter
 
 ROOT = Path(__file__).resolve().parents[2]
-JOB = "value-watch"
+JOB = "ma-breakout"
 DAY = "2026-12-25"
 NOW = datetime.fromisoformat(DAY + "T22:00:00+08:00")
 
@@ -26,7 +26,7 @@ def test_clock_preserves_original_result_and_never_retries(tmp_path, rc, manual,
     (deploy / "run-clock.sh").write_bytes((ROOT / "deploy/launchd/run-clock.sh").read_bytes())
     if broken:
         (tmp_path / "data").write_text("unavailable")
-    runner = (ROOT / "deploy/launchd/value-watch-runner.sh").read_text().replace("/Users/alyx/tradeSystem", str(tmp_path))
+    runner = (ROOT / "deploy/launchd/ma-breakout-runner.sh").read_text().replace("/Users/alyx/tradeSystem", str(tmp_path))
     p = tmp_path / "scripts/project-python"
     p.parent.mkdir()
     p.write_text(f"#!/bin/bash\necho \"$*\" >> calls\nexit {rc}\n")
@@ -34,7 +34,7 @@ def test_clock_preserves_original_result_and_never_retries(tmp_path, rc, manual,
     result = subprocess.run(["/bin/bash", "-c", runner], cwd=tmp_path, capture_output=True,
                             env={"HOME": str(tmp_path), "XPC_SERVICE_NAME": "" if manual else health.PREFIX+JOB})
     assert result.returncode == rc
-    assert (tmp_path / "calls").read_text().splitlines() == ["scripts/main.py value-watch daily"]
+    assert (tmp_path / "calls").read_text().splitlines() == ["scripts/main.py ma-breakout daily"]
     now = datetime.now(health.TZ)
     data = health.summarize(tmp_path, tmp_path, JOB, now.date(), now, None)
     if manual or broken:
@@ -126,7 +126,7 @@ def test_aggregate_only_fixed_counts_no_payload_or_environment(tmp_path, monkeyp
 
 def test_all_direct_launchers_covered_without_instrumenting_disabled_or_independent():
     from services.schedule_audit import LABELS
-    for job in LABELS.keys() - health.PASSIVE - health.GROUPS:
+    for job in LABELS.keys() - health.PASSIVE - health.GROUPS - health.EVENING.keys():
         file = "today" if job in ("today-pre", "today-post") else job
         assert "run-clock.sh" in (ROOT / "deploy/launchd" / f"{file}-runner.sh").read_text()
 
@@ -173,3 +173,23 @@ api._observe_request(api.ASTRA_MODEL, dict(model=api.ASTRA_MODEL,usage=dict(inpu
     subprocess.run([sys.executable, "-I", "-B", "-c", snippet, str(ROOT / "scripts/utils")],
                    check=True, cwd=tmp_path, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert health._counts(next(tmp_path.rglob("*.counts")))["micro_usd"] == 180
+
+
+def test_group_keeps_bad_counts_and_prioritizes_current_slot_failure(tmp_path):
+    clock = tmp_path / "data/runs/report-slots/evening-scans"
+    clock.mkdir(parents=True)
+    yesterday = NOW - timedelta(days=1, minutes=10)
+    (clock / "2026-12-24-value-watch.log").write_text(
+        f"{yesterday.isoformat()} value-watch starting\n{yesterday.isoformat()} value-watch exit 0\n")
+    (clock / f"{DAY}-value-watch.log").write_text(f"{NOW.isoformat()} value-watch starting\nstart failed OSError\n")
+    (clock / f"{DAY}-string-yang.log").write_text("corrupt")
+    folder = tmp_path / "data/runs/schedule" / DAY
+    folder.mkdir(parents=True)
+    (folder / "value-watch.counts").write_text("{")
+    (folder / "trend-leader.counts").write_text('{"ai": 2}')
+    h = health.summarize(tmp_path, tmp_path, "evening-scans", NOW.date(), NOW, "已加载")
+    assert h["counts"] == {"ai": 2} and h["invalid"] == 2 and h["bad_counts"] == 1
+    assert h["problems"]["invalid"] == h["problems"]["meter_invalid"] == h["problems"]["start_failed"] == 1
+    rendered = page.execution(h)
+    assert "价值观察 当日启动失败" in rendered and "价值观察 计量记录异常" in rendered
+    assert "价值观察 12-24" not in rendered and "仅列可核验部分" in rendered

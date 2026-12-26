@@ -41,7 +41,7 @@
 - `volume-watch-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉) → 调 `python3 main.py volume-watch daily --input-by launchd`
 - `com.alyx.tradesystem.volume-watch.plist` — 工作日 21:00 触发（成交额 Top20 板块集中度日报；非交易日无数据自动跳过）
 - `string-yang-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 调 `python3 main.py string-yang daily`
-- `com.alyx.tradesystem.string-yang.plist` — 工作日 21:50 触发（LLM 融合主线板块/概念分支的串阳首阴股票池；只推已出现第一根阴线的确认票）
+- `com.alyx.tradesystem.evening-scans.plist` — 工作日 21:30 趋势主升、21:45 价值观察、21:50 串阳首阴
 - `today-runner.sh` — 包装脚本：cd 仓库根 → source 项目 env → 调 `python3 main.py pre|post`
 - `com.alyx.tradesystem.today-pre.plist` — 工作日 07:00 采集并归档《盘前简报》，该报告已关闭钉钉推送。
 - `com.alyx.tradesystem.today-post.plist` — 工作日 20:00 触发（盘后报告，含钉钉推送）
@@ -55,7 +55,6 @@
 - `ma-breakout-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉) → 调 `python3 main.py ma-breakout daily`
 - `com.alyx.tradesystem.ma-breakout.plist` — 工作日 14:50 触发（4日均线二波尾盘实时快照；CLI 仅允许上海当日 14:45～15:00，休眠补触发会跳过；日志 `/tmp/tradesystem-ma-breakout.log`）
 - `value-watch-runner.sh` — 包装脚本：cd 仓库根 → source `~/.config/tradeSystem.env`(钉钉；TUSHARE_TOKEN 由 `scripts/.env` 在 Python 侧加载) → 调 `python3 main.py value-watch daily`
-- `com.alyx.tradesystem.value-watch.plist` — 工作日 21:45 触发（价值投资条件监控：红利回撤/卖出阶梯/稀缺周线，事件首发才推钉钉[sent_events 账本去重]；日志 `/tmp/tradesystem-value-watch.log`；Sleep policy: 错过可接受——次日运行按事件账本自动补齐）
 - `daily-leaders-runner.sh` — 包装脚本：cd 仓库根 → source `~/.config/tradeSystem.env`(钉钉/LLM) → 调 `/usr/bin/python3 scripts/main.py daily-leaders propose --push --wait-ready --input-by launchd`
 - `com.alyx.tradesystem.daily-leaders.plist` — 工作日 21:00 触发（每日最票候选确认稿；stdout `/tmp/tradesystem-daily-leaders.out.log`，stderr `/tmp/tradesystem-daily-leaders.err.log`）
 - `monthly-pattern-runner.sh` — 包装脚本：设置 PATH、cd 仓库根、source `scripts/.env` + `~/.config/tradeSystem.env`、打印脱敏环境诊断 → 调 `/usr/bin/python3 scripts/main.py monthly-pattern daily --input-by launchd`
@@ -225,34 +224,15 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.volume-watch.plist
 
 部署前备份并核验旧服务空闲，移出三个旧 plist 后再加载合并服务。核对 `launchctl print` 的标签、参数及全部时点。恢复旧配置前先卸载合并服务，不能同时运行。仅窗口外验证跳过，不补发。分发日志为 `/tmp/tradesystem-market-indicators.log`。各子任务的输出和启动占用记录改存 `data/runs/report-slots/market-indicators/日期-任务.log`，同日同任务不重复启动。还须核对各自数据表的日期、覆盖与状态，不能用退出码代替。
 
+## 晚间选股共用时钟
+
+`evening-scans` 入口沿用分时调度器和原有三个业务脚本。上海工作日 21:30 运行趋势主升，21:45 运行价值观察，21:50 运行串阳首阴。每个时点独立占用当天名额，各有 15 分钟唤醒窗口，不提前、不跨日、不追补过窗任务。前项仍在执行也检查下一时点。保留原有行情缓存、LLM 降级、价值观察事件去重和各自发送条件。21:55 盘面跟踪仍独立运行。
+
+在所有相关任务空闲且窗口之外，先备份并卸载三个原服务和安装文件，再安装唯一 `com.alyx.tradesystem.evening-scans.plist`。核对 15 个计划时点与实际加载状态。窗口外触发只验证静默跳过。调度日志在 `/tmp/tradesystem-evening-scans.log`，各任务日志在 `data/runs/report-slots/evening-scans/YYYY-MM-DD-任务名.log`。切回前须停止新服务，核对当日占用，避免同日重复，保留原回执。
+
 ## 串阳首阴股票池（工作日 21:50）
 
 排在 volume-watch(21:00)、sector-correlation(21:15)、trend-leader(21:30)、market-timing(21:40)之后，读取当日成交额集中度、同花顺概念分支和老师观点，由 LLM 只裁决主线申万二级/概念分支（失败降级成交额 Top-K），再扫描“连续五阳后第一根阴线”的确认票，落 `data/reports/string-yang/YYYY-MM-DD.md` 并推钉钉。报告全标 `[判断]`，不出价位、不写交易计划层、不自动入关注池。
-
-```bash
-# 1. 包装脚本可执行
-chmod +x deploy/launchd/string-yang-runner.sh
-
-# 2. 复制 plist
-cp deploy/launchd/com.alyx.tradesystem.string-yang.plist ~/Library/LaunchAgents/
-
-# 3. 加载
-launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.string-yang.plist
-
-# 4. 验证
-launchctl list | grep tradesystem.string-yang
-
-# 5. 真触发立即测试（非交易日任务内守卫；dry-run 可手动跑 CLI）
-launchctl start com.alyx.tradesystem.string-yang
-tail -f /tmp/tradesystem-string-yang.log
-```
-
-卸载：
-
-```bash
-launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.string-yang.plist
-rm ~/Library/LaunchAgents/com.alyx.tradesystem.string-yang.plist
-```
 
 **时段**：21:50 在 market-timing(21:40)之后、research-digest/earnings-digest(22:00)之前，避免与主线板块和趋势扫描高峰并发。
 

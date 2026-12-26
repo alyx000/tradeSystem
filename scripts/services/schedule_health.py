@@ -14,7 +14,8 @@ from utils.schedule_meter import KEYS
 TZ = ZoneInfo("Asia/Shanghai")
 PREFIX = "com.alyx.tradesystem."
 PASSIVE = {"intraday-monitor", "midday-review-sync"}
-GROUPS = {"course-models", "market-indicators", "board-break-intraday",
+EVENING = {"trend-leader": "趋势主升", "value-watch": "价值观察", "string-yang": "串阳首阴"}
+GROUPS = {"evening-scans", "course-models", "market-indicators", "board-break-intraday",
           "recommend", "cognition-digest", "monthly-pattern-monitor"}
 BAD = (ValueError, KeyError, TypeError, AttributeError, OSError, OverflowError, RecursionError)
 
@@ -128,25 +129,25 @@ def _counts(path):
     return out
 
 
-def summarize(root, home, job, day, now, state):
+def summarize(root, home, job, day, now, state, *, member=None):
     runs = root / "data/runs"
     recent = []
     counts = Counter()
     today = Counter()
-    bad = 0
+    bad = bad_counts = 0
     for n in range(1, day.day+1):
         target = day.replace(day=n).isoformat()
         folder = runs / "schedule" / target
-        counter = folder / (job + ".counts")
+        counter = folder / ((member or job) + ".counts")
         if counter.exists():
             try:
                 counts.update(_counts(counter))
             except BAD:
-                bad += 1
+                bad_counts += 1
                 if n == day.day:
-                    today["invalid"] += 1
+                    today["meter_invalid"] += 1
         if job in GROUPS:
-            files = (runs / "report-slots" / job).glob(target + "-*.log")
+            files = (runs / "report-slots" / job).glob(target + "-" + (member or "*") + ".log")
         else:
             files = folder.glob(job + ".*.start")
         for f in files:
@@ -169,9 +170,20 @@ def summarize(root, home, job, day, now, state):
         today["unloaded"] += 1
     if plan is None:
         today["schedule"] += 1
-    return dict(plan=plan, system=state, passive=job in PASSIVE, problems=dict(today),
+    members = {}
+    if job == "evening-scans" and member is None:
+        for key, label in EVENING.items():
+            child = summarize(root, home, job, day, now, state, member=key)
+            members[label] = child
+            counts.update(child["counts"])
+            # 父服务已读各时段日志，子项仅补入各自计量文件的异常。
+            bad_counts += child["bad_counts"]
+            if child["problems"].get("meter_invalid"):
+                today["meter_invalid"] += child["problems"]["meter_invalid"]
+    return dict(plan=plan, system=state, passive=job in PASSIVE, problems=dict(today), members=members,
                 starts=len(recent) or None, exits=len(ends) if recent else None,
-                failures=sum(rc != 0 for _, _, rc in ends) if ends else None, invalid=bad,
+                failures=sum(rc != 0 for _, _, rc in ends) if ends else None, invalid=bad + bad_counts,
+                bad_counts=bad_counts,
                 elapsed=round(sum((end-start).total_seconds() for start, end, _ in ends)/len(ends), 1) if ends else None,
                 last_start=last[0].strftime("%m-%d %H:%M:%S") if last else None,
                 last_end=last[1].strftime("%m-%d %H:%M:%S") if last and last[1] else None,

@@ -1,7 +1,7 @@
 #!/bin/bash
 # 趋势主升漏斗扫描定时入口（launchd 调用）。
 #
-# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.trend-leader.plist 触发（交易日 21:30）。
+# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.evening-scans.plist 触发（交易日 21:30）。
 # 跑 main.py trend-leader daily：当日涨停 ∩ 主线板块 → 首次涨停加速+缓涨入池 →
 # 缩量回踩/贴MA5/乖离信号 → 趋势破坏退池 → 渲染只读观察清单（标 [判断]）+ 推钉钉。
 #
@@ -16,10 +16,6 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # 2. 仓库根（python import 解析）
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
-if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.trend-leader" && -f deploy/launchd/run-clock.sh ]]; then
-    source deploy/launchd/run-clock.sh "trend-leader"
-fi
-(
 
 # 3. env：scripts/.env（TUSHARE_TOKEN，行情区间 OHLCV 走 Tushare 镜像）
 #       + ~/.config/tradeSystem.env（DingTalk webhook 凭据）
@@ -41,4 +37,3 @@ echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHO
 
 export TRADE_POST_QUOTES_JOB=trend-leader
 exec ./scripts/project-python scripts/main.py trend-leader daily
-)

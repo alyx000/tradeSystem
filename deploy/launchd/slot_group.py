@@ -37,6 +37,11 @@ GROUPS = {
             ("1450", 1443, 1451), ("2015", 2008, 2030),
         )
     ),
+    "evening-scans": (
+        Slot("trend-leader", 2130, 2145, ("deploy/launchd/trend-leader-runner.sh",)),
+        Slot("value-watch", 2145, 2200, ("deploy/launchd/value-watch-runner.sh",)),
+        Slot("string-yang", 2150, 2205, ("deploy/launchd/string-yang-runner.sh",)),
+    ),
     "market-indicators": (
         Slot("sector-correlation", 2115, 2130, ("deploy/launchd/sector-correlation-runner.sh",)),
         Slot("sector-crowding", 2130, 2140, ("deploy/launchd/sector-crowding-runner.sh",)),
@@ -127,7 +132,7 @@ def run(root: Path, group: str, clock=local_now, pause=time.sleep) -> int:
                         slot.command, cwd=root, stdout=stream, stderr=subprocess.STDOUT,
                         env={**os.environ, "TZ": SHANGHAI.key,
                              "TRADE_SLOT_DAY": day.isoformat(), "TRADE_SLOT_KEY": slot.key,
-                             "TRADE_METER_ID": f"{day}.{group}"},
+                             "TRADE_METER_ID": f"{day}.{slot.key if group == 'evening-scans' else group}"},
                     )
                 except OSError as exc:
                     print("start failed", exc, file=stream)

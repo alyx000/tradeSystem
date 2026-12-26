@@ -46,6 +46,25 @@ def execution(health):
         lines.append("未见可核验的启动记录")
     if health["invalid"]:
         lines.append(f'记录异常 {health["invalid"]} 份')
+    for label, child in health.get("members", {}).items():
+        if child["problems"].get("start_failed"):
+            lines.append(f'{label} 当日启动失败')
+        elif child["problems"].get("expired"):
+            lines.append(f'{label} 启动前过窗')
+        elif child["problems"].get("invalid"):
+            lines.append(f'{label} 当日记录待核')
+        elif child["last_start"]:
+            code = child["code"] if child["code"] is not None else "待核"
+            lines.append(f'{label} {child["last_start"]}，退出码 {code}')
+        else:
+            lines.append(f'{label} 暂无可核记录')
+        if child["bad_counts"]:
+            lines.append(f'{label} 计量记录异常')
+        meter = child["counts"]
+        if "ai" in meter:
+            lines.append(f'{label} 模型请求 {meter["ai"]} 次')
+    if health.get("bad_counts"):
+        lines.append("计量不全，以下仅列可核验部分")
     counts = health["counts"]
     if "tushare" in counts:
         lines.append(f'Tushare 请求 {counts["tushare"]} 次')
@@ -62,7 +81,7 @@ def execution(health):
 
 def health_panel(tasks):
     labels = dict(STATUS, delivery="送达待核", process="非零退出", unfinished="结束待核",
-                  invalid="记录异常", expired="启动前过窗", start_failed="启动失败",
+                  invalid="记录异常", meter_invalid="计量异常", expired="启动前过窗", start_failed="启动失败",
                   unloaded="当前未加载", schedule="计划待核")
     lines = []
     for task in tasks:
