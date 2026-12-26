@@ -244,11 +244,23 @@ def prescreen_candidates(
 
     kept: list[PrescreenedCandidate] = []
     topic_counts: dict[str, int] = {}
+    seen_ids: set[str] = set()
+    seen_titles: set[tuple[str, str, str]] = set()
     for item in scored:
+        candidate = item.candidate
+        title = " ".join(candidate.title.split())
+        # 列表位置可能改变。带研报日期的全题跨列表日仍是同一期。
+        issue = "" if re.search(r"-\d{6}$", title) else candidate.date
+        institution = _clean_str(_get(candidate.raw, "研报出处", "机构", "institution"))
+        identity = (institution, title, issue)
+        if candidate.report_id in seen_ids or identity in seen_titles:
+            continue
         n = topic_counts.get(item.topic_key, 0)
         if n >= per_topic_cap:
             continue
         kept.append(item)
+        seen_ids.add(candidate.report_id)
+        seen_titles.add(identity)
         topic_counts[item.topic_key] = n + 1
         if len(kept) >= reader_cap:
             break
@@ -1069,6 +1081,11 @@ def _copy_pdf_to_raw(pdf_path: str, c: HuiboCandidate, raw_dir: str) -> str:
     return str(dest)
 
 
+def _download_pdf(c: HuiboCandidate, raw_dir: str) -> str:
+    pdf_path, _diagnostics = _download_pdf_with_diagnostics(c, raw_dir)
+    return pdf_path
+
+
 def _download_pdf_with_diagnostics(c: HuiboCandidate, raw_dir: str) -> tuple[str, dict[str, Any]]:
     dest_dir = Path(raw_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1140,6 +1157,11 @@ def _fetch_text(url: str, *, headers: dict[str, str] | None = None) -> str:
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - user-configured internal endpoint
         return resp.read().decode("utf-8", errors="replace")
+
+
+def _fetch_bytes(url: str, *, headers: dict[str, str] | None = None) -> bytes:
+    data, _meta = _fetch_bytes_with_meta(url, headers=headers)
+    return data
 
 
 def _fetch_bytes_with_meta(url: str, *, headers: dict[str, str] | None = None) -> tuple[bytes, dict[str, Any]]:

@@ -1,10 +1,10 @@
-"""本机同花顺账号自选查询、单票删除及隔离联调。"""
+"""本机同花顺账号自选查询、情绪核心排序、单票删除及隔离联调。"""
 from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime
 import fcntl
 from hashlib import sha256
 from importlib import metadata
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import time
 from uuid import uuid4
@@ -46,11 +47,14 @@ class Group:
 
 @dataclass(frozen=True)
 class Snapshot:
-    watchlist: tuple[Security, ...]
+    watchlist: tuple[Security, ...] | None
     groups: tuple[Group, ...]
 
     def group_ids_for(self, code):
         return tuple(group.id for group in self.groups if Security(code) in group.securities)
+
+    def in_global(self, code):
+        return None if self.watchlist is None else Security(code) in self.watchlist
 
 
 def full_code(value):
@@ -99,20 +103,30 @@ def positive_id(value):
     return None
 
 
-def read_snapshot(sdk):
-    watchlist = sdk.get_account_watchlist(timeout=TIMEOUT)
+def read_snapshot(sdk, *, groups_only=False):
+    watchlist = None if groups_only else sdk.get_account_watchlist(timeout=TIMEOUT)
     groups = sdk.get_account_watchlist_groups(timeout=TIMEOUT)
     try:
-        stocks = securities([
-            row["value"] if set(row) == {"value"} else row
-            for row in watchlist.to_dict("records")
-        ])
-        watchlist_metadata = watchlist.attrs.get("thsdk", {}).get("metadata", {})
-        source_count = watchlist_metadata.get("count")
-        if watchlist_metadata.get("status_code") != 0 or type(source_count) is not int or source_count != len(stocks):
-            raise ValueError("自选数量与返回明细不一致")
+        stocks = None
+        if not groups_only:
+            stocks = securities([
+                row["value"] if set(row) == {"value"} else row
+                for row in watchlist.to_dict("records")
+            ])
+            watchlist_metadata = watchlist.attrs.get("thsdk", {}).get("metadata", {})
+            source_count = watchlist_metadata.get("count")
+            if watchlist_metadata.get("status_code") != 0 or type(source_count) is not int or source_count != len(stocks):
+                raise ValueError("自选数量与返回明细不一致")
         parsed = []
-        for key, row in zip(groups.index, groups.to_dict("records")):
+        rows = groups.to_dict("records")
+        metadata = groups.attrs.get("thsdk", {}).get("metadata", {})
+        status, count = metadata.get("status_code", 0), metadata.get("count", len(rows))
+        if (type(status) is not int or status != 0 or type(count) is not int
+                or count != len(rows) or len(groups.index) != len(rows)):
+            raise ValueError("分组状态或数量与返回明细不一致")
+        for key, row in zip(groups.index, rows):
+            if "group_id" in row and "id" in row and positive_id(row["group_id"]) != positive_id(row["id"]):
+                raise ValueError("分组 ID 字段冲突")
             group_id = positive_id(row.get("group_id")) or positive_id(row.get("id"))
             if groups.index.name == "group_key":
                 mapping_id = positive_id(key)
@@ -127,7 +141,7 @@ def read_snapshot(sdk):
             members = () if row["securities"] is None else securities(row["securities"])
             parsed.append(Group(group_id, name, members))
         group_ids = [group.id for group in parsed]
-        order = groups.attrs.get("thsdk", {}).get("metadata", {}).get("group_order")
+        order = metadata.get("group_order")
         if order != group_ids or len(set(group_ids)) != len(group_ids):
             raise ValueError("分组顺序与返回明细不一致")
         return Snapshot(stocks, tuple(parsed))
@@ -137,11 +151,13 @@ def read_snapshot(sdk):
 
 def delete_plan(before, operation, code, group_id, requester):
     groups = [group for group in before.groups if Security(code) in group.securities]
-    in_watchlist = Security(code) in before.watchlist
+    in_watchlist = before.in_global(code)
     if operation == "remove-from-group":
         target = next((group for group in groups if group.id == group_id), None)
         if target is None:
             raise WatchlistError("指定证券未出现在该分组，请重新查询分组 ID 和代码")
+        if before.watchlist is None and sum(group.name == target.name for group in before.groups) != 1:
+            raise WatchlistError("目标分组名称不唯一，请重新查询分组")
         label = next(stock for stock in target.securities if stock.code == code)
     else:
         if not in_watchlist:
@@ -155,6 +171,8 @@ def delete_plan(before, operation, code, group_id, requester):
         "current_groups": [{"id": group.id, "name": group.name} for group in groups],
         "input_by": requester,
     }
+    if before.watchlist is None:
+        plan["scope"] = "groups"
     digest = sha256(json.dumps([plan, asdict(before)], sort_keys=True).encode()).hexdigest()
     return dict(plan, confirm=digest)
 
@@ -184,7 +202,7 @@ def matches_delete(before, after, operation, code, group_id):
     )
 
 
-def verify_write(sdk, write, matches, stage):
+def verify_write(sdk, write, matches, stage, *, groups_only=False):
     issue = None
     try:
         write()
@@ -198,7 +216,7 @@ def verify_write(sdk, write, matches, stage):
         if attempt:
             time.sleep(0.5)
         try:
-            actual = read_snapshot(sdk)
+            actual = read_snapshot(sdk, groups_only=groups_only)
         except Exception as exc:
             if issue is None:
                 issue = f"回读 {type(exc).__name__}"
@@ -216,11 +234,15 @@ def execute_delete(sdk, before, operation, code, group_id=None):
                 group_id=group_id, securities=[code], timeout=TIMEOUT,
             )
     else:
+        if before.watchlist is None:
+            raise WatchlistError("全局删除须先核验全局自选")
+
         def write():
             sdk.remove_account_watchlist_securities(securities=[code], timeout=TIMEOUT)
     return verify_write(
         sdk, write, lambda after: matches_delete(before, after, operation, code, group_id),
         "分组移出" if group_id is not None else "全局删除",
+        groups_only=before.watchlist is None,
     )
 
 
@@ -308,12 +330,68 @@ def test_removals(sdk, before, code, requester, apply):
     }
 
 
+def emotion_ranking(day, codes):
+    # 仅给项目行情环境传递证券代码和事实日，不传同花顺会话。
+    try:
+        result = subprocess.run(
+            [str(ROOT / "scripts/project-python"), "-B", "scripts/tools/ths_emotion_rank.py",
+             "--date", day, "--codes", *codes],
+            cwd=ROOT, capture_output=True, text=True, timeout=120, check=True,
+        )
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise WatchlistError("无法核实交易日、股票身份或区间行情，取消排序") from None
+
+
+def sort_emotion(sdk, before, args):
+    targets = [g for g in before.groups if g.name == "情绪核心"]
+    if len(targets) != 1 or targets[0].id != args.group_id:
+        raise WatchlistError("情绪核心组名或 ID 不匹配，取消排序")
+    target = targets[0]
+    codes = [item.code for item in target.securities]
+    day = date.fromisoformat(args.date)
+    data = emotion_ranking(day.isoformat(), codes)
+    order = [row["code"] for row in data["ranking"]]
+    if sorted(order) != sorted(codes) or data["dates"][0] != day.strftime("%Y%m%d"):
+        raise WatchlistError("排序结果与原名单或事实日不一致")
+    plan = dict(scope="groups", operation=args.command, group_id=target.id, group_name=target.name,
+                input_by=args.input_by, before=codes, after=order, dates=data["dates"], ranking=data["ranking"])
+    token = sha256(json.dumps([plan, asdict(before)], sort_keys=True).encode()).hexdigest()
+    if args.confirm is not None and args.confirm != token:
+        raise WatchlistError("排序预览已变化，请重新核查")
+    if codes != order and args.confirm is None:
+        return dict(plan, status="preview", confirm=token)
+    # 行情查询期间名单可能已变化。写入或认定无需更新前再次核对全部分组。
+    if read_snapshot(sdk, groups_only=True) != before:
+        raise WatchlistError("名单变化，取消排序，请重新核查")
+    if codes == order:
+        return dict(plan, status="unchanged")
+    expected = replace(before, groups=tuple(
+        replace(g, securities=securities(order)) if g.id == target.id else g for g in before.groups
+    ))
+    verify_write(
+        sdk, lambda: sdk.replace_account_watchlist_group_securities(
+            group_id=target.id, securities=order, timeout=TIMEOUT,
+        ), lambda actual: actual == expected, "情绪核心排序", groups_only=True,
+    )
+    return dict(plan, status="verified")
+
+
 def command_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("login", help="在本地终端扫码登录").add_argument("--input-by", required=True)
-    sub.add_parser("list", help="实时读取全局自选及所有分组").add_argument("--json", action="store_true")
+    list_command = sub.add_parser("list", help="实时读取自选分组，可仅查询分组")
+    list_command.add_argument("--json", action="store_true")
+    list_command.add_argument("--groups-only", action="store_true", help="仅查询分组")
+    list_command.add_argument("--group-name", action="append", default=[], help="按完整组名筛选返回结果，可重复")
     sub.add_parser("check", help="检查独立 SDK 的版本和原生运行库")
+    sort = sub.add_parser("sort-emotion", help="仅按 5、10、20 日涨幅降序排列情绪核心股票")
+    sort.set_defaults(groups_only=True)
+    sort.add_argument("--group-id", type=int, required=True)
+    sort.add_argument("--date", required=True, help="最新已收盘交易日 YYYY-MM-DD")
+    sort.add_argument("--input-by", required=True)
+    sort.add_argument("--confirm", help="本次排序预览返回的确认值")
     for operation, help_text in (
         ("remove-from-group", "从指定分组移出一只证券"),
         ("remove-global", "从全局自选删除一只证券"),
@@ -324,6 +402,9 @@ def command_parser():
         command.add_argument("--input-by", required=True)
         if operation == "remove-from-group":
             command.add_argument("--group-id", type=int, required=True)
+            command.add_argument(
+                "--groups-only", action="store_true", help="预览、确认和回读仅使用分组快照",
+            )
         if operation == "test-removals":
             command.add_argument("--apply", action="store_true", help="执行隔离测试并清理测试数据")
         else:
@@ -331,15 +412,23 @@ def command_parser():
     return parser
 
 
-def list_result(snapshot):
+def list_result(snapshot, group_names):
     timestamp = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
-    return dict(asdict(snapshot), retrieved_at=timestamp)
+    if group_names:
+        groups = tuple(group for group in snapshot.groups if group.name in group_names)
+        snapshot = replace(snapshot, groups=groups)
+    result = dict(asdict(snapshot), retrieved_at=timestamp)
+    if snapshot.watchlist is None:
+        result["scope"] = "groups"
+    return result
 
 
 def run_command(args, sdk):
-    before = read_snapshot(sdk)
+    before = read_snapshot(sdk, groups_only=getattr(args, "groups_only", False))
     if args.command == "list":
-        return list_result(before)
+        return list_result(before, args.group_name)
+    if args.command == "sort-emotion":
+        return sort_emotion(sdk, before, args)
     if args.command == "test-removals":
         return test_removals(sdk, before, args.code, args.input_by, args.apply)
     group_id = getattr(args, "group_id", None)
@@ -352,7 +441,7 @@ def run_command(args, sdk):
     plan.pop("confirm")
     return dict(
         plan, status="verified",
-        in_global_after=Security(args.code) in after.watchlist,
+        in_global_after=after.in_global(args.code),
         group_ids_after=after.group_ids_for(args.code),
     )
 
@@ -437,9 +526,10 @@ def main(argv=None):
         return 2
     if args.command == "list" and not args.json:
         print(f"拉取时间 {result['retrieved_at']}")
-        print(f"全局自选（{len(result['watchlist'])}）")
-        for stock in result["watchlist"]:
-            print(f"  {stock['code']} {stock['name']}".rstrip())
+        if result["watchlist"] is not None:
+            print(f"全局自选（{len(result['watchlist'])}）")
+            for stock in result["watchlist"]:
+                print(f"  {stock['code']} {stock['name']}".rstrip())
         for group in result["groups"]:
             print(f"[{group['id']}] {group['name']}（{len(group['securities'])}）")
             for stock in group["securities"]:

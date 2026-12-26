@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { openInputAudit } from "./huibo_input_audit.mjs";
+import { driveStagingDirectory, openInputAudit } from "./huibo_input_audit.mjs";
 import {
   diagnoseAntigravityFailure,
   isGlobalLlmFailure,
@@ -19,6 +19,7 @@ const HELPER = path.join(WORKFLOW_DIR, "huibo_helper.py");
 const PROJECT_PYTHON = path.join(SCRIPTS_DIR, "project-python");
 const LLM_INPUT_MARKER = ".research-digest-workflow";
 let fatalCleanupDir = null;
+let clearDriveInputs = null;
 let helperEnvOverrides = {};
 let currentInvocationId = "";
 
@@ -42,8 +43,15 @@ async function main() {
   lockRunDirectory(runDir);
   const invocationStartedAt = nowIso();
   const invocationId = newInvocationId(invocationStartedAt);
-  const pdfDir = audited ? path.join(REPO_ROOT, "data/reports/huibo/downloaded", date)
+  const driveFolderId = opts.driveFolderId;
+  if (driveFolderId && opts.cleanupDryRun) throw new Error("drive_staging_requires_cleanup");
+  if (driveFolderId !== undefined && (!audited || typeof driveFolderId !== "string" ||
+      !/^[a-zA-Z0-9_-]+$/.test(driveFolderId))) {
+    throw new Error("drive_folder_requires_download_validation");
+  }
+  let pdfDir = audited ? path.join(REPO_ROOT, "data/reports/huibo/downloaded", date)
     : abs(process.env.HUIBO_REPORT_PDF_DIR || path.join(os.homedir(), "Downloads"));
+  if (driveFolderId) pdfDir = driveStagingDirectory(date, process.env.HUIBO_REPORT_PDF_DIR);
   const rawDir = audited ? pdfDir : abs(opts.rawDir || process.env.HUIBO_RAW_DIR || path.join(REPO_ROOT, "data/reports/huibo/raw"));
   const summaryDir = abs(opts.summaryDir || process.env.HUIBO_SUMMARY_DIR || path.join(REPO_ROOT, "data/reports/huibo/summaries"));
   helperEnvOverrides = {
@@ -120,9 +128,10 @@ async function main() {
     await stage(ctx, "verify_downloads", null, async () => {
       inputAudit = openInputAudit({
         date, invocationId, validationFile: abs(opts.downloadValidation), archiveDir: pdfDir,
-        allowPartial: opts.allowPartialDownloads === true,
+        allowPartial: opts.allowPartialDownloads === true, driveFolderId,
         save: (report) => writeJsonAtomic(artifact("workflow_input_audit.json"), report),
       });
+      if (driveFolderId) clearDriveInputs = inputAudit.clearDriveInputs;
       return {status: "ok", missing_pdf_count: inputAudit.excluded.size};
     });
   }
@@ -344,6 +353,9 @@ async function main() {
 
   await stage(ctx, "cleanup", null, async () => {
     const llmCleanup = cleanupLlmInputDir(llmInputDir, Boolean(opts.cleanupDryRun));
+    const cleanupDrive = clearDriveInputs;
+    clearDriveInputs = null;
+    cleanupDrive?.();
     return runHelper([
       "cleanup",
       ...(!audited ? ["--raw-dir", rawDir] : []),
@@ -1153,6 +1165,11 @@ function shellJoin(parts) {
 }
 
 main().catch((err) => {
+  try {
+    clearDriveInputs?.();
+  } catch (cleanupError) {
+    console.error(`[workflow] cleanup failed: ${cleanupError.message}`);
+  }
   if (fatalCleanupDir) {
     try {
       cleanupLlmInputDir(fatalCleanupDir, false);

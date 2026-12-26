@@ -14,10 +14,10 @@
 
 ```sh
 "$PYTHON" "$QA" register --stage "$RUN/media" \
-  --expect-slot t01=2026-11-27 --expect-slot h01=2026-11-25 --output "$RUN/plan.json" --input-by qq
+  --expect-slot t01=2026-11-27 --expect-slot h01=2026-11-25 --output "$RUN/plan.json" --input-by automation:qq
 # 逐件从 QQ 保存至 register 建好的对应槽位，再运行：
 "$PYTHON" "$QA" inspect --plan "$RUN/plan.json" --scratch "$RUN/scratch" \
-  --output "$RUN/inspection.json" --input-by qq
+  --output "$RUN/inspection.json" --input-by automation:qq
 ```
 
 - 每个预期槽必须恰有一份非零、稳定、非临时的普通文件，拒绝替换槽目录和硬链接别名。工具输出文件名、字节数、SHA-256 和逐件证据；一个槽失败不会吞掉其余结果。退出码 `0` 仅表示机器验收，`4` 表示剩人工目检，`3` 表示有受阻项，`2` 表示命令或输入受阻。
@@ -33,10 +33,10 @@
 
 ```sh
 "$PYTHON" "$QA" baseline --date-dir "$DAY_DIR" --plan "$RUN/plan.json" \
-  --inspection "$RUN/inspection.json" --output "$RUN/before-YYYY-MM-DD.json" --input-by qq
+  --inspection "$RUN/inspection.json" --output "$RUN/before-YYYY-MM-DD.json" --input-by automation:qq
 # 在写入媒体前运行上条。以下两条要在独立初审通过、归档记录和审查记录已落盘后运行。
 "$PYTHON" "$QA" seal --date-dir "$DAY_DIR" --baseline "$RUN/before-YYYY-MM-DD.json" \
-  --archive-record "QQ归档_YYYY-MM-DD.json" --audit-record "QQ独立对抗校验_YYYY-MM-DD.md" --input-by qq
+  --archive-record "QQ归档_YYYY-MM-DD.json" --audit-record "QQ独立对抗校验_YYYY-MM-DD.md" --input-by automation:qq
 "$PYTHON" "$QA" verify --date-dir "$DAY_DIR" --baseline "$RUN/before-YYYY-MM-DD.json"
 ```
 

@@ -127,6 +127,96 @@ def test_group_removal_is_scoped_and_requires_preview():
     assert result["group_ids_after"] == (9,)
 
 
+@pytest.fixture
+def groups_only_sdk(monkeypatch):
+    sdk = FakeSDK()
+
+    def unavailable(**_):
+        pytest.fail("分组模式不应调用全局自选接口")
+
+    monkeypatch.setattr(sdk, "get_account_watchlist", unavailable)
+    return sdk
+
+
+def test_groups_only_lists_exact_requested_names(groups_only_sdk):
+    query = args("list", "--groups-only", "--group-name", "空组", "--group-name", "观察", "--group-name", "核")
+    result = cli.run_command(query, groups_only_sdk)
+
+    assert result["scope"] == "groups"
+    assert result["watchlist"] is None
+    assert [(g["id"], g["name"]) for g in result["groups"]] == [(7, "观察"), (20, "空组")]
+    assert [s["code"] for s in result["groups"][0]["securities"]] == [FIRST, SECOND]
+    assert groups_only_sdk.calls == []
+
+
+def test_groups_only_preview_confirm_and_readback(groups_only_sdk):
+    operation = ("remove-from-group", "--groups-only", "--group-id", "7", "--code", FIRST, "--input-by", "USER")
+    preview = cli.run_command(args(*operation), groups_only_sdk)
+    assert preview["scope"] == "groups"
+    assert preview["status"] == "preview"
+    assert preview["in_global_watchlist"] is None
+    assert preview["current_groups"] == [{"id": 7, "name": "观察"}, {"id": 9, "name": "核心"}]
+    assert groups_only_sdk.calls == []
+
+    receipt = cli.run_command(args(*operation, "--confirm", preview["confirm"]), groups_only_sdk)
+    assert receipt["status"] == "verified"
+    assert receipt["scope"] == "groups"
+    assert receipt["in_global_after"] is None
+    assert receipt["group_ids_after"] == (9,)
+    assert groups_only_sdk.stocks == [FIRST, SECOND]
+    assert groups_only_sdk.calls == [("group-remove", 7, [FIRST])]
+
+
+def test_groups_only_preview_lapses_when_group_order_changes(groups_only_sdk):
+    operation = ("remove-from-group", "--groups-only", "--group-id", "7", "--code", FIRST, "--input-by", "USER")
+    preview = cli.run_command(args(*operation), groups_only_sdk)
+    groups_only_sdk.groups[7][1].reverse()
+    with pytest.raises(cli.WatchlistError, match="重新预览"):
+        cli.run_command(args(*operation, "--confirm", preview["confirm"]), groups_only_sdk)
+    assert groups_only_sdk.calls == []
+
+
+def test_groups_only_rejects_duplicate_target_name(groups_only_sdk):
+    groups_only_sdk.groups[20] = ("观察", [])
+    operation = ("remove-from-group", "--groups-only", "--group-id", "7", "--code", FIRST, "--input-by", "USER")
+    with pytest.raises(cli.WatchlistError, match="目标分组名称不唯一"):
+        cli.run_command(args(*operation), groups_only_sdk)
+    assert groups_only_sdk.calls == []
+
+
+def test_normal_and_groups_only_confirmation_values_are_not_interchangeable():
+    sdk = FakeSDK()
+    operation = ("remove-from-group", "--group-id", "7", "--code", FIRST, "--input-by", "USER")
+    preview = cli.run_command(args(*operation), sdk)
+    with pytest.raises(cli.WatchlistError, match="重新预览"):
+        cli.run_command(args(*operation, "--groups-only", "--confirm", preview["confirm"]), sdk)
+    assert sdk.calls == []
+
+
+def test_groups_only_does_not_certify_unexpected_group_changes(groups_only_sdk, monkeypatch):
+    sdk = groups_only_sdk
+    operation = ("remove-from-group", "--groups-only", "--group-id", "7", "--code", FIRST, "--input-by", "USER")
+    preview = cli.run_command(args(*operation), sdk)
+    remove = sdk.remove_account_watchlist_group_securities
+
+    def inconsistent_readback(**kwargs):
+        remove(**kwargs)
+        sdk.groups[9][1].clear()
+        raise TimeoutError
+
+    monkeypatch.setattr(sdk, "remove_account_watchlist_group_securities", inconsistent_readback)
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    with pytest.raises(cli.WatchlistError, match="远端结果未能核验"):
+        cli.run_command(args(*operation, "--confirm", preview["confirm"]), sdk)
+    assert sdk.calls == [("group-remove", 7, [FIRST])]
+
+
+def test_global_removal_rejects_groups_only_option():
+    with pytest.raises(SystemExit) as exc:
+        args("remove-global", "--groups-only", "--code", FIRST, "--input-by", "USER")
+    assert exc.value.code == 2
+
+
 def test_changed_membership_invalidates_old_preview():
     sdk = FakeSDK()
     operation = ("remove-global", "--code", FIRST, "--input-by", "USER")
@@ -261,3 +351,157 @@ def test_session_permissions_and_noninteractive_handling(tmp_path, monkeypatch):
     with pytest.raises(cli.WatchlistError, match="会话已失效"):
         cli.with_account(args("list"))
     assert sdk.calls == []
+
+
+@pytest.mark.parametrize("bad", ["status", "count", "id", "truncated"])
+def test_group_only_rejects_inconsistent_source(groups_only_sdk, monkeypatch, bad):
+    sdk = groups_only_sdk
+    snapshot = sdk.get_account_watchlist_groups(timeout=1)
+    metadata = snapshot.attrs["thsdk"]["metadata"]
+    if bad == "status":
+        metadata["status_code"] = 1
+    elif bad == "count":
+        metadata["count"] += 1
+    elif bad == "id":
+        snapshot.rows[0].update(id=7, group_id=8)
+    else:
+        snapshot.index.pop()
+    monkeypatch.setattr(sdk, "get_account_watchlist_groups", lambda **_: snapshot)
+    with pytest.raises(cli.WatchlistError):
+        cli.run_command(args("remove-from-group", "--groups-only", "--group-id", "7",
+                             "--code", FIRST, "--input-by", "USER"), sdk)
+    assert sdk.calls == []
+
+
+SORT = ("sort-emotion", "--date", "2026-12-11", "--group-id", "9", "--input-by", "USER")
+
+
+@pytest.fixture
+def emotion_sdk(groups_only_sdk, monkeypatch):
+    sdk = groups_only_sdk
+    sdk.groups[9] = ("情绪核心", [FIRST, SECOND])
+    def write(*, group_id, securities, timeout):
+        sdk.calls.append((group_id, list(securities)))
+        sdk.groups[group_id][1][:] = securities
+    sdk.replace_account_watchlist_group_securities = write
+    monkeypatch.setattr(cli, "emotion_ranking", lambda day, codes: {
+        "dates": ["20261211", "20261204", "20261127", "20261113"],
+        "ranking": [{"code": SECOND}, {"code": FIRST}],
+    })
+    return sdk
+
+
+def test_emotion_only_verified_and_idempotent(emotion_sdk):
+    sdk = emotion_sdk
+    preview = cli.run_command(args(*SORT), sdk)
+    assert preview["status"] == "preview" and sdk.calls == []
+    assert preview["before"] == [FIRST, SECOND] and preview["after"] == [SECOND, FIRST]
+    result = cli.run_command(args(*SORT, "--confirm", preview["confirm"]), sdk)
+    assert result["status"] == "verified" and "confirm" not in result
+    assert cli.run_command(args(*SORT), sdk)["status"] == "unchanged"
+    assert sdk.calls == [(9, [SECOND, FIRST])]
+    assert list(sdk.groups) == [7, 9, 20] and sdk.groups[7][1] == sdk.stocks == [FIRST, SECOND]
+
+
+@pytest.mark.parametrize("change", ["move", "wrong", "duplicate", "new", "replace", "date", "operator"])
+def test_emotion_stale_or_invalid_plan_rejected(emotion_sdk, change):
+    sdk = emotion_sdk
+    token = cli.run_command(args(*SORT), sdk)["confirm"]
+    command = args(*SORT, "--confirm", token)
+    if change == "move":
+        sdk.groups[7] = sdk.groups.pop(7)
+    elif change == "wrong":
+        command.group_id = 7
+    elif change == "duplicate":
+        sdk.groups[20] = ("情绪核心", [])
+    elif change == "new":
+        sdk.groups[9][1].append(TEST_CODE)
+    elif change == "replace":
+        sdk.groups[9][1][0] = TEST_CODE
+    elif change == "date":
+        command.date = "2026-12-10"
+    else:
+        command.input_by = "other"
+    with pytest.raises(cli.WatchlistError):
+        cli.run_command(command, sdk)
+    assert not sdk.calls
+
+
+@pytest.mark.parametrize("unchanged", [True, False])
+def test_emotion_drift_during_market_request(emotion_sdk, monkeypatch, unchanged):
+    if unchanged:
+        emotion_sdk.groups[9][1].reverse()
+        command = args(*SORT)
+    else:
+        token = cli.run_command(args(*SORT), emotion_sdk)["confirm"]
+        command = args(*SORT, "--confirm", token)
+    original = cli.emotion_ranking
+    def drift(day, codes):
+        emotion_sdk.groups[9][1].append(TEST_CODE)
+        return original(day, codes)
+    monkeypatch.setattr(cli, "emotion_ranking", drift)
+    with pytest.raises(cli.WatchlistError, match="名单变化"):
+        cli.run_command(command, emotion_sdk)
+    assert not emotion_sdk.calls
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "not_saved", "other_group"])
+def test_emotion_ambiguous_write_never_replayed(emotion_sdk, outcome, monkeypatch):
+    sdk = emotion_sdk
+    token = cli.run_command(args(*SORT), sdk)["confirm"]
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    original = sdk.replace_account_watchlist_group_securities
+    def write(**kwargs):
+        original(**kwargs)
+        if outcome == "timeout":
+            raise TimeoutError()
+        sdk.groups[9 if outcome == "not_saved" else 7][1].reverse()
+    sdk.replace_account_watchlist_group_securities = write
+    command = args(*SORT, "--confirm", token)
+    if outcome == "timeout":
+        assert cli.run_command(command, sdk)["status"] == "verified"
+    else:
+        with pytest.raises(cli.WatchlistError, match="远端结果未能核验"):
+            cli.run_command(command, sdk)
+    assert len(sdk.calls) == 1
+
+
+def test_emotion_adjusted_stable_ties_and_fixed_bond():
+    from tools.ths_emotion_rank import rank
+    days = ["20261211", "20261204", "20261127", "20261113"]
+    names, quotes, factors, codes = {}, [], [], []
+    for i, values in enumerate([(10, 10, 10, 10), (10, 10, 9, 10), (10, 10, 9, 9),
+                                (10, 10, 9, 9), (5, 9, 20, 20)]):
+        symbol = f"60000{i}.SH"
+        names[symbol] = str(i)
+        codes.append(f"USHA60000{i}")
+        for j, value in enumerate(values):
+            key = dict(ts_code=symbol, trade_date=days[j])
+            quotes.append(dict(key, close=value, vol=10))
+            factors.append(dict(key, adj_factor=2 if i == 4 and j == 0 else 1))
+    rows = rank([codes[0], "USHD111012", *codes[1:]], days, names, quotes, factors)
+    assert [r["code"] for r in rows] == [codes[4], "USHD111012", codes[2], codes[3], codes[1], codes[0]]
+    assert rows[0]["pct_5_10_20"] == [11.111111, -50, -50]
+    with pytest.raises(KeyError):
+        rank(codes, days, names, quotes, factors[:-1])
+    with pytest.raises(ValueError):
+        rank(codes, days, names, quotes + quotes[:1], factors)
+    quotes[0]["vol"] = 0
+    with pytest.raises(ValueError):
+        rank(codes, days, names, quotes, factors)
+
+
+def test_emotion_calendar_open_days_only():
+    from datetime import date, datetime, timedelta
+    from tools.ths_emotion_rank import anchors
+    now = datetime(2026, 12, 13, 19)
+    dates = [now.date() - timedelta(days=i) for i in range(71)]
+    rows = [{"cal_date": d.strftime("%Y%m%d"), "is_open": int(d.weekday() < 5)} for d in dates]
+    pro = SimpleNamespace(trade_cal=lambda **kwargs: Frame(rows))
+    day = date(2026, 12, 11)
+    assert anchors(pro, day, now) == ["20261211", "20261204", "20261127", "20261113"]
+    with pytest.raises(ValueError):
+        anchors(pro, day - timedelta(days=1), now)
+    rows.pop()
+    with pytest.raises(ValueError):
+        anchors(pro, day, now)
