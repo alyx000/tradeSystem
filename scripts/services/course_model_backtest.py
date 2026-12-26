@@ -6,6 +6,7 @@ from typing import Any
 
 from utils.course_models import (
     DEFAULT_DIF_LOOKBACK,
+    FIRST_WAVE_PARAMS,
     DEFAULT_MA_WINDOWS,
     DEFAULT_MAX_CONC_70,
     DEFAULT_MAX_DROP_20CM,
@@ -265,7 +266,7 @@ def backtest_macd_cyq_limit_up(
             "t1_date": t1_day,
             "t2_date": t2_day,
             "status": rep["status"],
-            "hit_count": len(rep["hits"]) if rep["status"] != "source_failed" else None,
+            "hit_count": rep["summary"].get("hit_count"),
             "error": rep.get("error"),
             "error_count": len(rep.get("errors") or []),
         })
@@ -277,6 +278,7 @@ def backtest_macd_cyq_limit_up(
     return {
         **_coverage(day_reports, 2 * len(samples) - n1 - n2),
         "schema": "course-model-backtest-macd-cyq-v1",
+        "params": {"first_wave": dict(FIRST_WAVE_PARAMS), "dif_lookback": dif_lookback},
         "model": "macd-cyq",
         "window": {
             "start_signal_date": open_days[0],

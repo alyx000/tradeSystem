@@ -43,6 +43,11 @@ if [ "$MODE" = pre ]; then
     ./scripts/project-python scripts/tools/theme_intraday_breadth.py --date "$trade_date" --freeze --save --input-by launchd || echo "[pre] 题材名单暂缺"
     pre_status=0
     ./scripts/project-python scripts/main.py pre --date "$trade_date" || pre_status=$?
+    # 前夜已封存时只复核原名单。失败不改变原盘前任务状态。
+    ./scripts/project-python scripts/tools/course_0408_auction.py prepare --date "$trade_date" --save --input-by launchd --no-push \
+        || echo "[pre] 0408 事前样本存在缺口，详见本地回执"
+    ./scripts/project-python -B scripts/tools/course_0408_monitor.py prepare --date "$trade_date" --save --input-by launchd --no-push \
+        || echo "[pre] 0408 四模式存在缺口，详见本地回执"
     wait_risk
     exit "$pre_status"
 fi

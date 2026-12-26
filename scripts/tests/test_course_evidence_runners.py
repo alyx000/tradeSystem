@@ -40,7 +40,8 @@ def run_entry(tmp_path, entry, clock, exits, *, args=(), concurrent=False):
     tools = tmp_path / "scripts/tools"
     tools.mkdir(parents=True)
     install_project_python(tools.parent)
-    for name in (*STEPS, "course_opening_auction","course_board_events","theme_intraday_breadth"):
+    for name in (*STEPS, "course_opening_auction","course_board_events","theme_intraday_breadth",
+                 "course_0408_auction", "opening_large_bearish", "course_0408_monitor"):
         (tools / (name + ".py")).write_text(STUB)
     (tools.parent / "main.py").write_text(STUB)
     invocations = tmp_path / "invocations"
@@ -93,8 +94,21 @@ def test_macro_replay_uses_completed_weekday_archive(tmp_path, clock, args, exit
 
 
 def test_opening_auction_only_runs_in_first_intraday_slot(tmp_path):
-    result, calls = run_entry(tmp_path, "intraday-events-runner.sh", "2026-11-27 5 09 42", {})
-    assert result == 0 and set(calls) == set(STEPS) | {"course_board_events","theme_intraday_breadth"}
+    result, calls = run_entry(tmp_path, "intraday-events-runner.sh", "2026-11-27 5 09 42",
+                              {"course_0408_auction": 2})
+    assert result == 0 and set(calls) == set(STEPS) | {"course_board_events","theme_intraday_breadth",
+                                                        "course_0408_auction","opening_large_bearish","course_0408_monitor"}
+    assert calls["course_0408_monitor"] == ["intraday","--date","2026-11-27","--slot","09:42",
+                                           "--save","--input-by","launchd","--no-push","--astra"]
+    assert calls["course_0408_auction"] == ["morning","--date","2026-11-27","--save","--input-by","launchd","--no-push"]
+    assert "--push" in calls["opening_large_bearish"]
+
+
+def test_later_monitor_has_no_paid_call_and_no_push(tmp_path):
+    status,calls=run_entry(tmp_path,"intraday-events-runner.sh","2026-11-27 5 10 04",{"course_0408_monitor":2})
+    assert status==0
+    assert calls["course_0408_monitor"]==["intraday","--date","2026-11-27","--slot","10:02",
+                                          "--save","--input-by","launchd","--no-push"]
 
 @pytest.mark.parametrize("minute",["15","20","21","24"])
 def test_auction_process_slots_run_only_preopen_collectors(tmp_path, minute):

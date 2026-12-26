@@ -121,7 +121,8 @@ def _make_cal_db(tmp_path):
     return db
 
 
-def test_course_opening_auction_hithink_fills_bj_and_corroborates_sh(tmp_path):
+@pytest.mark.parametrize("reference_from_daily", [False, True])
+def test_course_opening_auction_hithink_fills_bj_and_corroborates_sh(tmp_path, reference_from_daily):
     day = "2026-12-11"
     sh_code = "688797.SH"
     bj_code = "920185.BJ"
@@ -161,7 +162,7 @@ def test_course_opening_auction_hithink_fills_bj_and_corroborates_sh(tmp_path):
                     "auction_price": 16.18,
                     "auction_volume": 202.0,
                     "auction_amount": 326836.0,
-                    "pre_close_price": 16.41,
+                    "pre_close_price": None if reference_from_daily else 16.41,
                     "auction_unmatched": -152.08,
                     "auction_turnover_pct": 0.0018,
                 },
@@ -176,7 +177,7 @@ def test_course_opening_auction_hithink_fills_bj_and_corroborates_sh(tmp_path):
         now=now,
         build_selection=build_roster,
         query=primary_query,
-        load_references=lambda *a: {},
+        load_references=lambda *a: {bj_code: {"open": 16.18, "pre_close": 16.41}} if reference_from_daily else {},
         hithink_query=ht_query,
     )
     assert res["status"] == "complete"
@@ -186,12 +187,15 @@ def test_course_opening_auction_hithink_fills_bj_and_corroborates_sh(tmp_path):
     # BJ filled via Hithink
     bj_obs = res["observations"][bj_code]
     assert bj_obs["source"] == coa.HITHINK_SOURCE
+    assert bj_obs["pre_close"] == 16.41
+    assert bj_obs["pre_close_source"] == ("tushare:daily" if reference_from_daily else coa.HITHINK_SOURCE)
     assert bj_obs["volume_shares"] == 20200
     assert bj_obs["amount_cny"] == 326836.0
     assert bj_obs["hithink_metrics"]["auction_unmatched"] == -152.08
     # SH corroborated without mutating original observation
     sh_obs = res["observations"][sh_code]
     assert sh_obs["source"] == coa.SOURCE
+    assert sh_obs["pre_close_source"] == coa.SOURCE
     assert sh_obs["hithink_corroboration"]["consistent"] is True
     assert sh_obs["hithink_corroboration"]["auction_unmatched"] == 69.25
 

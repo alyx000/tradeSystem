@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing, nullcontext
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -568,6 +568,9 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                                 try:
                                     ht_row, ht_extra = _hithink_item_to_row(ht_by_code[code], day)
                                     item = observation(ht_row, day, refs.get(code))
+                                    # 使用同花顺原字段时同步标注昨收来源，保留同日日线补充的来源。
+                                    if item["pre_close_source"] == SOURCE:
+                                        item["pre_close_source"] = HITHINK_SOURCE
                                     item.update(
                                         source=HITHINK_SOURCE,
                                         acquired_at=ht_received.isoformat(),
@@ -626,6 +629,10 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                             core_observed=len(cores & facts.keys()), previous_limit_up_in_theme_observed=len(cohort & facts.keys()),
                             observed=len(facts), return_reference_available=sum(v["pre_close"] is not None for v in facts.values()),
                             independent_daily_reference=len(refs))
+            if roster.get("weak_0408"):
+                weak = {m["code"] for m in members if m.get("weak_0408")}
+                coverage.update(weak_0408_expected=roster["weak_0408"]["count"],
+                                weak_0408_observed=len(weak & facts.keys()) if roster["weak_0408"]["count"] is not None else None)
             status = ("complete" if codes and len(facts)==len(codes) and not problems and not gaps else
                       "partial" if facts else "source_failed")
             result = dict(schema=SCHEMA, trade_date=day, status=status, input_by=input_by, captured_at=clock.isoformat(),
@@ -636,6 +643,9 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
                 conflicting = {}
                 for code, block in process.items():
                     main, tick = facts.get(code), block.get('trade')
+                    if block.get("amount_conflict"):
+                        conflicting[code] = "同日腾讯量额旁证与实成交冲突"
+                        continue
                     if not main or not tick or main.get('source') != SOURCE:
                         continue
                     check = block.get('amount_check')
@@ -686,11 +696,15 @@ def capture(day, input_by, *, dry_run=False, root=ROOT, db_path=None, now=None,
 def live_process(day, slot, actor, *, root=ROOT, now=None, loader=None):
     """按既有任务的四个竞价时槽保存当时真实收到的记录；晚到另列。"""
     from services.course_auction_ticks import collect
+    from services.course_0408_auction import merge
+    from services.course_0408_observe import _slot
+    from time import sleep
     from services.intraday_events.limit_down_book import _read as signed, _write as save
     if slot not in ('09:15','09:20','09:21','09:24') or not actor.strip():
         raise ValueError("无效竞价时槽或请求者")
     clock = now or datetime.now(data.TZ)
     start = datetime.fromisoformat(day+'T'+slot+':00+08:00')
+    deadline = start + timedelta(seconds=55)
     if not 0 <= (clock-start).total_seconds() < 60:
         return dict(status='skipped', trade_date=day, gaps=['非当前竞价分钟'])
     with closing(get_readonly_connection()) as conn:
@@ -702,32 +716,69 @@ def live_process(day, slot, actor, *, root=ROOT, now=None, loader=None):
         with store.lock(folder,'selection'):
             stored = signed(roster_path,day)
             roster = stored['selection'] if stored else select(conn,day,cal)
+            if not stored and cal.get("previous"):
+                roster = merge(Path(root).parent, roster, day, cal["previous"])
+            if roster.get('sha256') != data.digest({k:v for k,v in roster.items() if k!='sha256'}):
+                raise data.EvidenceError("竞价名单摘要冲突")
             if not stored and roster['members']:
                 save(roster_path,dict(trade_date=day,input_by=actor,selection=roster))
         path = folder/(slot.replace(':','')+'.json')
         with store.lock(folder,slot):
             existing = signed(path,day)
-            if existing and existing['status'] == 'complete':
+            if existing and (existing['selection_sha256'] != roster['sha256'] or existing['slot'] != slot):
+                raise data.EvidenceError("已保存时槽与名单不一致")
+            if existing and (existing['status'] == 'complete' or len(existing.get('attempts', [])) >= 2):
                 return summary(existing)
             codes = {m['code'] for m in roster['members']}
             observations = dict(existing.get('observations',{}))
-            gaps = {}
-            for code, row in (loader or collect)(day,codes-observations.keys(),process_only=True).items():
-                if not row.get('received_at') or row.get('trade_date') != day or row.get('code') != code:
-                    gaps[code]='无同日回执'
-                    continue
-                received = datetime.fromisoformat(row['received_at']).astimezone(data.TZ)
-                if not 0 <= (received-start).total_seconds() < 60:
-                    gaps[code]='收到时已超过本分钟'
-                    continue
-                points = [p for p in row['points'] if p['time'][:5] == slot and p['time'] <= received.strftime('%H:%M:%S')]
-                if points:
-                    observations[code] = dict(points=points, received_at=row['received_at'], host=row['host'])
-                else:
-                    gaps[code]='未取得本分钟内可核验的竞价报价'
-            item = dict(schema='auction-process-live-v1',trade_date=day,slot=slot,input_by=actor,
-                        status='complete' if codes and len(observations)==len(codes) else 'partial' if observations else 'source_failed',
-                        selection_sha256=roster['sha256'], observations=observations, gaps=gaps,
-                        coverage=dict(expected=len(codes),observed=len(observations)))
-            save(path,item)
-            return summary(item)
+            attempts = list(existing.get('attempts', []))
+            item = existing
+            while len(attempts) < 2:
+                missing = codes - observations.keys()
+                elapsed = ((now or datetime.now(data.TZ)) - start).total_seconds()
+                if attempts and (not missing or elapsed >= 45):
+                    break
+                if attempts and now is None and elapsed < 12:
+                    sleep(12 - elapsed)
+                requested = now or datetime.now(data.TZ)
+                if not start <= requested < deadline:
+                    break
+                try:
+                    if loader is not None:
+                        received_rows = loader(day, missing, process_only=True) if missing else {}
+                    else:
+                        received_rows = collect(day, missing, process_only=True, deadline=deadline) if missing else {}
+                except (*ERRORS, RuntimeError):
+                    received_rows = {}
+                gaps = {}
+                for code in sorted(missing):
+                    try:
+                        row = received_rows[code]
+                        if row['trade_date'] != day or row['code'] != code:
+                            raise ValueError()
+                        stamp = datetime.fromisoformat(row['received_at'])
+                        if not stamp.tzinfo:
+                            raise ValueError()
+                        received = stamp.astimezone(data.TZ)
+                        if received < requested:
+                            gaps[code] = '回执早于本次请求'
+                            continue
+                        if not 0 <= (received-start).total_seconds() < 60:
+                            gaps[code] = '收到时已超过本分钟'
+                            continue
+                        points = [p for p in row['points'] if p['time'][:5] == slot and p['time'] <= received.strftime('%H:%M:%S')]
+                        if points:
+                            sample = dict(points=points, received_at=row['received_at'], host=row['host'])
+                            _slot(sample, day, slot, received)
+                            observations[code] = sample
+                        else:
+                            gaps[code] = '未取得本分钟内可核验的竞价报价'
+                    except (*ERRORS, AttributeError, IndexError):
+                        gaps[code] = '无有效同日回执'
+                attempts.append(dict(requested_at=requested.isoformat(), codes=sorted(missing), gaps=gaps))
+                item = dict(schema='auction-process-live-v1',trade_date=day,slot=slot,input_by=actor,
+                            status='complete' if codes and len(observations)==len(codes) else 'partial' if observations else 'source_failed',
+                            selection_sha256=roster['sha256'], observations=observations, gaps=gaps, attempts=attempts,
+                            coverage=dict(expected=len(codes),observed=len(observations)))
+                save(path,item)
+            return summary(item or dict(trade_date=day,status='skipped',gaps=['超过竞价时槽']))

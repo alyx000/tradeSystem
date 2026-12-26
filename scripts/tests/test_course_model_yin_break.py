@@ -455,10 +455,11 @@ def test_thresholds_do_not_round_up():
     assert result["t1"]["high_pct"] == pytest.approx(2.996)
 
 
-def test_volume_split_doji_and_tradable():
-    """核对跨除权量能、回踩和行情校验。"""
+def test_codex_review_regressions_volume_split_doji_macd_and_tradable():
+    """针对 Codex 审查 S2/S3/S4/S7/M2/M4/M5/M6/M7 的核心回归单测。"""
     from services.course_model_scanner import _quotes_by_code, _streak
     from services.course_model_yin_break import simulate_tradable_exit, simulate_yin_break_window
+    from utils.course_models import evaluate_20cm_amplitude, macd_dif_breakout
 
     # 1) S4: 10 送 10 除权（原始 vol 翻倍但换手率未变）-> 不得误判放量入池或放量突破
     prev = dict(open=11, high=11, low=11, close=11, pre_close=10, vol=100)
@@ -494,6 +495,13 @@ def test_volume_split_doji_and_tradable():
         gap_up_no_pullback, yin_high=12.0, yin_close=11.0, breakout_vol=20000, breakout_close=12.5,
     )
     assert ev_gap["passed"] is False and ev_gap["pulled_back"] is False
+
+    # 3) M5: MACD lookback=120 必须预留暖机段，121 根不足必须返回 insufficient
+    assert macd_dif_breakout([10.0] * 120 + [11.0], lookback=120)["state"] == "insufficient"
+    assert macd_dif_breakout([10.0] * 180 + [11.0], lookback=120)["state"] == "ok"
+
+    # 4) M6: 模式二跌停下限守卫（昨收 10 最低 1 异常价判 invalid）
+    assert evaluate_20cm_amplitude({"pre_close": 10.0, "high": 10.3, "low": 1.0, "price": 10.1})["state"] == "invalid"
 
     # 5) M4: _quotes_by_code 交叉代码冲突同时隔离双方；_streak 拒绝 bool
     qm = _quotes_by_code([
@@ -630,6 +638,142 @@ def test_codex_round2_regressions_t4_exit_incomplete_turnover_and_invariants():
     assert all(f"t{h}" in fwd6 for h in (1, 2, 3, 4, 5))
 
 
+def test_codex_round3_yearly_validation_and_suspended_compact_cache():
+    """针对第三轮复审严重 1~4 及精简缓存停牌识别、布尔 breakout_close 的专项单测。"""
+    from services.course_model_yearly import _check_tradable_invariants, run_yearly_validation
+    from services.course_model_yin_break import _MarketDayCache, _forward_qfq_outcomes
+
+    # 1) B1: breakout_close=True (bool) 必须拒绝
+    doji = {"open": 12.2, "high": 12.4, "low": 12.0, "close": 12.15, "vol": 12000}
+    assert evaluate_yin_pullback_doji(doji, yin_high=12.0, yin_close=11.0, breakout_vol=25000, breakout_close=True)["state"] == "invalid"
+
+    # 2) 中等3: 精简缓存后当日 daily map 为空字典 {} 时，仍须识别已核实全天停牌
+    days4 = ["2026-06-08", "2026-06-09", "2026-06-10", "2026-06-11"]
+    bar_ok = dict(ts_code="600111.SH", open=10, high=10.5, low=9.8, close=10.2, pre_close=10, vol=1000)
+    tp_s = _MockYinProvider(
+        limit_up={},
+        daily={days4[0]: [bar_ok], days4[1]: [bar_ok], days4[2]: [bar_ok], days4[3]: [bar_ok]},
+        mv={},
+        adj={d: [dict(ts_code="600111.SH", adj_factor=1.0)] for d in days4},
+    )
+    tp_s.get_suspend_list = lambda d: DataResult(
+        data=[dict(ts_code="600111.SH", trade_date=d, suspend_type="S", suspend_timing=None)] if d == days4[2] else [],
+        source="mock:suspend_d",
+    )
+    cache_s = _MarketDayCache(tp_s)
+    cache_s._daily[days4[2]] = {}  # 模拟 retain_outcomes_only 精简为空字典
+    fwd_s = _forward_qfq_outcomes(cache_s, days4, "600111.SH", 0, 10.0, 1.0)
+    assert fwd_s["suspended_days"] == [2]
+    assert 2 not in fwd_s["missing_days"]
+
+    # 3) 严重4: warmup_macd=0 等非法参数必须直接 ValueError，彻底封死负下标前视
+    with pytest.raises(ValueError):
+        run_yearly_validation(tp_s, end_date="2026-06-15", days=1, warmup_macd=0)
+    with pytest.raises(ValueError):
+        run_yearly_validation(tp_s, end_date="2026-06-15", days=1, warmup_macd=60)
+
+    # 4) 严重3: 空来源/空记录/缺少 exitable_max_high / 缺日无标记顺延时，不变量自检必须 False
+    assert _check_tradable_invariants([], has_valid_sources=False)["all_passed"] is False
+    assert _check_tradable_invariants([], has_valid_sources=True)["all_passed"] is False
+    bad_rec = {
+        "forward": {"covered_days": [1, 3], "missing_days": [2]},
+        "tradable": {"status": "filled_and_exited", "exit_day": "t3", "net_close_pct_raw": 1.0, "exitable_max_high_pct_raw": None},
+    }
+    inv_bad = _check_tradable_invariants([bad_rec], has_valid_sources=True)
+    assert inv_bad["all_passed"] is False
+    assert inv_bad["missing_exitable_high_violations"] == 1
+    assert inv_bad["unmarked_gap_roll_violations"] == 1
+
+    # 5) 严重3: 全源失败时 run_yearly_validation 返回 status="source_failed" 且 invariants.all_passed=False
+    class _EmptyProvider:
+        def get_trade_calendar(self, d):
+            return DataResult(data=_build_full_year_calendar(date.fromisoformat(d).year), source="mock")
+        def get_market_daily_quotes(self, d):
+            return DataResult(data=None, source="mock", error="down")
+        def get_limit_up_list(self, d):
+            return DataResult(data=None, source="mock", error="down")
+        def get_daily_basic(self, d):
+            return DataResult(data=None, source="mock", error="down")
+        def get_adj_factor(self, d):
+            return DataResult(data=None, source="mock", error="down")
+        def get_stock_limit_prices(self, d):
+            return DataResult(data=None, source="mock", error="down")
+
+    fail_res = run_yearly_validation(_EmptyProvider(), end_date="2026-10-15", days=2, warmup_macd=140, watch_days=5)
+    assert fail_res["status"] == "source_failed"
+    assert fail_res["invariants"]["all_passed"] is False
+    assert fail_res["m1_meta"]["hits"] is None
+    assert fail_res["m2_meta"]["hits"] is None
+    assert fail_res["m2_meta"]["missing_days"] == 2
+    assert len(fail_res["open_days"]) == 147
+    assert len(fail_res["day_coverage"]) == 147
+
+    # 6) 严重1 & 严重2: 年度模式一绝不压缩历史缺口日；年度模式二严格按真实 down_limit 拒收跌破跌停价的坏行
+    cal_rows = _build_full_year_calendar(2026)
+    open_list = [f"{r['cal_date'][:4]}-{r['cal_date'][4:6]}-{r['cal_date'][6:]}" for r in cal_rows if r["is_open"]]
+    # 取 147 个连续开放日，warmup=140, days=2, tail=5
+    seq = open_list[:147]
+    sig_day = seq[140]
+    prev_day = seq[139]
+    gap_day = seq[80]  # 历史窗口中某天缺因子 -> 必须隔离，绝不压缩！
+
+    class _StrictYearlyProvider:
+        def get_trade_calendar(self, d):
+            return DataResult(data=_build_full_year_calendar(date.fromisoformat(d).year), source="mock")
+        def get_market_daily_quotes(self, d):
+            rows = [
+                # 600111 模拟模式一涨停股
+                dict(ts_code="600111.SH", trade_date=d.replace("-", ""), open=10, high=11, low=9.9, close=11 if d == sig_day else 10, pre_close=10, vol=10000),
+                # 300100 模拟模式二 20cm 昨日非一字涨停 + 今日最低 11.0 低于真实跌停价 11.50
+                dict(ts_code="300100.SZ", trade_date=d.replace("-", ""), open=10.5 if d == prev_day else 12.0,
+                     high=12.0 if d == prev_day else 12.6, low=10.4 if d == prev_day else 11.0,
+                     close=12.0 if d == prev_day else 12.1, pre_close=10.0 if d == prev_day else 12.0, vol=10000),
+            ]
+            return DataResult(data=rows, source="mock")
+        def get_limit_up_list(self, d):
+            if d == prev_day:
+                return DataResult(data={"trade_date": d, "count": 1, "stocks": [dict(code="300100.SZ", name="测试20cm", close=12.0, limit_times=1)]}, source="mock")
+            if d == sig_day:
+                return DataResult(data={"trade_date": d, "count": 1, "stocks": [dict(code="600111.SH", name="测试10cm", close=11.0, limit_times=1)]}, source="mock")
+            return DataResult(data={"trade_date": d, "count": 0, "stocks": []}, source="mock")
+        def get_daily_basic(self, d):
+            rows = [
+                dict(ts_code="600111.SH", trade_date=d.replace("-", ""), total_mv=500000, turnover_rate_f=5.0, turnover_rate=4.0),
+                dict(ts_code="300100.SZ", trade_date=d.replace("-", ""), total_mv=500000, turnover_rate_f=5.0, turnover_rate=4.0),
+            ]
+            return DataResult(data=rows, source="mock")
+        def get_adj_factor(self, d):
+            if d == gap_day:
+                return DataResult(data=None, source="mock", error="gap")
+            rows = [
+                dict(ts_code="600111.SH", trade_date=d.replace("-", ""), adj_factor=1.0),
+                dict(ts_code="300100.SZ", trade_date=d.replace("-", ""), adj_factor=1.0),
+            ]
+            return DataResult(data=rows, source="mock")
+        def get_stock_limit_prices(self, d):
+            rows = [
+                dict(ts_code="300100.SZ", trade_date=d.replace("-", ""), up_limit=14.40, down_limit=11.50),
+                dict(ts_code="600111.SH", trade_date=d.replace("-", ""), up_limit=11.00, down_limit=9.00),
+            ]
+            return DataResult(data=rows, source="mock")
+
+    strict_res = run_yearly_validation(_StrictYearlyProvider(), end_date=seq[-1], days=2, warmup_macd=140, watch_days=5)
+    assert strict_res["m1_meta"]["window_incomplete_excluded"] == 1
+    assert strict_res["m1_meta"]["hits"] is None  # 全部缺口不能报零命中
+    assert strict_res["m2_meta"]["excluded_invalid_quote"] == 1
+    assert strict_res["m2_meta"]["hits"] is None  # 严格按真实 down_limit=11.50 拒绝最低价 11.00
+    assert strict_res["status"] == "partial"
+
+    class MissingFloor(_StrictYearlyProvider):
+        def get_stock_limit_prices(self, d):
+            result = super().get_stock_limit_prices(d)
+            result.data[0].pop("down_limit")
+            return result
+
+    gap = run_yearly_validation(MissingFloor(), end_date=seq[-1], days=2, warmup_macd=140, watch_days=5)
+    assert gap["m2_meta"]["hits"] is None and gap["m2_meta"]["excluded_missing_limits"] == 1
+
+
 @pytest.mark.parametrize(
     ("first_open", "first_close", "factor", "later_hit"),
     [
@@ -737,3 +881,27 @@ def test_new_breakout_supersedes_only_the_prior_pullback_watch():
         dict(ts_code="000409.SZ", old_breakout_date="2026-06-10", new_breakout_date="2026-06-12")
     ]
     assert not sim["all_pullback_dojis"]
+
+
+def test_yearly_validate_requires_requester_before_fetch(tmp_path, monkeypatch, capsys):
+    from tools import course_models as cli
+    path = tmp_path / "result.json"
+    args = ["yearly-validate", "--end-date", "2026-12-25", "--output", str(path), "--json"]
+    monkeypatch.setattr(cli, "_init_tushare_provider", lambda: pytest.fail("未核请求者不应取数"))
+    assert cli.main(args) != 0 and not path.exists()
+    capsys.readouterr()
+    monkeypatch.setattr(cli, "_init_tushare_provider", object)
+    monkeypatch.setattr(cli, "run_yearly_validation", lambda *a, **kw: dict(
+        status="partial", schema="test", window={}, invariants={}, excluded_days_ledger=[],
+        m1_meta={}, m2_meta={}, m3_breakouts=[], m3_dojis=[]))
+    assert cli.main(args + ["--input-by", "USER"]) == 2
+    assert json.loads(path.read_text())["input_by"] == json.loads(capsys.readouterr().out)["input_by"] == "USER"
+
+
+def test_yearly_validate_reports_original_error(monkeypatch, capsys):
+    from tools import course_models as cli
+    def unavailable():
+        raise ValueError("模拟日历缺口")
+    monkeypatch.setattr(cli, "_init_tushare_provider", unavailable)
+    assert cli.main(["yearly-validate", "--json"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"] == "模拟日历缺口"

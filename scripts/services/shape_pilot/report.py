@@ -80,11 +80,12 @@ def feedback(root, day, kind, code, decision):
             pilot.save(path, notes)
 
 
-def summary(batches):
+def summary(batches, course=(), course_0323=()):
     month = pilot.now().strftime("%Y-%m")
     trials = [b for b in batches if b["mode"] == "scheduled"]
-    fees = pilot.budget(batches, month)
-    costs = {m: pilot.budget(batches, m) for m in sorted({b["run_day"][:7] for b in batches})}
+    all_charges = [*batches, *course, *course_0323]
+    fees = pilot.budget(all_charges, month)
+    costs = {m: pilot.budget(all_charges, m) for m in sorted({b["run_day"][:7] for b in all_charges})}
     last = max((b["ordinal"] for b in trials), default=None)
     by_kind = {}
     for kind in sources.LABELS:
@@ -112,6 +113,8 @@ def summary(batches):
         incomplete_days=[b["date"] for b in trials if b["status"] != "complete"],
         metered_usd=fees["metered"] / 1e6,
         reserved_usd=fees["reserved"] / 1e6,
+        course_0408_usd={k: v / 1e6 for k, v in pilot.budget(course, month).items()},
+        course_0323_usd={k: v / 1e6 for k, v in pilot.budget(course_0323, month).items()},
         monthly_limit_usd=review.MONTHLY_MICRO_USD / 1e6,
     )
 
@@ -198,8 +201,8 @@ def _section(b, expanded):
     )
 
 
-def render(batches):
-    s = summary(batches)
+def render(batches, course=(), course_0323=()):
+    s = summary(batches, course, course_0323)
 
     def rate(field, empty="未计算"):
         return f"{s[field]}%" if s[field] is not None else empty
@@ -256,8 +259,9 @@ def render(batches):
     </style><header>本地研究　/　GPT-6.3 Astra　/　{s["days"]!s} 个正式批次</header>
     <h1>盘后形态复核</h1>
     <p>二波 · 宽幅震荡 · 堆量与缩量 · 串阳首阴 · 断板反包观察 · 均线突破后首次回踩</p>
-    <p>[事实] {s["month"]} 六组用量估算 ${s["metered_usd"]:.4f}，待确认预留 ${s["reserved_usd"]:.4f}，
-    合计上限 ${s["monthly_limit_usd"]:.0f}。含当月样本调用，不含其他任务。</p>
+    <p>[事实] {s["month"]} 六组、0408 和 0323 合计估算 ${s["metered_usd"]:.6f}，待确认预留 ${s["reserved_usd"]:.6f}，
+    合计上限 ${s["monthly_limit_usd"]:.0f}。其中 0408 估算 ${s["course_0408_usd"]["metered"]:.6f}，0323 估算 ${s["course_0323_usd"]["metered"]:.6f}。
+    含当月样本调用。下列试点统计只计原六组。</p>
     <main>{tiles}</main>{breakdown}
     <p>[判断] 原名单全部保留。否决率只计不成立，分歧率合计不成立与存疑，两者分母均为已核结果。
     人工认可率只统计已反馈项。日期表示模型指出并由本机复算的证据日。结果仅用于形态研究。</p>
@@ -276,5 +280,7 @@ def publish(root, current=None):
                     link = evidence.link(batch, row)
                     if (root / link).is_file():
                         row["chart"] = link
-        atomic_write(root / "index.html", render(batches).encode())
-        return dict(summary(batches), charts_updated=updated)
+        course = pilot.course_batches(root)
+        course_0323 = pilot.batches_0323(root)
+        atomic_write(root / "index.html", render(batches, course, course_0323).encode())
+        return dict(summary(batches, course, course_0323), charts_updated=updated)

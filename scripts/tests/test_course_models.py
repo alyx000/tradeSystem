@@ -1,17 +1,17 @@
 """鞠磊 20250506 线下课第一期（模式一 MACD+CYQ / 模式二 20cm 高振幅）分层单元测试。"""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
 import json
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
-
 from providers.base import DataResult
 from services.course_model_scanner import (
+    DEFAULT_MACD_PARAMS,
     archive_course_model_report,
     backtest_20cm_amplitude,
     load_archived_course_model_report,
@@ -25,8 +25,10 @@ from services.course_model_scanner import (
 )
 from tools import course_models as cli
 from utils.course_models import (
+    FIRST_WAVE_PARAMS,
     evaluate_20cm_amplitude,
     evaluate_cyq_structure,
+    evaluate_first_wave,
     evaluate_macd_cyq_intraday,
     is_20cm_code,
     is_early_seal_time,
@@ -126,6 +128,7 @@ class _FakeTushareProvider:
         self._daily_range = daily_range_by_code or {}
         self._adj_range = adj_range_by_code or {}
         self._calendar = calendar_by_year or {
+            2025: DataResult(data=_build_full_year_calendar(2025), source="mock:trade_cal"),
             2026: DataResult(data=_build_full_year_calendar(2026), source="mock:trade_cal"),
         }
         self.pro = _FakePro(basic_by_code or {})
@@ -209,6 +212,111 @@ def test_macd_dif_breakout_edges():
     assert below_zero["state"] == "ok"
     assert below_zero["dif_above_zero"] is False
     assert below_zero["dif_new_high"] is False
+
+
+def _wave_bars():
+    days = [str(d) for d in pd.bdate_range(end="2026-12-11", periods=160).date]
+    bars = [{"trade_date": d, "close": 10.0, "high": 10.2} for d in days]
+    bars[-1].update(close=11.0, high=11.0)
+    return bars, days[-141:]
+
+
+@pytest.mark.parametrize("offset", [1, 2, 20, 21])
+def test_wave_uses_each_days_own_prior_dif_window(offset):
+    bars, days = _wave_bars()
+    bars[-1-offset].update(close=10.1)  # 仅 DIF 突破，收盘仍在平台内
+    result = evaluate_first_wave(bars, days)
+    assert result["dif_new_high"] and result["price_breakout"]
+    assert result["prior_price_breakouts"] == []
+    assert result["first_wave"] is (offset > 20)
+    if offset <= 20:
+        assert bars[-1-offset]["trade_date"] in result["prior_dif_breakouts"]
+
+
+def test_wave_rejects_price_only_prior_break_and_equal_high():
+    bars, days = _wave_bars()
+    # 先前 DIF 高点还在窗口内，股价单独越过当时的前高也要排除。
+    bars[-42].update(close=10.6, high=10.6)
+    bars[-4].update(close=10.61, high=10.61)
+    bars[-1].update(close=12, high=12)
+    result = evaluate_first_wave(bars, days)
+    assert result["dif_new_high"] and not result["prior_dif_breakouts"]
+    assert result["prior_price_breakouts"] == [days[-4]]
+    assert not result["first_wave"]
+    bars, days = _wave_bars()
+    bars[-3]["high"] = 11.0  # 上影触及不算收盘突破，今日平高也不算
+    result = evaluate_first_wave(bars, days)
+    assert not result["prior_price_breakouts"] and not result["price_breakout"]
+    assert not result["first_wave"]
+
+
+def test_wave_requires_history_and_strict_dates():
+    bars, days = _wave_bars()
+    assert evaluate_first_wave(bars[-141:], days)["first_wave"] is True
+    for bad in (bars[-140:], bars[:-2] + bars[-1:], bars[:-61] + bars[-60:], bars[:-111] + bars[-110:]):
+        result = evaluate_first_wave(bad, days)
+        assert result["state"] == "insufficient" and result["first_wave"] is None
+
+
+def test_first_wave_custom_dif_does_not_shorten_price_lookback():
+    bars, days = _wave_bars()
+    bars[-58]["high"] = 12
+    result = evaluate_first_wave(bars, days[-140:], lookback=10)
+    assert result["dif_new_high"] and result["previous_high"] == 12
+    assert not result["price_breakout"] and not result["first_wave"]
+
+
+def test_wave_records_rolling_price_and_dif_evidence_without_future_data():
+    bars, days = _wave_bars()
+    bars[-6]["high"] = 10.8
+    m = evaluate_first_wave(bars, days)
+    assert m["previous_high_date"] == days[-6]
+    assert m["previous_dif_high_date"] == days[-2]  # 同值取最近
+    assert m["price_break_pct"] == pytest.approx(100 * (11 / 10.8 - 1), abs=1e-4)
+    path = m["breakout_path"]
+    assert [r[0] for r in path] == list(range(-20, 1))
+    assert path[-1][1] > path[-1][2] and path[-1][3] > max(0, path[-1][4])
+    assert path[-6][2] < path[-5][2] == 100  # 当天最高价不能成为自己的门槛
+    assert m["dif_margin_bp"] == pytest.approx(path[-1][3] - path[-1][4], abs=1e-4)
+    assert m["hist_new_high"]
+
+
+def test_wave_extends_calendar_only_to_needed_history():
+    day = "2026-12-11"
+    tp = _FakeTushareProvider(
+        limit_up_by_date={day: DataResult({"count": 1, "stocks": [{"code": "600100.SH", "name": "测试"}]}, "mock")},
+    )
+    closed = {d.isoformat() for d in pd.bdate_range("2026-08-03", periods=15).date}
+    tp._calendar[2026].data = _build_full_year_calendar(2026, closed)
+    opened = [d for d in pd.bdate_range(end=day, periods=200).date if d.isoformat() not in closed]
+    result = scan_macd_cyq_limit_up(tp, day)
+    assert result["summary"]["fetch_calendar_days"] == (opened[-1] - opened[-141]).days > 210
+
+
+def test_wave_unverified_day_is_not_zero_hits(monkeypatch):
+    from services import course_model_scanner as scanner
+
+    monkeypatch.setattr(scanner, "scan_macd_cyq_limit_up", lambda *_a, **_kw: {
+        "status": "partial", "summary": {"hit_count": None}, "hits": [],
+    })
+    result = scanner.backtest_macd_cyq_limit_up(_FakeTushareProvider(), end_date="2026-12-11", days=1)
+    assert result["days"][0]["hit_count"] is None
+    assert result["summary"]["total_hits"] is None
+
+
+@pytest.mark.parametrize("omit", ["first_wave", "dif_lookback", "max_limit_times"])
+def test_wave_rejects_old_or_incomplete_parent(tmp_path, omit):
+    parent = {
+        "schema": "course-model-macd-cyq-v1", "model": "macd-cyq",
+        "trade_date": "2026-12-10", "status": "empty", "hits": [],
+        "params": {k: v for k, v in DEFAULT_MACD_PARAMS.items() if k != omit},
+    }
+    archive_course_model_report(parent, "test", input_by="pytest", archive_root=tmp_path)
+    result = scan_macd_cyq_intraday(
+        _FakeTushareProvider(), "2026-12-11", slot="0935", mode="post",
+        auto_scan_prev=False, archive_root=tmp_path,
+    )
+    assert result["status"] == "source_failed" and "双突破" in result["error"]
 
 
 def test_evaluate_cyq_structure_boundaries():
@@ -298,6 +406,9 @@ def test_is_one_word_and_20cm_amplitude_strict_boundaries():
 def test_scan_macd_cyq_limit_up_hits_and_error_isolation(tmp_path: Path):
     day = "2026-12-11"
     d_rows, f_rows, b_df = _make_rising_series(day, n=160, break_end=True)
+    for row in d_rows[:-1]:
+        row.update(open=15, high=15.1, low=14.9, close=15)
+    d_rows[-1].update(open=15.5, high=16.5, low=15.4, close=16.5)
     # 股票 B 缺复权因子 -> 应进入 errors 隔离，使状态为 partial，不影响股票 A 命中
     b_df_a = b_df.copy()
     b_df_a["ts_code"] = "600100.SH"
@@ -316,7 +427,7 @@ def test_scan_macd_cyq_limit_up_hits_and_error_isolation(tmp_path: Path):
                             "amount_billion": 8.5,
                             "turnover_rate": 4.0,
                             "first_time": "094500",
-                            "limit_times": 1,
+                            "limit_times": 3,
                             "industry": "军工",
                         },
                         {
@@ -369,6 +480,9 @@ def test_scan_macd_cyq_limit_up_hits_and_error_isolation(tmp_path: Path):
     assert rep["summary"]["hit_count"] == 1
     assert rep["summary"]["error_count"] == 1
     assert rep["hits"][0]["ts_code"] == "600100.SH"
+    assert rep["hits"][0]["limit_times"] == 3
+    assert rep["hits"][0]["macd"]["first_wave"] is True
+    assert rep["params"]["first_wave"] == FIRST_WAVE_PARAMS
     assert rep["hits"][0]["early_seal"] is True
     assert rep["hits"][0]["amount_billion"] == 8.5
     assert rep["hits"][0]["cyq"]["profit_ratio_pct"] >= 95.0
@@ -380,6 +494,17 @@ def test_scan_macd_cyq_limit_up_hits_and_error_isolation(tmp_path: Path):
     loaded = load_archived_course_model_report("macd-cyq", day, archive_root=tmp_path)
     assert loaded["content_sha256"] == receipt["content_sha256"]
     assert loaded["report"]["hits"][0]["ts_code"] == "600100.SH"
+    d_rows[-3].update(close=15.05)
+    repeat = scan_macd_cyq_limit_up(tp, day)
+    assert not repeat["hits"] and repeat["near_misses"][0]["macd"]["prior_dif_breakouts"]
+    gap = datetime.strptime(d_rows.pop(-7)["trade_date"], "%Y%m%d").date().isoformat()
+    incomplete = scan_macd_cyq_limit_up(tp, day)
+    missing, = incomplete["insufficient"]
+    assert missing["missing_open_dates"] == [gap] and missing["required_bars"] == 141
+    assert not incomplete["hits"] and "窗口内 140/141 根" in render_macd_cyq_markdown(incomplete)
+    assert gap in render_macd_cyq_markdown(incomplete)
+    tp._calendar[2026].data.pop()
+    assert scan_macd_cyq_limit_up(tp, day)["status"] == "source_failed"
 
 
 def test_scan_macd_cyq_source_failed_when_limit_list_fails():
@@ -499,7 +624,7 @@ def test_backtest_20cm_amplitude_computes_next_day_outcomes():
                 source="mock:daily",
             ),
             d2: DataResult(
-                data=[{"ts_code": "300100.SZ", "pre_close": 12.0, "pre_close": 12.0, "open": 12.12, "high": 12.72, "low": 11.88, "close": 12.36}],
+                data=[{"ts_code": "300100.SZ", "pre_close": 12.0, "open": 12.12, "high": 12.72, "low": 11.88, "close": 12.36}],
                 source="mock:daily",
             ),
         },
@@ -716,6 +841,7 @@ def test_scan_macd_cyq_intraday_reuses_archive_and_guards_freshness(tmp_path: Pa
         "schema": "course-model-macd-cyq-v1",
         "model": "macd-cyq",
         "trade_date": prev_day,
+        "params": DEFAULT_MACD_PARAMS,
         "status": "complete",
         "hits": [
             {
@@ -946,8 +1072,9 @@ def test_macd_candidate_evidence_and_failure_categories(case, status, monkeypatc
     bars = [{"trade_date": day, "close": 12}]
     meta = {"missing_turnover_days": case == "missing", "factor_verification": {"source": "mock"}}
     monkeypatch.setattr(scanner, "fetch_stock_cyq_bars", lambda *args, **kwargs: (bars, meta))
-    monkeypatch.setattr(scanner, "macd_dif_breakout", lambda *a, **kw: dict(
-        state="short" if case == "short" else "ok", dif_new_high=True))
+    monkeypatch.setattr(scanner, "resolve_open_dates_ending_at", lambda *a: ([day], {}))
+    monkeypatch.setattr(scanner, "evaluate_first_wave", lambda *a, **kw: dict(
+        state="short" if case == "short" else "ok", first_wave=True))
     monkeypatch.setattr(scanner, "ma_alignment", lambda *a, **kw: dict(state="ok", aligned=True))
 
     def compute(*args, **kwargs):

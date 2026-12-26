@@ -16,6 +16,8 @@
 
 当日使用截止前的开盘快照，分钟复用断板反包的 Tushare 镜像及备源链。每次正式运行先存报告再推钉钉，在 `data/reports/opening-large-bearish/YYYY-MM-DD/` 保留结果、来源和发送回执。手工核查使用 `scripts/project-python -B scripts/tools/opening_large_bearish.py --date YYYY-MM-DD --input-by USER`，走历史分钟分支并在终端打印。正式运行由现有 LaunchAgent 传入 `--push`。
 
+报告列出前序涨停日期、放量倍数、首次收过的分钟、十分钟内收过次数和末段连续分钟数。09:40 成交可核而此前分钟不足时，保留数据判定，路径留缺。正式任务只对完整的命中样本调用 [GPT-6.3 Astra 复核](shape-review.md)。课程过整根有独立的日线门槛。手工加 `--astra` 才调用模型，`--save` 只写独立回放。
+
 以下命令用于在仓库根目录核对单批计算或从指定日期的现有归档重建摘要。手动单批默认周期为 5 分钟，`--interval-minutes 10` 选择正式采样间隔。前台的 `--watch --samples N` 支持 1—48 轮，在午休或收盘时停止。
 
 ```bash

@@ -63,7 +63,7 @@ def arguments(argv):
 def execute(args):
     action = args.action
     if action == "summary":
-        return report.summary(report.annotated(ROOT))
+        return report.summary(report.annotated(ROOT), pilot.course_batches(ROOT), pilot.batches_0323(ROOT))
     if action == "feedback":
         report.feedback(ROOT, args.date.isoformat(), args.kind, args.code, args.decision)
         return report.publish(ROOT)

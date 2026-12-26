@@ -69,6 +69,10 @@ def opening_print(api, market, code, day):
                 source='tdx:history_transaction', raw=dict(trades[0]))
 
 
+class AmountConflict(ValueError):
+    """存在同日旁证，但与按日成交矛盾。"""
+
+
 def verify_amount(code, day, trade):
     """腾讯标记为09:30；仅当日期、价、手数和价量额完全相合时，作为成交额的独立旁证。"""
     digits, market = code.split('.')
@@ -93,13 +97,17 @@ def verify_amount(code, day, trade):
     if (shares <= 0 or Decimal(price) != Decimal(str(trade['price'])) or
             abs(shares - trade['lots'] * 100) > (50 if share_unit else 0) or
             abs(Decimal(amount) - Decimal(price) * shares) > Decimal('1')):
-        raise ValueError('09:25与09:30对照的价、量或金额不一致')
+        raise AmountConflict('09:25与09:30对照的价、量或金额不一致')
     return dict(volume_shares=shares, amount_cny=float(amount), corroboration='tencent:day:0930',
                 quantity_unit='shares' if share_unit else 'lots', raw=rows[0])
 
 
 
-def capture_one(day, code, *, process_only=False):
+def auction_nodes():
+    return sorted(_DEFAULT_SERVERS, key=lambda node: node[0] != '103.251.85.94')[:3]
+
+
+def capture_one(day, code, *, process_only=False, deadline=None):
     stamp = datetime.now(TZ).isoformat()
     out = dict(code=code, trade_date=day, acquired_at=stamp, source='tdx:dated_auction_series',
                points=[], trade=None, gaps=[])
@@ -108,12 +116,21 @@ def capture_one(day, code, *, process_only=False):
         return out
     market = int(code.endswith('.SH'))
     # 复用已配置节点，每票独立连接；记录实际应答节点。
-    nodes = sorted(_DEFAULT_SERVERS, key=lambda node: node[0] != '103.251.85.94')
-    for host, port in nodes[:3]:
+    for host, port in auction_nodes():
+        budget = (deadline - datetime.now(TZ)).total_seconds() if deadline else None
+        if budget is not None and budget < 0.5:
+            break
         api = patch_tdx_hq_api_setup(TdxHq_API(raise_exception=True))
         try:
-            if not api.connect(host, port, time_out=3):
+            # 连接还包含初始化握手，给后续请求、断开和落盘留出时间。
+            timeout = min(3, budget / 6) if budget is not None else 3
+            if not api.connect(host, port, time_out=timeout):
                 continue
+            if deadline:
+                left = (deadline - datetime.now(TZ)).total_seconds()
+                if left < 0.3:
+                    break
+                api.client.settimeout(min(timeout, left / 3))
             points = AuctionSeries(api.client, lock=api.lock).request(market, code[:6], day)
             trade = None if process_only else opening_print(api, market, code[:6], day)
             if not points and not trade:
@@ -138,12 +155,22 @@ def capture_one(day, code, *, process_only=False):
     else:
         try:
             out['amount_check'] = verify_amount(code, day, out['trade'])
+        except AmountConflict:
+            out['amount_conflict'] = True
+            out['gaps'].append('同日腾讯量额旁证与实成交冲突')
         except (requests.RequestException, KeyError, ValueError, TypeError, ArithmeticError) as exc:
             out['gaps'].append('09:25成交量额旁证不足：'+type(exc).__name__)
     out['received_at'] = datetime.now(TZ).isoformat()
     return out
 
 
-def collect(day, codes, *, process_only=False):
+def collect(day, codes, *, process_only=False, deadline=None):
+    def task(code):
+        if deadline and datetime.now(TZ) >= deadline:
+            return None
+        if deadline:
+            return capture_one(day, code, process_only=process_only, deadline=deadline)
+        return capture_one(day, code, process_only=process_only)
+
     with ThreadPoolExecutor(max_workers=4) as executor:
-        return {r['code']:r for r in executor.map(lambda code: capture_one(day, code, process_only=process_only), sorted(codes))}
+        return {r['code']:r for r in executor.map(task, sorted(codes)) if r}

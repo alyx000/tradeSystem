@@ -2,7 +2,7 @@
 
 出处：`teacher_notes#1493` 鞠磊 20250506 线下课。
 - 模式一（MACD 涨停买入法·第一波）：
-  1. 涨停当日 MACD（主看 DIF）在零轴上方且创近期新高；
+  1. 涨停日 DIF 零上创新高且收盘突破前高，前 20 根日 K 两者均未突破；
   2. 均线多头排列（默认 MA5>MA10>MA20，附带 MA5>10>20>30>55 强形态标注）；
   3. 筹码获利比例 >= 95%，且主筹码峰位于涨停价下方（附带 70% 集中度单峰密集标注）。
 - 模式二（20cm 涨停次日高振幅尾盘观察）：
@@ -27,14 +27,29 @@ from utils.pattern import (
 )
 
 DEFAULT_DIF_LOOKBACK = 60
+FIRST_WAVE_DAYS = 20
+PRICE_LOOKBACK = 60
+FIRST_WAVE_PARAMS = {"prior_days": FIRST_WAVE_DAYS, "close_above_high_days": PRICE_LOOKBACK}
 DEFAULT_MA_WINDOWS = (5, 10, 20)
 STRICT_MA_WINDOWS = (5, 10, 20, 30, 55)
 DEFAULT_MIN_PROFIT_RATIO = 95.0
 DEFAULT_MAX_CONC_70 = 25.0
 DEFAULT_MIN_AMPLITUDE_20CM = 8.0
 DEFAULT_MAX_DROP_20CM = 5.0
+LIMIT_UP_20CM_PCT_THRESHOLD = 19.5
+LIMIT_UP_10CM_PCT_THRESHOLD = 9.5
 DEFAULT_INTRADAY_STOP_DROP_PCT = 3.0
 VALID_INTRADAY_SLOTS = ("0935", "1400")
+
+# 模式三（涨停后放量大阴线突破 + 次日反包变体）默认口径
+DEFAULT_YIN_MAX_LIMIT_TIMES = 3
+DEFAULT_YIN_MAX_MV_BILLION = 200.0
+DEFAULT_YIN_MIN_BODY_PCT = 3.0
+DEFAULT_YIN_MIN_VOL_RATIO = 2.0
+DEFAULT_YIN_MIN_BREAK_PCT = 5.0
+DEFAULT_YIN_WATCH_DAYS = 40
+DEFAULT_YIN_VARIANT_MIN_OPEN_PCT = -3.0
+DEFAULT_YIN_VARIANT_MAX_LOWER_WICK_PCT = 3.0
 
 
 def is_20cm_code(ts_code: str) -> bool:
@@ -99,6 +114,7 @@ def macd_dif_breakout(
     *,
     lookback: int = DEFAULT_DIF_LOOKBACK,
     min_bars: int = MIN_BARS_MACD,
+    prior_days: int = 0,
 ) -> dict[str, Any]:
     """判定前复权收盘价序列末根 MACD（DIF）是否位于零轴上方且严格创近 lookback 个交易日新高。
 
@@ -123,9 +139,13 @@ def macd_dif_breakout(
         raise ValueError("lookback 必须为 >= 5 的整数")
     if not isinstance(min_bars, int) or isinstance(min_bars, bool) or min_bars < 35:
         raise ValueError("min_bars 必须为 >= 35 的整数")
+    if type(prior_days) is not int or prior_days < 0:
+        raise ValueError("prior_days 必须为非负整数")
 
     vals = [_finite(c) for c in (closes or [])]
-    required = max(min_bars, lookback + 1)
+    # 独立预留至少 60 根纯 EMA 暖机，再比较近 lookback 日 DIF 最高，避免截断翻转判定
+    warmup_bars = max(min_bars - 60, 60)
+    required = max(min_bars, warmup_bars + lookback + 1) + prior_days
     if len(vals) < required or any(v is None for v in vals):
         none_result["valid_bars"] = sum(1 for v in vals if v is not None)
         return none_result
@@ -152,10 +172,18 @@ def macd_dif_breakout(
     hist_new_high = hist_today > 0.0 and hist_today > prev_hist_max
 
     dif_120d_high: bool | None = None
-    if len(dif_series) >= 121:
+    if len(dif_series) >= warmup_bars + 121:
         dif_120d_high = dif_above_zero and dif_today > max(dif_series[-121:-1])
 
+    # 同一条 EMA 序列，每根 K 线只使用它自己之前的窗口。
+    rolling = [
+        (i, dif_series[i], max(dif_series[i - lookback:i]), dea_series[i])
+        for i in range(len(dif_series) - 1 - prior_days, len(dif_series))
+    ]
+    prior_indices = [i for i, dif, ceiling, _ in rolling[:-1] if dif > max(0, ceiling)]
     return {
+        **({"prior_dif_indices": prior_indices, "rolling_dif": rolling,
+            "peak_index": -2 - prev_dif_window[::-1].index(prev_dif_max)} if prior_days else {}),
         "dif": round(dif_today, 4),
         "dea": round(dea_today, 4),
         "hist": round(hist_today, 4),
@@ -168,6 +196,59 @@ def macd_dif_breakout(
         "lookback": lookback,
         "valid_bars": len(clean_vals),
         "state": "ok",
+    }
+
+
+def first_wave_history(lookback: int = DEFAULT_DIF_LOOKBACK) -> int:
+    """最早一次排查也须满足 MACD 暖机长度。"""
+    return FIRST_WAVE_DAYS + max(MIN_BARS_MACD, 60 + lookback + 1, PRICE_LOOKBACK + 1)
+
+
+def evaluate_first_wave(
+    bars: list[dict[str, Any]], expected_days: list[str], *, lookback: int = DEFAULT_DIF_LOOKBACK,
+) -> dict[str, Any]:
+    """前复权日 K 双突破。历史任一单项已突破即排除，无须当时涨停。"""
+    width = first_wave_history(lookback)
+    missing = {"state": "insufficient", "first_wave": None}
+    if (len(expected_days) != width
+            or [row.get("trade_date") for row in bars[-width:]] != expected_days):
+        return {**missing, "reason": "突破窗口日线未对齐开放日"}
+    # 固定经日历核验的暖机长度，使单日、定时和年度的 DIF 计算起点相同。
+    bars = bars[-width:]
+    closes = [_finite(b.get("close")) for b in bars]
+    highs = [_finite(b.get("high")) for b in bars]
+    if any(c is None or h is None or c <= 0 or h < c for c, h in zip(closes, highs)):
+        return {**missing, "reason": "前复权价格缺失或高低不符"}
+    info = macd_dif_breakout(closes, lookback=lookback, prior_days=FIRST_WAVE_DAYS)
+    if info["state"] != "ok":
+        return {**info, **missing, "reason": "DIF 历史不足"}
+    prior_dif = [bars[i]["trade_date"] for i in info.pop("prior_dif_indices")]
+    prior_price = [
+        bars[i]["trade_date"] for i in range(len(bars) - FIRST_WAVE_DAYS - 1, len(bars) - 1)
+        if closes[i] > max(highs[i - PRICE_LOOKBACK:i])
+    ]
+    threshold = max(highs[-PRICE_LOOKBACK - 1:-1])
+    breakout = closes[-1] > threshold
+    # 数值比较全用原精度。DIF 以今日收盘为分母换算基点，前高接近零时也可比。
+    rolling = info.pop("rolling_dif")
+    peak = info.pop("peak_index")
+    wave = info["dif_new_high"] and breakout and not prior_dif and not prior_price
+    path = []
+    if wave:
+        for i, dif, ceiling, dea in rolling:
+            path.append([
+                i + 1 - len(bars), round(closes[i] / threshold * 100, 8),
+                round(max(highs[i - PRICE_LOOKBACK:i]) / threshold * 100, 8),
+                *[round(v / closes[-1] * 10000, 8) for v in (dif, ceiling, dea)],
+            ])
+    return {
+        **info, "prior_dif_breakouts": prior_dif, "prior_price_breakouts": prior_price,
+        "previous_high": threshold, "price_breakout": breakout,
+        "previous_high_date": bars[-2 - highs[-PRICE_LOOKBACK - 1:-1][::-1].index(threshold)]["trade_date"],
+        "previous_dif_high_date": bars[peak]["trade_date"],
+        "price_break_pct": round((closes[-1] / threshold - 1) * 100, 6),
+        "dif_margin_bp": round((rolling[-1][1] - rolling[-1][2]) / closes[-1] * 10000, 6),
+        "first_wave": wave, **({"breakout_path": path} if wave else {}),
     }
 
 
@@ -334,7 +415,11 @@ def evaluate_20cm_amplitude(
     if "up_limit" not in quote:
         # 独立纯函数仅在明确为普通 20% 限价时按分取整。实际扫描传入当日限价表。
         up_limit = float((Decimal(str(pre_close)) * Decimal("1.20")).quantize(Decimal("0.01"), ROUND_HALF_UP))
-    if up_limit is None or up_limit <= 0 or high > up_limit + 1e-6:
+    down_limit = _finite(quote.get("down_limit"))
+    if "down_limit" not in quote:
+        down_limit = float((Decimal(str(pre_close)) * Decimal("0.80")).quantize(Decimal("0.01"), ROUND_HALF_UP))
+    if (up_limit is None or up_limit <= 0 or high > up_limit + 1e-6
+            or down_limit is None or down_limit <= 0 or low < down_limit - 1e-6):
         return invalid_result
     hit_limit_up = abs(price - up_limit) <= 1e-6
 
@@ -496,15 +581,6 @@ def evaluate_macd_cyq_intraday(
         "state": "ok",
     }
 
-# 模式三（涨停后放量大阴线突破 + 次日反包变体）默认口径
-DEFAULT_YIN_MAX_LIMIT_TIMES = 3
-DEFAULT_YIN_MAX_MV_BILLION = 200.0
-DEFAULT_YIN_MIN_BODY_PCT = 3.0
-DEFAULT_YIN_MIN_VOL_RATIO = 2.0
-DEFAULT_YIN_MIN_BREAK_PCT = 5.0
-DEFAULT_YIN_WATCH_DAYS = 40
-DEFAULT_YIN_VARIANT_MIN_OPEN_PCT = -3.0
-DEFAULT_YIN_VARIANT_MAX_LOWER_WICK_PCT = 3.0
 
 # ---------------------------------------------------------------------------
 # 模式三：涨停后放量大阴线入池 / 突破 / 缩量回踩十字星 / 次日反包变体

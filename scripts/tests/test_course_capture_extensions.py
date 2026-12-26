@@ -88,11 +88,12 @@ def test_live_auction_filters_by_time_received_and_reuses_frozen_selection(tmp_p
     def load(d, symbols, *, process_only):
         assert symbols == {code} and process_only
         return {code: dict(code=code, trade_date=d, received_at=d+'T09:20:04+08:00',
-                           host='source', points=[dict(time=t) for t in ('09:19:59','09:20:01','09:20:08')])}
+                           host='source', points=[dict(time=t,virtual_price=12,matched_lots=2,unmatched_signed_lots=-3)
+                             for t in ('09:19:59','09:20:01','09:20:08')])}
     now = datetime.fromisoformat(day+'T09:20:01+08:00')
     assert service.live_process(day,'09:20','USER',root=tmp_path,now=now,loader=load)['status'] == 'complete'
     saved = _read(tmp_path/'live'/day/'0920.json',day)
-    assert saved['observations'][code]['points'] == [dict(time='09:20:01')]
+    assert saved['observations'][code]['points'] == [dict(time='09:20:01',virtual_price=12,matched_lots=2,unmatched_signed_lots=-3)]
     assert service.live_process(day,'09:20','USER',root=tmp_path,now=now,loader=None)['status'] == 'complete'
 
 

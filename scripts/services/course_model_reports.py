@@ -19,6 +19,20 @@ def _fmt_bool(val: bool | None, yes: str = "是", no: str = "否") -> str:
     return yes if val else no
 
 
+def _macd_unverified_lines(report: dict[str, Any]) -> list[str]:
+    if not report.get("insufficient"):
+        return []
+    lines = ["", "### 未核全的样本", ""]
+    for row in report["insufficient"]:
+        reason = row.get("reason") or "指标样本不足"
+        coverage = f"可用日 K {row['valid_bars']} 根"
+        if gaps := row.get("missing_open_dates"):
+            required = row["required_bars"]
+            coverage = f"窗口内 {required - len(gaps)}/{required} 根，缺 " + "、".join(gaps)
+        lines.append(f"- {row['name']} {row['ts_code']}，{reason}，{coverage}")
+    return lines
+
+
 def render_macd_cyq_markdown(report: dict[str, Any]) -> str:
     day = report.get("trade_date", "")
     status = report.get("status", "")
@@ -33,6 +47,7 @@ def render_macd_cyq_markdown(report: dict[str, Any]) -> str:
     ]
     if status == "source_failed":
         lines.append(f"**[来源失败]** {report.get('error') or '核心行情源不可用，不代表已完成筛选后的空池。'}")
+        lines.extend(_macd_unverified_lines(report))
         return "\n".join(lines)
 
     ma_str = "/".join(str(w) for w in (params.get("ma_windows") or DEFAULT_MA_WINDOWS))
@@ -52,6 +67,8 @@ def render_macd_cyq_markdown(report: dict[str, Any]) -> str:
             f"相对倍数为 1，{'命中' if check['hit'] else '未命中'}。仅用于本次复查。"
         )
     hits = report.get("hits") or []
+    if params.get("first_wave"):
+        lines.append("- **双突破** 当日收盘严格超过此前 60 根日 K 最高价，前 20 根日 K 无收盘突破、无零上 DIF 新高。各日独立滚动比较。")
     if params.get("max_limit_times") is not None:
         lines.append(f"- 启用连板上限 {params['max_limit_times']} 板。")
     if params.get("require_dense"):
@@ -72,13 +89,14 @@ def render_macd_cyq_markdown(report: dict[str, Any]) -> str:
             dif_str = f"{_fmt_num(m['dif'])}/{_fmt_num(m['prev_dif_max'])}"
             lines.append(
                 f"| {r['ts_code']} | {r['name']} | {r['board']} | {r['industry'] or '—'} | "
-                f"{r['limit_times']} | {seal} | {_fmt_bool(r['is_one_word'])} | "
+                f"{r['limit_times'] or '板数待核'} | {seal} | {_fmt_bool(r['is_one_word'])} | "
                 f"{_fmt_num(r['close'])} | {_fmt_num(r['amount_billion'])} | {dif_str} | "
                 f"{_fmt_num(c['profit_ratio_pct'], '%')} | {_fmt_num(c['concentration_70_pct'], '%')} | "
                 f"{_fmt_num(c['peak_diff_pct'], '%')} | {_fmt_bool(c['single_peak_dense'])} | "
                 f"{_fmt_bool(r['ma_strict_55'])} |"
             )
 
+    lines.extend(shape_review.report_lines(report, hits))
     near_misses = report.get("near_misses") or []
     if near_misses:
         lines.extend(["", "## 三、仅缺一项条件的临近标的（最多 10 只）[事实]", ""])
@@ -89,10 +107,12 @@ def render_macd_cyq_markdown(report: dict[str, Any]) -> str:
             c = r["cyq"]
             lines.append(
                 f"| {r['ts_code']} | {r['name']} | `{r.get('missing_condition')}` | "
-                f"{r['limit_times']} | {_fmt_num(c['profit_ratio_pct'], '%')} | "
+                f"{r['limit_times'] or '板数待核'} | {_fmt_num(c['profit_ratio_pct'], '%')} | "
                 f"{_fmt_num(c['concentration_70_pct'], '%')} | "
                 f"{_fmt_num(m['dif'])}/{_fmt_num(m['prev_dif_max'])} | {_fmt_bool(r['ma_aligned'])} |"
             )
+
+    lines.extend(_macd_unverified_lines(report))
 
     if report.get("errors"):
         lines.extend(["", "## 四、取数异常隔离项（未参与判定）[事实]", ""])
@@ -153,12 +173,12 @@ def render_macd_cyq_intraday_markdown(report: dict[str, Any]) -> str:
     if not items:
         lines.append("前日无命中标的或无有效行情。")
     else:
-        lines.append(f"| 状态 | 代码 | 名称 | 早封 | 开盘价 | -{stop_pct:g}%红线 | 现价 | 较开盘% | 日低较开盘% | 较T日涨停% | 当日涨跌% | 时点 |")
-        lines.append("|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|")
+        lines.append(f"| 状态 | 代码 | 名称 | 前日板数 | 早封 | 开盘价 | -{stop_pct:g}%红线 | 现价 | 较开盘% | 日低较开盘% | 较T日涨停% | 当日涨跌% | 时点 |")
+        lines.append("|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|")
         for r in items:
             lines.append(
                 f"| {r['bucket_label']} | {r['ts_code']} | {r['name']} | "
-                f"{_fmt_bool(r.get('prev_early_seal'))} | {_fmt_num(r['open'])} | "
+                f"{r.get('prev_limit_times') or '板数待核'} | {_fmt_bool(r.get('prev_early_seal'))} | {_fmt_num(r['open'])} | "
                 f"{_fmt_num(r['open_stop_price'])} | {_fmt_num(r['price'])} | "
                 f"{_fmt_num(r['pct_vs_open'], '%')} | {_fmt_num(r['low_vs_open_pct'], '%')} | "
                 f"{_fmt_num(r['pct_vs_prev_limit_up'], '%')} | {_fmt_num(r['pct_chg'], '%')} | "

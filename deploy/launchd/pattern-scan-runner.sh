@@ -41,11 +41,36 @@ echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHO
 
 # 原扫描独立完成，保留其推送逻辑和退出码。六组试点只消费各自归档。
 scan_status=0
+weak_auction_date="$(TZ=Asia/Shanghai date +%F)"
 (exec ./scripts/project-python scripts/main.py pattern-scan daily) || scan_status=$?
+# 同一晚间入口核对今日 0408 竞价，并准备严格下一开放日样本。与形态复核相互独立。
+./scripts/project-python -B scripts/tools/course_0408_auction.py close --date "$weak_auction_date" --save --input-by launchd --no-push &
+weak_auction_pid=$!
+# 先独立归档 0323 六项。复核开关不停止原始采集。
+./scripts/project-python -B scripts/tools/course_0323.py --tick "$weak_auction_date" --slot close --save --input-by launchd --no-push &
+course_0323_pid=$!
 if [ "${SHAPE_PILOT_DISABLED:-0}" != "1" ]; then
     echo "===== $(date '+%Y-%m-%d %H:%M:%S') shape-pilot start ====="
     echo "[env] OPENAI_API_KEY=${OPENAI_API_KEY:+set}"
     ./scripts/project-python -B scripts/tools/shape_pilot.py scheduled --input-by launchd \
         || echo "[shape-pilot] 复核存在缺口，请核对本地回执"
 fi
+wait "$weak_auction_pid" || echo "[pattern-scan] 0408 样本存在缺口，详见本地回执"
+# 原六组释放共用预算锁、竞价事前名单落盘后，独立归档四模式。停用付费不停止统计。
+monitor_astra=""
+if [ "${SHAPE_PILOT_DISABLED:-0}" != 1 ] && [ "${COURSE_0408_ASTRA_DISABLED:-0}" != 1 ]; then
+    monitor_astra=1
+fi
+./scripts/project-python -B scripts/tools/course_0408_monitor.py close --date "$weak_auction_date" \
+    --save --input-by launchd --no-push ${monitor_astra:+--astra} \
+    || echo "[pattern-scan] 0408 四模式存在缺口，详见本地回执"
+wait "$course_0323_pid" || echo "[course-0323] 六项未核全，见本地回执"
+# 六组和 0408 释放共用预算锁后，只读同日已封存的 0323 原名单。
+review_0323=""
+if [ "${SHAPE_PILOT_DISABLED:-0}" != 1 ] && [ "${COURSE_0323_ASTRA_DISABLED:-0}" != 1 ]; then
+    review_0323=1
+fi
+./scripts/project-python -B scripts/tools/course_0323.py --tick "$weak_auction_date" --slot review \
+    --save --input-by launchd --no-push ${review_0323:+--astra} \
+    || echo "[course-0323] 形态复核有缺口，原名单保留，查本地回执"
 exit "$scan_status"

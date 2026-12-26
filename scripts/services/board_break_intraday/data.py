@@ -397,6 +397,8 @@ def normalize_suspensions(response, day):
 
 class MarketSource:
     """复用配置中的Tushare镜像；实时与历史API明确分离。"""
+    keep_opening_auction = False
+
     def __init__(self, *, require_primary=True):
         from providers.tushare_provider import TushareProvider
         from providers.sina_provider import SinaProvider
@@ -567,6 +569,13 @@ class MarketSource:
             raise
         result.update(source='tushare:'+api, requested_at=datetime.now(TZ).isoformat(),
                       raw_sha256=digest(records))
+        if mode == 'live' and self.keep_opening_auction:
+            # 只向明确需要开盘校验的调用方提供同批次竞价原件，不混入连续竞价分钟。
+            opening = datetime.fromisoformat(day+'T09:30:00')
+            for row in records:
+                if datetime.fromisoformat(str(row.get('trade_time', row.get('time')))) == opening:
+                    result['opening_auction'] = row
+                    break
         return result
 
     def limits(self, day, codes):

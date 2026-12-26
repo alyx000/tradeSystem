@@ -46,6 +46,7 @@ cross_market_pid=$!
 etf_pid=$!
 auction_pid=""
 large_bearish_pid=""
+weak_auction_pid=""
 if [ "$hour" = "09" ] && [ "$slot_minute" -eq 32 ]; then
     ./scripts/project-python scripts/tools/course_opening_auction.py --date "$day" --scheduled-at "$planned" --input-by launchd &
     auction_pid=$!
@@ -53,6 +54,8 @@ fi
 if [ "$hour" = "09" ] && [ "$slot_minute" -eq 42 ]; then
     ./scripts/project-python scripts/tools/opening_large_bearish.py --date "$day" --push --input-by launchd &
     large_bearish_pid=$!
+    ./scripts/project-python scripts/tools/course_0408_auction.py morning --date "$day" --save --input-by launchd --no-push &
+    weak_auction_pid=$!
 fi
 
 market_exit=0
@@ -62,6 +65,23 @@ etf_exit=0
 wait "$market_pid" || market_exit=$?
 ./scripts/project-python scripts/tools/theme_intraday_breadth.py --date "$day" --live-slot "$course_slot" --input-by launchd --save &
 breadth_pid=$!
+# 四模式只读本槽实采。先等原 09:42 竞价证据，再独立核对，不阻塞其他采集启动。
+monitor_pid=""
+if [ -n "$weak_auction_pid" ]; then
+    weak_exit=0
+    wait "$weak_auction_pid" || weak_exit=$?
+    echo "[intraday-events] course_0408_auction=$weak_exit"
+fi
+if [ "$course_slot" != "09:32" ]; then
+    monitor_astra=""
+    if [ "$course_slot" = "09:42" ] && [ "${SHAPE_PILOT_DISABLED:-0}" != 1 ] && [ "${COURSE_0408_ASTRA_DISABLED:-0}" != 1 ]; then
+        echo "[env] OPENAI_API_KEY=${OPENAI_API_KEY:+set}"
+        monitor_astra=1
+    fi
+    ./scripts/project-python -B scripts/tools/course_0408_monitor.py intraday --date "$day" --slot "$course_slot" \
+        --save --input-by launchd --no-push ${monitor_astra:+--astra} &
+    monitor_pid=$!
+fi
 wait "$board_pid" || echo "[intraday-events] 封板事件来源缺失"
 wait "$breadth_pid" || echo "[intraday-events] 时槽题材扩散缺失"
 wait "$catalyst_pid" || catalyst_exit=$?
@@ -76,6 +96,11 @@ if [ -n "$large_bearish_pid" ]; then
     large_bearish_exit=0
     wait "$large_bearish_pid" || large_bearish_exit=$?
     echo "[intraday-events] opening_large_bearish=$large_bearish_exit"
+fi
+if [ -n "$monitor_pid" ]; then
+    monitor_exit=0
+    wait "$monitor_pid" || monitor_exit=$?
+    echo "[intraday-events] course_0408_monitor=$monitor_exit"
 fi
 echo "[intraday-events] slot=$planned market=$market_exit catalysts=$catalyst_exit cross_market=$cross_market_exit broad_etf=$etf_exit"
 for status in "$market_exit" "$catalyst_exit" "$cross_market_exit" "$etf_exit"; do

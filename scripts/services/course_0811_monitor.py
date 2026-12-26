@@ -4,11 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 from statistics import mean
 from threading import local
 
+from services.selection_risk import SelectionRisk
 from services import course_0811_rules as rules
 from services.board_break_intraday.data import number
 from services.course_core_minutes import ClosedMarketSource, _check_window, _daily_rows
 from services.course_model_scanner import _quotes_by_code
-from services.selection_risk import SelectionRisk
 from utils.realtime_quote import quote_is_fresh, shanghai_now
 
 

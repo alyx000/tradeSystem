@@ -25,11 +25,13 @@ def test_today_runner_runs_requested_collectors(tmp_path, mode, statuses, expect
     tools.mkdir(parents=True)
     install_project_python(tools.parent)
     trace = tmp_path / "calls"
-    (tools / "selection_risk.py").write_text(
+    (tools / "course_0408_auction.py").write_text(
         "import json, os, sys\n"
         "with open(os.environ['TEST_INVOCATIONS'], 'a') as f: f.write(json.dumps(sys.argv) + '\\n')\n"
         "raise SystemExit(2)\n"
     )
+    shutil.copy(tools / "course_0408_auction.py",tools / "course_0408_monitor.py")
+    shutil.copy(tools / "course_0408_auction.py", tools / "selection_risk.py")
     paths = [tools.parent / "main.py", tools / "course_core_minutes.py",
              tools / "course_opening_auction.py", tools / "course_board_events.py", tools / "theme_intraday_breadth.py",
              tools / "course_cross_market.py", tools / "broad_etf_minutes.py",
@@ -53,8 +55,12 @@ def test_today_runner_runs_requested_collectors(tmp_path, mode, statuses, expect
     calls.remove(refresh)
     main_call = calls[0] if mode == "post" else calls[1]
     assert main_call[0:3] == ["scripts/main.py", mode, "--date"]
-    assert len(calls) == (len(paths)+1 if mode == "post" else 2)
+    assert len(calls) == (len(paths)+1 if mode == "post" else 4)
     if mode == "pre":
+        assert calls[3] == ["scripts/tools/course_0408_monitor.py","prepare","--date",main_call[3],
+                            "--save","--input-by","launchd","--no-push"]
+        assert calls[2] == ["scripts/tools/course_0408_auction.py","prepare","--date",main_call[3],
+                            "--save","--input-by","launchd","--no-push"]
         assert calls[0] == ["scripts/tools/theme_intraday_breadth.py", "--date", main_call[3], "--freeze",
                             "--save", "--input-by", "launchd"]
     if mode == "post":

@@ -83,6 +83,9 @@ from utils.course_models import (
     DEFAULT_YIN_WATCH_DAYS,
     VALID_INTRADAY_SLOTS,
 )
+from services import shape_review
+from services.course_model_yearly import run_yearly_validation
+from services.course_model_archive import _atomic_write_text
 from tools._common import emit_error as _emit_error
 from utils.network_env import without_standard_http_proxy
 
@@ -124,14 +127,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     # 模式一
-    p1 = sub.add_parser("macd-cyq", help="模式一：T日涨停 + MACD(DIF)新高 + 均线多头 + CYQ获利≥95%%")
+    p1 = sub.add_parser("macd-cyq", help="模式一：T日涨停 + 收盘价和DIF双突破（前20根日K无任一突破） + 均线多头 + CYQ获利≥95%%")
     p1.add_argument("--date", default=None, help="交易日 YYYY-MM-DD（默认今日）")
+    p1.add_argument("--astra", action="store_true", help="用 GPT-6.3 Astra 逐股复核双突破")
     p1.add_argument("--dif-lookback", type=int, default=DEFAULT_DIF_LOOKBACK, help="DIF 新高回看交易日数（默认 60）")
     p1.add_argument("--ma-windows", default="5,10,20", help="均线多头排列窗口（默认 5,10,20）")
     p1.add_argument("--min-profit", type=float, default=DEFAULT_MIN_PROFIT_RATIO, help="最低筹码获利比例%%（默认 95.0）")
     p1.add_argument("--max-conc-70", type=float, default=DEFAULT_MAX_CONC_70, help="70%%筹码集中度单峰参考上限%%（默认 25.0）")
     p1.add_argument("--require-dense", action="store_true", help="强制要求 70%% 集中度 <= --max-conc-70")
-    p1.add_argument("--days", type=int, default=210, help="CYQ/MACD 前复权日线回看自然日数（默认 210）")
+    p1.add_argument("--days", type=int, default=210, help="CYQ/MACD 前复权日线回看自然日数（默认 210，长假按需补足 141 个开放日）")
     p1.add_argument("--turnover-mode", choices=("free", "total"), default="free", help="换手率口径（默认 free）")
     p1.add_argument("--decay", type=float, default=1.0, help="CYQ 衰减系数（默认 1.0）")
     p1.add_argument("--max-limit-times", type=int, default=None, help="可选：限制最大连板数（如 3 表示仅看1~3板）")
@@ -170,6 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 涨停次日放量大阴线突破 + 次日反包变体
     p3 = sub.add_parser("yin-break", help="涨停次日放量大阴线突破，跟踪首次收盘突破及次日反包")
     p3.add_argument("--date", default=None, help="目标交易日 YYYY-MM-DD（默认今日）")
+    p3.add_argument("--astra", action="store_true", help="用 GPT-6.3 Astra 逐股复核过整根大阴线")
     p3.add_argument("--mode", choices=("post", "live"), default="post", help="post=盘后日线(默认)，live=盘中新浪实时快照")
     p3.add_argument("--watch-days", type=int, default=DEFAULT_YIN_WATCH_DAYS, help="等待首次收盘突破阴线最高价的交易日数（默认 40）")
     p3.add_argument("--min-limit-times", type=int, default=1, help="前置连板下限（默认 1，设为 2 可只看 2~3 板）")
@@ -207,6 +212,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--min-vol-ratio", type=float, default=DEFAULT_YIN_MIN_VOL_RATIO, help="仅 yin-break：最小放量倍数")
     p_bt.add_argument("--json", action="store_true", help="以 JSON 格式输出")
 
+    # 统一三模式年度验证入口（只读，含源码指纹/缺日账本/可执行状态机不变量自检）
+    p_yv = sub.add_parser("yearly-validate", help="统一只读三模式年度验证（含源码指纹、缺日账本与可执行状态机）")
+    p_yv.add_argument("--end-date", default=None, help="结算截止日期 YYYY-MM-DD（默认今日）")
+    p_yv.add_argument("--days", type=int, default=240, help="信号开放日数（1..260，默认 240）")
+    p_yv.add_argument("--cost-pct", type=float, default=0.20, help="双边交易成本与滑点%%（默认 0.20）")
+    p_yv.add_argument("--input-by", default="", help="指定输出文件时须注明请求者")
+    p_yv.add_argument("--json", action="store_true", help="以 JSON 输出")
+    p_yv.add_argument("--output", default=None, help="可选：写入 JSON 文件路径（原子写，仅限显式指定路径）")
+    p_yv.add_argument("--verbose", action="store_true", help="打印拉取进度")
+
     return parser
 
 
@@ -218,7 +233,7 @@ def run_macd_cyq(args: argparse.Namespace, *, tushare_provider: Any | None = Non
     if args.max_limit_times is not None and args.max_limit_times < 1:
         return _emit_error("--max-limit-times 必须为正整数", as_json=args.json)
     if args.days < 180 or args.days > 1500:
-        return _emit_error("--days 必须在 180..1500 之间（需满足 MACD 120 根暖机与 CYQ 换手积累）", as_json=args.json)
+        return _emit_error("--days 必须在 180..1500 之间（默认双突破至少需要 141 根日 K）", as_json=args.json)
     if args.dif_lookback < 5 or args.dif_lookback > 250:
         return _emit_error("--dif-lookback 必须在 5..250 之间", as_json=args.json)
     if not math.isfinite(args.min_profit) or not (0.0 <= args.min_profit <= 100.0):
@@ -257,6 +272,8 @@ def run_macd_cyq(args: argparse.Namespace, *, tushare_provider: Any | None = Non
             retrospective=day_iso < datetime.now(_SHANGHAI).date().isoformat(),
         )
 
+    if args.astra:
+        shape_review.review_batch({"macd-cyq": report})
     md = render_macd_cyq_markdown(report)
     receipt = None
     if args.save:
@@ -454,6 +471,8 @@ def run_yin_break(
             min_break_pct=args.min_break_pct,
         )
 
+    if args.astra:
+        shape_review.review_batch({"yin-break": report})
     md = render_yin_break_markdown(report)
     receipt = None
     if args.save:
@@ -575,13 +594,74 @@ def run_backtest(args: argparse.Namespace, *, tushare_provider: Any | None = Non
 
 
 def _exit_code(result):
+    if result.get("astra", {}).get("status") == "partial":
+        return 2
     return {"source_failed": 1, "partial": 2}.get(result["status"], 0)
+
+
+def run_yearly_validate(args: argparse.Namespace, *, tushare_provider: Any | None = None) -> int:
+    if args.output and not args.input_by.strip():
+        return _emit_error("使用 --output 须提供 --input-by", as_json=args.json)
+    if not 1 <= args.days <= 260 or not math.isfinite(args.cost_pct) or not 0.0 <= args.cost_pct < 10.0:
+        return _emit_error("yearly-validate 参数非法（days 1..260, cost-pct [0, 10)）", as_json=True)
+    try:
+        end_iso = (
+            normalize_trade_date(args.end_date)
+            if args.end_date
+            else datetime.now(_SHANGHAI).date().isoformat()
+        )
+        assert end_iso is not None
+    except ValueError as exc:
+        return _emit_error(str(exc), as_json=True)
+
+    try:
+        tp = tushare_provider if tushare_provider is not None else _init_tushare_provider()
+    except Exception as exc:
+        return _emit_error(str(exc), as_json=True)
+
+    with without_standard_http_proxy():
+        result = run_yearly_validation(
+            tp,
+            end_date=end_iso,
+            days=args.days,
+            cost_pct=args.cost_pct,
+            verbose=bool(args.verbose),
+        )
+
+    if args.output:
+        result["input_by"] = args.input_by.strip()
+        out_path = Path(args.output)
+        _atomic_write_text(out_path, json.dumps(result, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "status": result["status"],
+                    "output": str(out_path),
+                    "input_by": result["input_by"],
+                    "schema": result["schema"],
+                    "window": result["window"],
+                    "invariants": result["invariants"],
+                    "excluded_days": [x["date"] for x in result["excluded_days_ledger"]],
+                    "m1_meta": result["m1_meta"],
+                    "m2_meta": result["m2_meta"],
+                    "m3_breakouts": len(result["m3_breakouts"]),
+                    "m3_dojis": len(result["m3_dojis"]),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return _exit_code(result)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "yearly-validate":
+            return run_yearly_validate(args)
         if args.command == "macd-cyq":
             return run_macd_cyq(args)
         if args.command == "amp-20cm":

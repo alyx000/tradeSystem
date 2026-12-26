@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -172,10 +173,9 @@ def test_replay_cannot_feed_production(offline, monkeypatch):
     assert "/scheduled/" in report["path"]
 
 
-@pytest.mark.parametrize("actor", ["codex_automation", "launchd"])
-def test_formal_and_stale_reference(offline, monkeypatch, actor):
+def test_formal_and_stale_reference(offline, monkeypatch):
     monkeypatch.setattr(s, "shanghai_now", lambda: clock(P, "20:30"))
-    assert s.run(P, "2015", **dict(offline, live=True, actor=actor))["status"] == "complete"
+    assert s.run(P, "2015", **dict(offline, live=True, actor="codex_automation"))["status"] == "complete"
     for slot, now, expected in (("0935", "09:35:10", "complete"), ("0950", "09:50:23", "source_failed")):
         monkeypatch.setattr(s, "shanghai_now", lambda now=now: clock(D, now))
         monkeypatch.setattr(m, "shanghai_now", s.shanghai_now)
@@ -247,6 +247,50 @@ def test_cli_guards(args, monkeypatch):
     monkeypatch.setattr(cli, "_init_tushare_provider", lambda: pytest.fail("不应请求行情"))
     with pytest.raises(SystemExit):
         cli.main(args)
+
+
+@pytest.mark.parametrize(
+    "t,summary,course",
+    [
+        ("0925", False, False),
+        ("0930", True, False),
+        ("0935", True, True),
+        ("0940", False, True),
+        ("0947", False, False),
+        ("1130", True, True),
+        ("1135", True, False),
+        ("1245", False, False),
+        ("1300", True, False),
+        ("1305", True, True),
+        ("1456", False, True),
+        ("1501", True, True),
+        ("1505", True, False),
+    ],
+)
+def test_minute_runner_preserves_old_windows(tmp_path, t, summary, course):
+    runner = Path(__file__).resolve().parents[2] / "deploy/launchd/intraday-summary-runner.sh"
+    program = (
+        runner.read_text()
+        .replace("/Users/alyx/tradeSystem", str(tmp_path))
+        .replace("$(TZ=Asia/Shanghai /bin/date '+%u')", "5")
+        .replace("$(TZ=Asia/Shanghai /bin/date '+%H%M')", t)
+    )
+    executable = tmp_path / "scripts/project-python"
+    executable.parent.mkdir()
+    executable.write_text('#!/bin/bash\necho "$*" >> called\n[[ "$*" != *0811* ]]\n')
+    executable.chmod(0o700)
+    result = subprocess.run(
+        ["/bin/bash", "-c", program],
+        cwd=tmp_path,
+        env={"HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    calls = (tmp_path / "called").read_text() if (tmp_path / "called").exists() else ""
+    assert calls.count("intraday-summary run") == int(summary)
+    assert calls.count("course_0811.py --tick --save --input-by launchd --no-push") == int(course)
 
 
 def test_track_expiry_and_no_rerank_when_intermediate_missing(offline):
@@ -400,3 +444,67 @@ def test_guard_all_slots_and_correct_schedule_identity(monkeypatch):
         assert cli.main(["--tick", "--save", "--input-by", "launchd", "--no-push"]) == 0
         assert run.call_args.args == (D, t.strftime("%H%M"))
         assert run.call_args.kwargs["live"] and run.call_args.kwargs["actor"] == "launchd"
+
+
+@pytest.mark.parametrize("stage", ["before_review", "no_review", "review_failure"])
+def test_close_collection_once_and_local_only(offline, monkeypatch, stage):
+    """同一 20:15 入口的相邻任务有无复核、复核失败，都只产生一份独立本地观察。"""
+    from automations import course_models_daily as job
+
+    monkeypatch.setattr(job, "ROOT", offline["root"] / "scheduled")
+    monkeypatch.setattr(job, "shanghai_now", lambda: clock(D, "20:15:10"))
+    monkeypatch.setattr(s, "shanghai_now", job.shanghai_now)
+    monkeypatch.setattr(job, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr(job, "_init_tushare_provider", lambda: offline["tp"])
+    monkeypatch.setattr(job.scanner, "load_verified_calendar_map", lambda *_: {D: True, P: True})
+    monkeypatch.setattr(job, "scan", lambda *_: ({}, None))
+    monkeypatch.setattr(job, "render", lambda *a, **kw: ("旧卡片", "原文"))
+    monkeypatch.setattr(job, "combinations", lambda *_: {})
+    monkeypatch.setattr(s, "run", Mock(wraps=s.run))
+    review_inputs = []
+
+    def adjacent(*args, **kwargs):
+        if stage != "no_review":
+            review_inputs.append((kwargs["before_review"](), s.run.call_count))
+        if stage == "review_failure":
+            raise RuntimeError("上游复核不可用")
+        return {"status": "complete"}
+
+    monkeypatch.setattr(job.course_0823, "run", adjacent)
+    monkeypatch.setattr(job, "dispatched", lambda *args: True)
+    monkeypatch.setattr(job.shape_review, "network_settings", lambda: {})
+    monkeypatch.setattr(job.shape_review, "review_batch", Mock(return_value={}))
+    monkeypatch.setattr(job, "_run_yin_break_tracker", Mock(return_value={"status": "complete"}))
+    monkeypatch.setattr(job, "deliver", Mock(return_value={"status": "sent", "http_status": 200, "errcode": 0}))
+    monkeypatch.setattr(job, "confirmed", lambda *args: True)
+    assert job.main(["--slot", "2015", "--save", "--input-by", "launchd", "--push"]) == 0
+    assert review_inputs == ([] if stage == "no_review" else [(None, 1)])
+    s.run.assert_called_once()
+    job.deliver.assert_called_once()
+    assert job.deliver.call_args.args[2] == "原文"
+    report, _ = s.read_report(offline["root"] / "0811" / "scheduled", D, "2015", True)
+    assert report["ladder"]["hits"] == [HIT]
+    output = job.ROOT / "runs" / D / "2015"
+    assert (output / "card.md").read_text() == "原文"
+    assert "course_0811" not in json.loads((output / "scan.json").read_text())
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_summary_only_records_exit_status(tmp_path, exit_code):
+    launch = Path(__file__).resolve().parents[2] / "deploy/launchd"
+    clock = tmp_path / "deploy/launchd/run-clock.sh"
+    clock.parent.mkdir(parents=True)
+    clock.write_bytes((launch / "run-clock.sh").read_bytes())
+    executable = tmp_path / "scripts/project-python"
+    executable.parent.mkdir()
+    executable.write_text(f"#!/bin/bash\nexit {exit_code}\n")
+    executable.chmod(0o700)
+    program = ((launch / "intraday-summary-runner.sh").read_text()
+               .replace("/Users/alyx/tradeSystem", str(tmp_path))
+               .replace("$(TZ=Asia/Shanghai /bin/date '+%u')", "5")
+               .replace("$(TZ=Asia/Shanghai /bin/date '+%H%M')", "0930"))
+    result = subprocess.run(["/bin/bash", "-c", program], cwd=tmp_path, capture_output=True,
+                            env={"HOME": str(tmp_path), "XPC_SERVICE_NAME": "com.alyx.tradesystem.intraday-summary"})
+    assert result.returncode == exit_code
+    end, = (tmp_path / "data/runs/schedule").glob("*/intraday-summary.*.end")
+    assert int(end.read_text().split()[1]) == exit_code

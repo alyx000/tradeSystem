@@ -2,7 +2,7 @@
 
 覆盖范围：
 - 模式一 `macd-cyq`：T 日涨停股（剔 ST/退市/北交所）中，前复权日线满足
-  ① MACD(DIF) 零上创近 N 日新高、② 均线多头排列、③ CYQ 获利比例 >= 95% 且主峰位于现价下方。
+  ① DIF 与收盘价双突破且此前 20 根日 K 均未突破、② 均线多头排列、③ CYQ 获利比例 >= 95% 且主峰位于现价下方。
 - 模式二 `amp-20cm`：T 日 20cm（300/301/688/689）非一字涨停股，在 T+1 日满足
   ① 振幅 > 8%、② 跌幅 < 5%（涨跌幅 > -5%）、③ 默认排除已封 20cm 连板。
   同时支持 `post`（T+1 日线复盘/历史）与 `live`（T+1 盘中实时快照 + 新鲜度守卫）两种模式。
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import date as dt_date, datetime, timedelta
 from functools import partial
+from inspect import signature
 import math
 from pathlib import Path
 import re
@@ -73,7 +74,7 @@ from utils.course_models import (
     is_early_seal_time,
     is_one_word_limit_up,
     is_st_or_delisting,
-    macd_dif_breakout,
+    evaluate_first_wave, first_wave_history, FIRST_WAVE_PARAMS,
 )
 from utils.cyq import compute_cyq
 from utils.pattern import ma_alignment
@@ -302,7 +303,7 @@ class _MacdSettings(NamedTuple):
 
 
 def _evaluate_macd_stock(
-    item, daily_map, *, tushare_provider, day_iso, verifier, settings: _MacdSettings,
+    item, daily_map, *, tushare_provider, day_iso, verifier, settings: _MacdSettings, expected_days,
 ) -> _MacdEvaluation:
     """单股核验。缺证据、计算失败和已核验未命中分别计数。"""
     ts_code = _norm_ts_code(item.get("code") or item.get("ts_code"))
@@ -343,7 +344,7 @@ def _evaluate_macd_stock(
             or abs(bars[-1]["close"] - raw_close) > 0.005):
         return _MacdEvaluation("error", {"ts_code": ts_code, "name": name, "error": "换手缺日、日期重复或价格与日线不符"})
     closes = [b["close"] for b in bars]
-    macd_info = macd_dif_breakout(closes, lookback=settings.dif_lookback)
+    macd_info = evaluate_first_wave(bars, expected_days, lookback=settings.dif_lookback)
     ma_main = ma_alignment(closes, windows=settings.ma_windows)
     ma_strict = ma_alignment(closes, windows=STRICT_MA_WINDOWS)
 
@@ -352,7 +353,9 @@ def _evaluate_macd_stock(
             "ts_code": ts_code,
             "name": name,
             "valid_bars": len(bars),
-            "macd_state": macd_info["state"],
+            "required_bars": len(expected_days),
+            "missing_open_dates": [d for d in expected_days if d not in dates],
+            "macd_state": macd_info["state"], "reason": macd_info.get("reason"),
             "ma_state": ma_main["state"],
         })
 
@@ -371,12 +374,14 @@ def _evaluate_macd_stock(
             "ts_code": ts_code,
             "name": name,
             "valid_bars": len(bars),
-            "macd_state": macd_info["state"],
+            "required_bars": len(expected_days),
+            "missing_open_dates": [d for d in expected_days if d not in dates],
+            "macd_state": macd_info["state"], "reason": macd_info.get("reason"),
             "ma_state": ma_main["state"],
             "cyq_state": cyq_eval["state"],
         })
 
-    cond_macd = bool(macd_info["dif_new_high"])
+    cond_macd = bool(macd_info["first_wave"])
     cond_ma = bool(ma_main["aligned"])
     cond_cyq = bool(cyq_eval["passed"])
     passed_count = int(cond_macd) + int(cond_ma) + int(cond_cyq)
@@ -406,7 +411,7 @@ def _evaluate_macd_stock(
             "fallback_total_days": cyq_meta.get("fallback_total_days", 0),
         },
         "conditions": {
-            "macd_dif_new_high": cond_macd,
+            "first_wave": cond_macd,
             "ma_aligned": cond_ma,
             "cyq_passed": cond_cyq,
         },
@@ -441,7 +446,7 @@ def scan_macd_cyq_limit_up(
     max_limit_times: int | None = None,
     retrospective: bool = False,
 ) -> dict[str, Any]:
-    """扫描 T 日涨停股中满足模式一（MACD DIF 新高 + 均线多头 + CYQ 获利≥95%单峰）的标的。"""
+    """扫描 T 日涨停股中满足模式一（收盘价与 DIF 双突破 + 均线多头 + CYQ 获利≥95%单峰）的标的。"""
     day_iso = normalize_trade_date(trade_date)
     if not day_iso:
         raise ValueError("trade_date 不能为空")
@@ -453,15 +458,25 @@ def scan_macd_cyq_limit_up(
     )
     params = {**settings._asdict(), "ma_windows": list(ma_windows)}
 
+    params["first_wave"] = dict(FIRST_WAVE_PARAMS)
     limit_res = tushare_provider.get_limit_up_list(day_iso)
-    if not _valid_list(limit_res, day_iso):
+    calendar_error = None
+    try:
+        expected_days, _ = resolve_open_dates_ending_at(
+            tushare_provider, day_iso, first_wave_history(dif_lookback),
+        )
+        if expected_days[-1] != day_iso:
+            calendar_error = "目标日非开放日"
+    except Exception:  # noqa: BLE001 - 日历接口异常时隔离整日，不依赖周历猜测。
+        calendar_error = "突破窗口开放日历未核全"
+    if calendar_error or not _valid_list(limit_res, day_iso):
         return {
             "schema": "course-model-macd-cyq-v1",
             "model": "macd-cyq",
             "trade_date": day_iso,
             "generated_at": datetime.now(_SHANGHAI).isoformat(),
             "status": "source_failed",
-            "error": f"获取 {day_iso} 涨停名单失败: {limit_res.error or '空结果'}",
+            "error": calendar_error or f"获取 {day_iso} 涨停名单失败: {limit_res.error or '空结果'}",
             "params": params,
             "summary": {},
             "hits": [],
@@ -470,6 +485,13 @@ def scan_macd_cyq_limit_up(
             "errors": [],
         }
 
+    # 长假可能让默认的 210 自然日短于 60 根暖机 + 60 根前高 + 20 根回查 + 今日。
+    # 仅延长日历不足的默认区间，不因个股缺数改变窗口，也不放宽因子校验。
+    fetch_days = lookback_calendar_days
+    if lookback_calendar_days == 210 and dif_lookback == DEFAULT_DIF_LOOKBACK:
+        span = dt_date.fromisoformat(day_iso) - dt_date.fromisoformat(expected_days[0])
+        fetch_days = max(fetch_days, span.days)
+    settings = settings._replace(lookback_calendar_days=fetch_days)
     raw_stocks = list(limit_res.data.get("stocks") or [])
 
     # 同步拉取当日全市场日线（1 次调用），用于标注当日是否一字板及核对未复权收盘价
@@ -508,7 +530,7 @@ def scan_macd_cyq_limit_up(
     for item in candidates:
         evaluation = _evaluate_macd_stock(
             item, daily_map, tushare_provider=tushare_provider, day_iso=day_iso,
-            verifier=verifier, settings=settings,
+            verifier=verifier, settings=settings, expected_days=expected_days,
         )
         if evaluation.state == "error":
             errors.append(evaluation.record)
@@ -557,6 +579,7 @@ def scan_macd_cyq_limit_up(
         "status": status,
         "params": params,
         "summary": {
+            "fetch_calendar_days": fetch_days,
             "raw_limit_up_count": len(raw_stocks),
             "excluded_st_or_bj": excluded_st_or_bj,
             "excluded_high_board": excluded_high_board,
@@ -663,12 +686,20 @@ def _classify_amplitude(
         if gap:
             stale_or_missing.append(gap)
             continue
-        up = _safe_float(ceilings.get(ts_code, {}).get("up_limit"))
+        lim_row = ceilings.get(ts_code, {})
+        up = _safe_float(lim_row.get("up_limit"))
+        down = _safe_float(lim_row.get("down_limit"))
         if up is None or not 0 < up < 99999 or not _safe_float(quote.get("open")):
             stale_or_missing.append({"ts_code": ts_code, "name": cand["name"], "reason": "当日限价或开盘价未核实"})
             continue
+        if "down_limit" in lim_row and (down is None or not 0 < down < up):
+            stale_or_missing.append({"ts_code": ts_code, "name": cand["name"], "reason": "当日跌停价未核实或矛盾"})
+            continue
+        quote_with_limits = dict(quote, up_limit=up)
+        if down is not None:
+            quote_with_limits["down_limit"] = down
         ev = evaluate_20cm_amplitude(
-            dict(quote, up_limit=up),
+            quote_with_limits,
             min_amplitude=min_amplitude,
             max_drop=max_drop,
             max_gain=max_gain,
@@ -987,6 +1018,15 @@ _SLOT_BUCKET_ORDER: dict[str, tuple[str, ...]] = {
 }
 
 
+# 与定时入口共同核验完整参数，禁止缺字段或旧版父池进入当日复核。
+DEFAULT_MACD_PARAMS = {
+    k: list(p.default) if isinstance(p.default, tuple) else p.default
+    for k, p in signature(scan_macd_cyq_limit_up).parameters.items()
+    if p.kind == p.KEYWORD_ONLY and k != "retrospective"
+}
+DEFAULT_MACD_PARAMS["first_wave"] = dict(FIRST_WAVE_PARAMS)
+
+
 def _previous_macd_pool(tushare_provider, prev_iso, *, archive_root, auto_scan_prev):
     """仅缺档或事后核验版允许重算。损坏和来源失败须保留原原因。"""
     reason = "未找到本地归档"
@@ -995,6 +1035,9 @@ def _previous_macd_pool(tushare_provider, prev_iso, *, archive_root, auto_scan_p
         # 事后价格核验只用于单日复查。盘中池严格重算，禁用重算时按缺档处理。
         if envelope["report"].get("factor_verifications"):
             reason = "仅有事后核验版，不能用于盘中"
+            raise FileNotFoundError(reason)
+        if envelope["report"].get("status") != "source_failed" and envelope["report"].get("params") != DEFAULT_MACD_PARAMS:
+            reason = "前日归档缺少双突破条件或参数与默认值不符"
             raise FileNotFoundError(reason)
         prev_report = envelope["report"]
         prev_pool_source = f"archived:{prev_iso}"
@@ -1041,6 +1084,7 @@ def scan_macd_cyq_intraday(
         "mode": mode,
         "stop_drop_pct": stop_drop_pct,
         "auto_scan_prev": auto_scan_prev,
+        "first_wave": dict(FIRST_WAVE_PARAMS),
     }
 
     try:

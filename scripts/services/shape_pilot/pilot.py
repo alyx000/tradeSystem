@@ -1,4 +1,4 @@
-"""六组共享同一把本机锁。每批报告本身是计费回执，先预占再发请求，丢失回包不重试。"""
+"""六组、0408 和 0323 共用一把本机锁和月度限额。先预占再发请求，丢失回包不重试。"""
 
 from __future__ import annotations
 
@@ -20,6 +20,10 @@ TZ = ZoneInfo("Asia/Shanghai")
 START = date(2026, 12, 14)
 TRIAL_DAYS = 20
 MAX_SECONDS = 900
+COURSE_VERSION = "0408-astra-v1"
+COURSE_0323_VERSION = "0323-astra-v1"
+COURSE_STAGES = {"sample": ("weak", "volume", "mainline", "string"),
+                 "morning": ("weak",), "close": ("volume", "mainline", "string")}
 
 
 class CalendarError(ValueError):
@@ -115,6 +119,89 @@ def load_batches(root):
     return batches
 
 
+def course_batches(root):
+    """只共享费用。明细、计数和试点日序仍按各自来源独立。"""
+    batches = []
+    for mode, kinds in COURSE_STAGES.items():
+        for folder in sorted((root / "0408" / mode).glob("*")):
+            if not folder.is_dir():
+                continue
+            batch = read(folder / "report.json")
+            if (
+                batch["date"] != folder.name
+                or batch["mode"] != mode
+                or date.fromisoformat(batch["date"]).isoformat() != batch["date"]
+                or date.fromisoformat(batch["run_day"]).isoformat() != batch["run_day"]
+                or datetime.fromisoformat(batch["started_at"]).astimezone(TZ).date().isoformat() != batch["run_day"]
+                or batch["version"] != COURSE_VERSION
+                or batch["model"] != review.MODEL
+                or tuple(r["kind"] for r in batch["rows"]) != kinds
+                or (mode != "sample" and batch["date"] != batch["run_day"])
+                or (mode == "sample" and batch["date"] >= batch["run_day"])
+            ):
+                raise ValueError("0408 费用回执身份不符")
+            batches.append(batch)
+    return batches
+
+
+def read_0323(folder):
+    """含未完成的预占。不可把样本、旧试跑或其他来源当作正式的 0323 费用。"""
+    b = read(folder / "report.json")
+    start = datetime.fromisoformat(b["started_at"])
+    day = folder.name
+    sources.require(
+        b["version"] == COURSE_0323_VERSION
+        and b["model"] == review.MODEL
+        and b["mode"] == "close"
+        and b["input_by"] == "launchd"
+        and start.tzinfo is not None
+        and in_window(start.astimezone(TZ))
+        and start.astimezone(TZ).date().isoformat() == day == b["date"] == b["run_day"]
+        and isinstance(b["rows"], list)
+        and b["status"] in ("partial", "complete", "skipped")
+        and len(b["source_sha256"]) == 64
+    )
+    seen = set()
+    for r in b["rows"]:
+        key = (r["kind"], r["code"])
+        sources.require(key not in seen and r["kind"] in ("weekly", "monthly", "wave"))
+        seen.add(key)
+        if "hold" in r:
+            sources.require(
+                type(r["hold"]) is int
+                and r["hold"] == r["max_micro_usd"] > 0
+                and r["status"] in ("unconfirmed", "complete", "source_failed")
+            )
+        else:
+            sources.require(r["status"] in ("missing_data", "not_run") and "usage" not in r)
+        if "usage" in r:
+            u = r["usage"]
+            details = {"cached_tokens": u["cached_tokens"]}
+            if not u["estimated_writes"]:
+                details["cache_write_tokens"] = u["write_tokens"]
+            expected = review.usage(
+                {
+                    "usage": {
+                        "input_tokens": u["input_tokens"],
+                        "output_tokens": u["output_tokens"],
+                        "input_tokens_details": details,
+                    }
+                }
+            )
+            sources.require(expected == u)
+        sources.require(r["status"] != "complete" or "usage" in r)
+    return b
+
+
+def batches_0323(root):
+    return [read_0323(folder) for folder in sorted((root / "0323" / "close").glob("*")) if folder.is_dir()]
+
+
+def all_charges(root):
+    """统一读取三个独立目录，任一份异常都不能按零费用继续。"""
+    return load_batches(root) + course_batches(root) + batches_0323(root)
+
+
 def budget(batches, month):
     metered = reserved = 0
     for b in batches:
@@ -188,7 +275,7 @@ def request_limit(seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
-def _call(row, source, prompt, expected, timeout):
+def _call(row, source, prompt, expected, timeout, parser=None):
     try:
         with request_limit(timeout):
             payload = review.request(prompt, timeout)
@@ -196,7 +283,7 @@ def _call(row, source, prompt, expected, timeout):
         api.check_response_model(payload, model=review.MODEL)
         row["usage"] = review.usage(payload)
         text = api.response_text(payload, model=review.MODEL)
-        row.update(review.parse(source, text, expected))
+        row.update((parser or review.parse)(source, text, expected))
     except api.ResponseFailure as exc:
         # 仅使用固定的类别，绝不保存异常原文。
         kind = str(exc).split(":", 1)[0]
@@ -226,6 +313,30 @@ def sample_scope(batch, kind):
         sources={k: v for k, v in batch["sources"].items() if k in keys},
         rows=[r for r in batch["rows"] if sources.group_for(r["kind"]) in keys],
     )
+
+
+def charge_locked(path, report, tasks, root, *, seconds, allowed, parser=None):
+    """所有来源均须在同一锁内读全月回执，按实际运行月计费，先落盘再请求。"""
+    used = sum(budget(all_charges(root), report['run_day'][:7]).values())
+    deadline = monotonic() + seconds
+    stop = "" if os.getenv("OPENAI_API_KEY", "").strip() else "未配置 API 密钥"
+    for row, source, prompt, expected in tasks:
+        timeout = min(60, int(deadline - monotonic()))
+        t = now()
+        if timeout < 1 or t.date().isoformat() != report["run_day"] or not allowed(t):
+            stop = "已超出复核时窗"
+        hold = review.reserve(prompt)
+        if stop or used + hold > review.MONTHLY_MICRO_USD:
+            row["reason"] = stop or "月度余额不足以预留本次费用"
+            continue
+        row.update(status="unconfirmed", hold=hold, reason="计费已预留，未获确认")
+        save(path, report)
+        _call(row, source, prompt, expected, timeout, parser)
+        fee = row.get("usage", {}).get("micro_usd")
+        if fee is None or fee > hold:
+            stop = "上次费用未确认或超过预留，停止本批"
+        used += hold if fee is None else fee
+        save(path, report)
 
 
 def process(root, batch, mode, actor, *, sample_kind=None):
@@ -265,26 +376,8 @@ def process(root, batch, mode, actor, *, sample_kind=None):
             sources.require(len(tasks) == 1 and batch["sources"][sample_kind]["status"] in sources.VALID)
         report.update(input_by=actor, started_at=started.isoformat(), run_day=run_day, status="partial")
         path = root / mode / batch["date"] / "report.json"
-        used = sum(budget(batches, run_day[:7]).values())
-        deadline = monotonic() + MAX_SECONDS
-        stop = "" if os.getenv("OPENAI_API_KEY", "").strip() else "未配置 API 密钥"
-        for row, source, prompt, expected in tasks:
-            timeout = min(60, int(deadline - monotonic()))
-            t = now()
-            if timeout < 1 or t.date() != started.date() or (mode == "scheduled" and not in_window(t)):
-                stop = "已超出复核时窗"
-            hold = review.reserve(prompt)
-            if stop or used + hold > review.MONTHLY_MICRO_USD:
-                row["reason"] = stop or "月度余额不足以预留本次费用"
-                continue
-            row.update(status="unconfirmed", hold=hold, reason="计费已预留，未获确认")
-            save(path, report)
-            _call(row, source, prompt, expected, timeout)
-            fee = row.get("usage", {}).get("micro_usd")
-            if fee is None or fee > hold:
-                stop = "上次费用未确认或超过预留，停止本批"
-            used += hold if fee is None else fee
-            save(path, report)
+        charge_locked(path, report, tasks, root,
+                      seconds=MAX_SECONDS, allowed=lambda t: mode != "scheduled" or in_window(t))
         rows_verified = all(
             r["status"] == "complete" or (r.get("sample_skip") and r["status"] == "not_run")
             for r in report["rows"]
