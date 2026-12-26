@@ -1696,7 +1696,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--title", default=DEFAULT_TITLE, help="首次创建时的表格标题")
     parser.add_argument("--create-if-missing", action="store_true", help="无现有表格记录时自动创建私有表格")
     parser.add_argument("--market-days", type=int, default=0, help="大盘情绪日度导出天数（0=全量）")
-    parser.add_argument("--sector-days", type=int, default=60, help="新高行业分布导出天数（默认 60）")
+    parser.add_argument(
+        "--sector-days",
+        type=int,
+        default=60,
+        help="新高行业分布读取天数上限（默认 60；图表最多汇总最近 30 个有新高记录的交易日）",
+    )
     parser.add_argument("--input-by", required=True, help="触发操作者标识（如 USER / codex_automation）")
     parser.add_argument("--dry-run", action="store_true", help="仅本地提取与脱敏校验，不写入云端")
     parser.add_argument("--skip-format", action="store_true", help="日常增量刷新时跳过表头格式与自动列宽")

@@ -104,22 +104,24 @@ def test_save_derived_facts_alias_forwards_keyword_only_first_run_id(monkeypatch
         repository.save_derived_facts("CONN", [], "positional-not-allowed")
 
 
-def test_scripts_package_path_imports_work_from_repo_root():
-    import subprocess
-    import sys
-
-    repo_root = Path(__file__).resolve().parents[2]
-    modules = (
+@pytest.mark.parametrize(
+    "module_name",
+    (
         "scripts.tools.tradenote_prewrite_qa",
         "scripts.cli.earnings_digest",
         "scripts.cli.research_digest",
         "scripts.services.monthly_pattern.financials",
         "scripts.services.monthly_pattern.market",
         "scripts.services.monthly_pattern.valuation",
-    )
-    code = "import importlib; " + "; ".join(f"importlib.import_module({m!r})" for m in modules)
+    ),
+)
+def test_scripts_package_path_imports_work_from_repo_root(module_name: str):
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
     proc = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", f"import importlib; importlib.import_module({module_name!r})"],
         cwd=repo_root,
         capture_output=True,
         text=True,
