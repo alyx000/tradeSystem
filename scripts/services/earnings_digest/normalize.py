@@ -16,7 +16,6 @@ from typing import Any
 # forecast type 8 分类 → 公告方向（市场投票 2×2 的公告轴；亦用于分类计数排序）
 POSITIVE_TYPES = ("预增", "扭亏", "续盈", "略增")
 NEGATIVE_TYPES = ("预减", "首亏", "续亏", "略减")
-ALL_TYPES = POSITIVE_TYPES + NEGATIVE_TYPES
 
 _YUAN_PER_WAN = 10_000.0
 

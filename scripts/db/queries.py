@@ -36,12 +36,6 @@ def _scrub_decommissioned_market_fields(row: dict | None) -> dict | None:
     return row
 
 
-def _fts_match_expr(keyword: str) -> str:
-    """将关键词转为 FTS5 MATCH 表达式。对中文用短语匹配。"""
-    safe = keyword.replace('"', '""')
-    return f'"{safe}"'
-
-
 def _extract_raw_payload_rows(payload_json: str) -> list[dict]:
     try:
         payload = json.loads(payload_json)
@@ -1607,24 +1601,6 @@ def get_regulatory_monitors(
     return _rows_to_list(rows)
 
 
-def get_regulatory_by_stock(
-    conn: sqlite3.Connection,
-    ts_code: str,
-    *,
-    limit: int = 50,
-) -> list[dict]:
-    rows = conn.execute(
-        """
-        SELECT * FROM stock_regulatory_monitor
-        WHERE ts_code = ?
-        ORDER BY publish_date DESC, id DESC
-        LIMIT ?
-        """,
-        (ts_code.upper().strip(), limit),
-    ).fetchall()
-    return _rows_to_list(rows)
-
-
 # ──────────────────────────────────────────────────────────────
 # 交易所重点提示证券 stk_alert（同花顺/券商 App「重点监控」数据源之一）
 # ──────────────────────────────────────────────────────────────
@@ -2264,11 +2240,3 @@ def list_broker_executions(
     sql += " ORDER BY biz_date DESC, exec_time DESC, id DESC"
     cur = conn.execute(sql, params)
     return _broker_rows_to_list(cur, cur.fetchall())
-
-
-def count_broker_executions(conn: sqlite3.Connection, *, include_void: bool = False) -> int:
-    sql = "SELECT COUNT(*) FROM broker_executions"
-    if not include_void:
-        sql += " WHERE COALESCE(is_void, 0) = 0"
-    row = conn.execute(sql).fetchone()
-    return int(row[0] if row else 0)

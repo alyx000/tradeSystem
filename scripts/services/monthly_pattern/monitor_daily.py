@@ -36,13 +36,6 @@ PUSH_MAX_BYTES = 18_000
 
 _CODE_RE = re.compile(r"^\d{6}$")
 _RUN_STATUSES = {"complete", "partial", "blocked"}
-_BUCKETS = {
-    "candidate",
-    "waiting_reclaim",
-    "indeterminate",
-    "data_blocked",
-    "excluded_st",
-}
 _STAGES = {
     "resonance_observed",
     "daily_reactivated",

@@ -26,7 +26,6 @@ DIRECT_IMAGE_MIME = {
     ".webp": "image/webp",
     ".gif": "image/gif",
 }
-DIRECT_IMAGE_SUFFIXES = set(DIRECT_IMAGE_MIME)
 CONVERTIBLE_IMAGE_SUFFIXES = {".heic", ".tif", ".tiff"}
 SUPPORTED_AUDIO_SUFFIXES = {".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".wav", ".webm", ".ogg", ".flac"}
 AUDIO_GUIDANCE_PROMPT = "简体中文A股港股短线交易复盘与课程逐字转写，保留指数、板块、个股、资金流与交易术语，不要摘要。"

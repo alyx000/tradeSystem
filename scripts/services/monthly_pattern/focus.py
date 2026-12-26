@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from numbers import Real
 from typing import Any
 
 from services.monthly_pattern import financials

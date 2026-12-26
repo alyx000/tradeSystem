@@ -1026,10 +1026,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def serialize_results(results: list[ProcessResult]) -> str:
-    return serialize_summary(results, [])
-
-
 def result_to_dict(result: ProcessResult) -> dict:
     return result.__dict__ | {
         "source": str(result.source),

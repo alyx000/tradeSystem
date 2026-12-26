@@ -1364,41 +1364,6 @@ class PlanningService:
     def _default_judgement_candidates(self, ambiguities: list[str]) -> list[dict[str, Any]]:
         return [{"label": text, "notes": "需人工确认"} for text in ambiguities]
 
-    def _build_watch_items(
-        self,
-        stock_focus: list[dict[str, Any]],
-        fact_candidates: list[dict[str, Any]],
-        judgement_candidates: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        by_subject: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-        for candidate in fact_candidates:
-            identity = self._candidate_identity(candidate)
-            by_subject.setdefault(identity, []).append(
-                {
-                    "check_type": candidate["check_type"],
-                    "label": candidate["label"],
-                    "params": candidate["params"],
-                }
-            )
-
-        watch_items: list[dict[str, Any]] = []
-        for index, item in enumerate(stock_focus):
-            identity = self._watch_item_identity(item)
-            watch_items.append(
-                {
-                    "subject_type": item.get("subject_type", "stock"),
-                    "subject_code": item.get("subject_code", ""),
-                    "subject_name": item.get("subject_name", ""),
-                    "reason": item.get("reason", ""),
-                    "fact_checks": by_subject.get(identity, []),
-                    "judgement_checks": judgement_candidates if index == 0 else [],
-                    "trigger_conditions": [],
-                    "invalidations": [],
-                    "priority": index + 1,
-                }
-            )
-        return watch_items
-
     def _merge_draft_candidates_into_watch_items(self, draft: dict[str, Any]) -> list[dict[str, Any]]:
         watch_items = json.loads(draft["watch_items_json"] or "[]")
         fact_candidates = json.loads(draft["fact_check_candidates_json"] or "[]")

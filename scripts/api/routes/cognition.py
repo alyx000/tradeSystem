@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
-from typing import Any, Optional
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from api.deps import get_db_conn  # noqa: F401  (保留占位，service 自行开连接)
 from services.cognition_service import CognitionService

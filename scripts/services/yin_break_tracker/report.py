@@ -8,9 +8,7 @@ from typing import Any
 from .rules import (
     EVENT_LABELS,
     LEVEL_KEYS,
-    LEVEL_LABELS,
     LEVEL_SHORT_LABELS,
-    LEVEL_STATUS_LABELS,
     SIGNAL_TYPE_LABELS,
     STAGE_LABELS,
     format_exit_reason_label,

@@ -942,58 +942,6 @@ class IngestService:
             entities=entities,
         )
 
-    def _record_skeleton_run(
-        self,
-        interface: dict[str, Any],
-        target_date: str,
-        *,
-        triggered_by: str,
-        input_by: str | None,
-        notes: str,
-    ) -> dict[str, Any]:
-        started_at = datetime.now().isoformat(timespec="microseconds")
-        run_id = f"ingest_{interface['interface_name']}_{uuid4().hex[:12]}"
-        params = self._default_params(interface, target_date)
-        with get_db(self.db_path) as conn:
-            migrate(conn)
-            conn.execute(
-                """
-                INSERT INTO ingest_runs
-                (run_id, interface_name, provider, stage, biz_date, target_date, params_json,
-                 status, row_count, started_at, finished_at, duration_ms, triggered_by, input_by, notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    interface["interface_name"],
-                    interface["provider_method"],
-                    interface["stage"],
-                    target_date,
-                    target_date,
-                    json.dumps(params, ensure_ascii=False),
-                    "empty",
-                    0,
-                    started_at,
-                    started_at,
-                    0,
-                    triggered_by,
-                    input_by,
-                    notes,
-                ),
-            )
-        return {
-            "run_id": run_id,
-            "interface_name": interface["interface_name"],
-            "provider": interface["provider_method"],
-            "stage": interface["stage"],
-            "biz_date": target_date,
-            "target_date": target_date,
-            "status": "empty",
-            "row_count": 0,
-            "params": params,
-            "notes": notes,
-        }
-
     def _call_registered_interface(
         self,
         interface: dict[str, Any],
@@ -1189,31 +1137,3 @@ class IngestService:
             "snapshot_ids": snapshot_ids,
             "entity_count": entity_count,
         })
-
-    def describe_run_request(self, stage: str, target_date: str) -> dict[str, Any]:
-        interfaces = self._interfaces_for_stage(stage)
-        return {
-            "stage": stage,
-            "date": target_date,
-            "interface_count": len(interfaces),
-            "interfaces": interfaces,
-            "status": "todo",
-            "message": "IngestRunner 尚未接入 provider 调用；当前返回任务编排预览。",
-        }
-
-    def describe_interface_run(self, name: str, target_date: str) -> dict[str, Any]:
-        interface = get_interface(name)
-        if not interface:
-            return {
-                "status": "not_found",
-                "message": f"接口未注册: {name}",
-                "name": name,
-                "date": target_date,
-            }
-        return {
-            "status": "todo",
-            "message": "单接口执行骨架已接入，真实 provider 调用待后续实现。",
-            "name": name,
-            "date": target_date,
-            "interface": dict(interface),
-        }

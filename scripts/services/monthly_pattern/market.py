@@ -262,27 +262,6 @@ def _month_index(month: str) -> int:
     return int(year) * 12 + int(number)
 
 
-def validate_consecutive_month_ends(
-    month_ends: list[str],
-    *,
-    expected_months: int,
-) -> None:
-    """要求完成月窗口数量精确且自然月连续，禁止用更早月份填补中间缺口。"""
-    if len(month_ends) != expected_months:
-        raise SourceCoverageError(
-            f"完成月交易日历仅 {len(month_ends)} 个月，要求 {expected_months} 个月"
-        )
-    normalized = [_date(item) for item in month_ends]
-    if any(item is None for item in normalized) or normalized != sorted(set(normalized)):
-        raise SourceCoverageError("完成月交易日历包含非法、重复或乱序日期")
-    months = [str(item)[:7] for item in normalized]
-    for previous, current in zip(months, months[1:]):
-        if _month_index(current) != _month_index(previous) + 1:
-            raise SourceCoverageError(
-                f"完成月交易日历不连续: {previous} -> {current}"
-            )
-
-
 def select_as_of_universe_codes(
     universe_rows: list[dict],
     month_end: str,

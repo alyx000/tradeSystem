@@ -10,12 +10,6 @@ def move(x):
     return ("涨" if x > 0 else "跌") + f" {abs(x):.2f}%"
 
 
-def versus(x):
-    if x == 0:
-        return "相同"
-    return ("高" if x > 0 else "低") + f" {abs(x):.2f} 个百分点"
-
-
 def performance(values):
     up = sum(x > 0 for x in values)
     down = sum(x < 0 for x in values)

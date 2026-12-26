@@ -1,6 +1,5 @@
 """Re-evaluate v2 on all v1 calculable stocks; B selects the longest 2x segment anew."""
 import importlib.util,math
-from pathlib import Path
 import pandas as pd
 import numpy as np
 from .enrich import pkl
