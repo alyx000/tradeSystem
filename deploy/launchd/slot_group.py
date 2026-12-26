@@ -21,6 +21,14 @@ class Slot(NamedTuple):
 
 
 GROUPS = {
+    # 09:33 第二个计时器必须先启动，不能等待 09:35 的结果。正式取数仍由 CLI 守窗。
+    "board-break-intraday": tuple(
+        Slot(stage, start, end, ("scripts/project-python", "-B", "scripts/automations/board_break_tail_wait.py",
+                                 "--stage", stage, "--input-by", "launchd", "--push"))
+        for stage, start, end in (
+            ("open-review-5m", 928, 945), ("open-review", 933, 950), ("tail", 1443, 1500),
+        )
+    ),
     "course-models": tuple(
         Slot(key, start, end, ("scripts/project-python", "-B", "scripts/automations/course_models_daily.py",
                                "--slot", key, "--save", "--input-by", "launchd", "--push"))

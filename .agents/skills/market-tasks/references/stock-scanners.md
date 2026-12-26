@@ -32,7 +32,7 @@ scripts/project-python scripts/main.py emotion-leader daily --date YYYY-MM-DD --
 
 标准入口为 `scripts/project-python scripts/main.py board-break tail|open-review-5m|open-review --input-by USER --no-push [--json]`。北京时间 09:35、09:40 分别用五根、十根闭合分钟，交接按严格上一 SSE 开放日正式尾盘清单及 SHA256 核验。钉钉按阶段归档和去重。09:35 文案先列候选核验结果、正式观察和缺口，逐股简列名次及判断。见 [盘中断板反包](../../../../docs/board-break-intraday.md)。
 
-手工回验不推送。正式 14:50 尾盘扫描与次日 09:35、09:40 复核沿用各自回执。09:40 对照 09:35，列出全部数值候选。候选待核与核验为零分列。
+手工回验不推送。本机 `board-break-intraday` 负责三个时点，旧 Codex 定时任务保持暂停。正式 14:50 尾盘扫描与次日 09:35、09:40 复核沿用各自回执。09:40 对照 09:35，列出全部数值候选。候选待核与核验为零分列。
 
 ## 断板反包盘后扫描（board-break）
 

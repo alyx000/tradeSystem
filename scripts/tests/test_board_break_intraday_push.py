@@ -726,3 +726,63 @@ def test_partial_industry_coverage_must_survive_astra_copy(monkeypatch, defect):
         assert pages == [prose]
     else:
         assert pages is None and audit['reason'] == 'invalid_response'
+
+
+@pytest.mark.parametrize("stage", ["open-review-5m", "open-review", "tail"])
+def test_launchd_verifies_saved_batch_and_every_page(tmp_path, stage, monkeypatch):
+    from cli.board_break_intraday import verified_receipt
+
+    r = dict(report(stage=stage), input_by="launchd")
+    monkeypatch.setattr(push_report, "messages", lambda _: ["page one", "page two"])
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(r["cutoff"]) + timedelta(minutes=1)
+
+    monkeypatch.setattr("cli.board_break_intraday.datetime", Clock)
+    manifest = store.save(tmp_path, r, "本期")
+    account = Pusher()
+    receipt = store.deliver(tmp_path, manifest, "launchd", lambda: account,
+                            now=datetime.fromisoformat(r["cutoff"]))
+    assert len(account.calls) == 2
+    assert verified_receipt(tmp_path, manifest, stage, r["date"], receipt)
+    assert not verified_receipt(tmp_path, manifest, stage, "2026-11-26", receipt)
+    path = Path(receipt["receipt"])
+    original = json.loads(path.read_text())
+    pages = original["pages"]
+    bad_page = dict(pages[1], platform={"http_status": 200, "errcode": False})
+    for change in ({"pages_sent": 1}, {"pages": [pages[0], bad_page]}, {"pages": [pages[0], pages[0]]},
+                   {"pages": [dict(pages[0], page=True), pages[1]]},
+                   {"pages_attempted": 2.0}, {"pages_unattempted": False},
+                   {"input_by": "USER"}, {"manifest_sha256": "bad"}, {"report_status": "source_failed"},
+                   {"at": "2026-11-26T14:52:16+08:00"}):
+        record = {**original, **change}
+        path.write_bytes(store.encode(record))
+        assert not verified_receipt(tmp_path, manifest, stage, r["date"], {**record, "receipt": str(path)})
+    path.write_bytes(store.encode(original))
+    (manifest.parent / "report.md").write_text("其他报告")
+    assert not verified_receipt(tmp_path, manifest, stage, r["date"], receipt)
+
+
+def test_scheduler_never_replaces_original_parent_batch(monkeypatch):
+    from cli import board_break_intraday as cli
+    from main import build_parser
+
+    clock = datetime.fromisoformat("2026-11-27T09:40:11+08:00")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock
+
+    monkeypatch.setattr(cli, "datetime", Clock)
+    monkeypatch.setenv("TRADE_SLOT_SERVICE", "com.alyx.tradesystem.board-break-intraday")
+    monkeypatch.setenv("TRADE_SLOT_DAY", "2026-11-27")
+    monkeypatch.setenv("TRADE_SLOT_KEY", "open-review")
+    monkeypatch.setattr(cli, "get_readonly_connection", lambda: pytest.fail("must stop before data"))
+    parser = build_parser()
+    for extra in (["--batch", "old/manifest.json"], ["--date", "2026-11-27"]):
+        opts = parser.parse_args(["board-break", "open-review", "--input-by", "launchd",
+                                  "--json", "--push", *extra])
+        with pytest.raises(SystemExit, match="定时入口"):
+            cli.handle(opts)

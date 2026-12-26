@@ -6,7 +6,7 @@
 
 ## 定时交接
 
-仅原三条定时任务首次调用工具时用 `scripts/project-python -B scripts/automations/board_break_tail_wait.py`，参数按原槽位。09:28 → 09:35 五分钟复核，09:33 → 09:40 十分钟复核，14:43 → 14:50 尾盘扫描。只轮询同一进程，迟到交原 CLI 判定。定时 `--push`，手动回验 `--no-push`。开盘核对严格上一开放日正式尾盘父批次和 SHA，09:40 对照 09:35。见[盘中复核](../../docs/board-break-intraday.md)。
+仅本机 `board-break-intraday` 服务按阶段各启动一次 `scripts/project-python -B scripts/automations/board_break_tail_wait.py`，参数按原槽位。09:28 → 09:35 五分钟复核，09:33 → 09:40 十分钟复核，14:43 → 14:50 尾盘扫描。两个早盘计时器并行，迟到交原 CLI 判定。旧 Codex 任务保持暂停。定时 `--input-by launchd --push`，手动回验 `--no-push`。开盘核对严格上一开放日正式尾盘父批次和 SHA，09:40 对照 09:35。见[盘中复核](../../docs/board-break-intraday.md)。
 
 ## 盘中排名、依据与回执
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from automations.slot_identity import dispatched
 from db.connection import get_readonly_connection
 from services.board_break_intraday import data, service, store
 from services.board_break_intraday.windows import OPEN_STAGES, WINDOWS
@@ -36,6 +37,39 @@ def register(sub):
             p.add_argument('--batch',default=None,help='尾盘批次manifest.json；默认严格上一开放日最新批次')
 
 
+def verified_receipt(root, manifest, stage, day, delivery):
+    """只读核对当前正式批次和全部平台回执，不能把状态通知当作扫描成功。"""
+    try:
+        if manifest.parent.parent != root / "live" / day / stage:
+            return False
+        result, digest = store.load(manifest)
+        path = root / "delivery" / f"{day}-{stage}-result.json"
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        pages = receipt["pages"]
+        sent_at = datetime.fromisoformat(receipt["at"])
+        cutoff = datetime.fromisoformat(f"{day}T{WINDOWS[stage].cutoff}").replace(tzinfo=data.TZ)
+        return (
+            (result["date"], result["stage"], result["mode"]) == (day, stage, "live")
+            and delivery == {**receipt, "receipt": str(path)}
+            and receipt["manifest_sha256"] == digest
+            and receipt["report_status"] == result["status"]
+            and receipt["input_by"] == result["input_by"] == "launchd"
+            and receipt["status"] == "sent"
+            and sent_at.astimezone(data.TZ).date() == cutoff.date() and cutoff <= sent_at <= datetime.now(data.TZ)
+            and receipt["message_kind"] in ("report", "status")
+            and (receipt["message_kind"] == "status" or result["status"] == "complete")
+            and all(type(receipt[field]) is int
+                    for field in ("pages_total", "pages_sent", "pages_attempted", "pages_unattempted"))
+            and receipt["pages_total"] == receipt["pages_sent"] == receipt["pages_attempted"] == len(pages) > 0
+            and receipt["pages_unattempted"] == 0
+            and all(type(part["page"]) is int and part["page"] == index and part["status"] == "sent"
+                    and store._platform_status(part["platform"]) == "sent"
+                    for index, part in enumerate(pages, 1))
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, data.EvidenceError):
+        return False
+
+
 def handle(args):
     if not args.input_by.strip():
         raise SystemExit('--input-by不能为空')
@@ -45,7 +79,13 @@ def handle(args):
         raise SystemExit('历史演练禁止推送')
     if args.no_llm and args.push:
         raise SystemExit('关闭LLM时不能推送正式观察')
-    day=args.date or datetime.now(data.TZ).date().isoformat()
+    now = datetime.now(data.TZ)
+    if args.input_by == "launchd" and not (
+        args.push and args.json and not args.date and not getattr(args, "batch", None)
+        and dispatched("board-break-intraday", args.board_break_command, now)
+    ):
+        raise SystemExit("断板定时入口的服务、日期或阶段不符")
+    day=args.date or now.date().isoformat()
     try:
         # 先验证格式，禁止日期字符串成为任意文件路径。
         parsed=datetime.strptime(day,'%Y-%m-%d').date()
@@ -80,9 +120,16 @@ def handle(args):
             sector = standings.get('evidence', {}).get('sector')
             if sector:
                 response['pk']['sector'] = {k: sector.get(k) for k in ('status', 'captured_at', 'basis', 'reason')}
+            if args.input_by == "launchd":
+                response["manifest_sha256"] = store.sha(manifest.read_bytes())
+                response["parent_validation"] = result.get("parent_validation")
             if args.push:
                 try:
                     response['delivery'] = store.deliver(DEFAULT_OUTPUT, manifest, args.input_by)
+                    if (args.input_by == "launchd" and response["delivery"]["status"] == "sent"
+                            and not verified_receipt(DEFAULT_OUTPUT, manifest, args.board_break_command,
+                                                     day, response["delivery"])):
+                        response["delivery"].update(status="unknown", reason="本批回执或分段确认不完整")
                 except data.EvidenceError as exc:
                     response['delivery'] = dict(status='failed', reason=str(exc))
                 except Exception as exc:

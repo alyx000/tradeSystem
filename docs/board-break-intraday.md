@@ -6,11 +6,15 @@
 
 ## 北京时间定时复核
 
-计时器会用同一 Python 解释器执行正式 CLI。三个时点均从仓库根目录使用 `scripts/project-python` 启动，避免系统 Python 3.9 在推送前复验对局时因不支持 `zip(strict=True)` 而中断。
+仅由本机 `com.alyx.tradesystem.board-break-intraday` 在工作日分阶段调用 `scripts/project-python -B scripts/automations/board_break_tail_wait.py --stage 阶段 --input-by launchd --push`。计时器核对服务、日期和阶段，等待到截止时点后用同一解释器交给原正式 CLI，固定 `--input-by launchd --push --json`。不传历史日期，不手选父批次，不补跑。
 
-- 工作日 09:28 唤醒时运行 `scripts/project-python scripts/automations/board_break_tail_wait.py --stage open-review-5m --push`，到 09:35 交给 `board-break open-review-5m --input-by USER --push --json`。
-- 工作日 09:33 唤醒时运行 `scripts/project-python scripts/automations/board_break_tail_wait.py --stage open-review --push`，到 09:40 交给十分钟复核。
-- 工作日 14:43 唤醒时运行 `scripts/project-python scripts/automations/board_break_tail_wait.py --push`，到 14:50 交给尾盘扫描。三个阶段均由 CLI 核验交易日及截止后三分钟的正式采集窗口。
+| 阶段 | 唤醒 | 截止 | 停止新启动 |
+| --- | --- | --- | --- |
+| `open-review-5m` | 09:28 | 09:35 | 09:45 |
+| `open-review` | 09:33 | 09:40 | 09:50 |
+| `tail` | 14:43 | 14:50 | 15:00 |
+
+两个早盘计时器独立运行，第二个不等待首轮归档。正式采集仍限截止后 3 分钟内，迟到由原 CLI 判定并按原规则发送状态。超过上表启动时限不新开进程。分发按日期和阶段去重，回执不明不重发。检查本轮清单 SHA256、父批次、实际覆盖和各段送达，送达缺口通知不等于扫描完成。
 
 两次开盘复核独立归档和去重，使用严格上一 SSE 开放日最新可交接的正式尾盘清单，核对身份、规则与 SHA256。上午排除全天停牌、上一日收盘回封及本期截止涨跌停。尾盘筛选的 6% 涨幅上限仅用于尾盘。09:40 报告可对照同日同父批次的 09:35 排名和可比同源分钟。
 

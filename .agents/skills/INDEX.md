@@ -97,7 +97,7 @@
 | --- | --- |
 | 运行健康 | `make ingest-health` 查采集健康。`scripts/tools/ops_health.py` 和 `GET /api/ingest/operations` 查[运行健康](../../docs/operations-health.md)。仅既有 20:40 任务按 `AGENTS.md` 核实当日原批次已退出且无并发，先只读，再在授权窗口内对默认接口统一 `--repair` 一次。跳过、失败或部分完成不再逐项重试，保留专项检查和回读，禁止整批补跑及推送 |
 | 盘后与复盘 | `scripts/tools/market_followup.py`、`scripts/tools/sector_adjustment_risk.py`、`scripts/tools/consecutive_pool_backfill.py`。专项补采与正式 HTML 只读重算分开 |
-| 盘中 | `scripts/tools/intraday_events.py`、`scripts/automations/board_break_tail_wait.py`。断板三条定时任务先启动一次计时器，再按原任务核对文档 |
+| 盘中 | `scripts/tools/intraday_events.py`、`scripts/automations/board_break_tail_wait.py`。断板盘中三次复核共用本机 `board-break-intraday`，分阶段查[交接与回执](../topics/board-break.md) |
 | 独立研究 | 默认只读。下列独立研究和课程模型均不接入 20:00 主任务，不写业务表、不推送，`--save --input-by USER` 仅本地归档 |
 | ETF 期权与机构调研 | `scripts/tools/etf_options.py`（`snapshot`、`show`）查 `get_etf_option_chain`。`scripts/tools/institution_survey.py`（`scan`、`detail`、`show`）查 `get_institution_surveys` |
 | 筹码与分笔 | `scripts/tools/chip_distribution.py`（`calc`、`show`）查前复权与缺因子保护。`scripts/tools/stock_ticks.py`（`fetch`、`show`）用 `get_stock_ticks` 查最近交易日沪深 A 股与 ETF，不回补历史 |

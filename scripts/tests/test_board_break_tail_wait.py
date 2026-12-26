@@ -63,7 +63,41 @@ def test_late_arrival_reaches_original_cli_immediately_for_skip_receipt(monkeypa
 
     monkeypatch.setattr(runner, "wait_for_cutoff", wait_for_cutoff)
     monkeypatch.setattr(runner.os, "execv", lambda executable, args: command.extend(args))
+    if push_flag == "--push":
+        argv = [*argv, "--input-by", "launchd"]
+        monkeypatch.setenv("TRADE_SLOT_SERVICE", "com.alyx.tradesystem.board-break-intraday")
+        monkeypatch.setenv("TRADE_SLOT_DAY", late.date().isoformat())
+        monkeypatch.setenv("TRADE_SLOT_KEY", stage)
+        monkeypatch.setattr(runner, "partial", lambda *args: lambda: late)
+        monkeypatch.setattr(runner, "load_dotenv", lambda *_: None)
     runner.main(argv)
     assert command[1:] == [
-        str(runner.MAIN), "board-break", stage, "--input-by", "USER", push_flag, "--json",
+        str(runner.MAIN), "board-break", stage, "--input-by",
+        "launchd" if push_flag == "--push" else "USER", push_flag, "--json",
     ]
+
+
+@pytest.mark.parametrize("opts", [
+    ["--push"], ["--stage", "tail", "--input-by", "launchd", "--push"],
+    ["--stage", "open-review", "--input-by", "launchd", "--push"],
+    ["--stage", "open-review-5m", "--input-by", "launchd"],
+])
+def test_wrong_actor_or_slot_rejected_before_timer(monkeypatch, opts):
+    monkeypatch.setenv("TRADE_SLOT_SERVICE", "com.alyx.tradesystem.board-break-intraday")
+    monkeypatch.setenv("TRADE_SLOT_DAY", "2026-11-20")
+    monkeypatch.setenv("TRADE_SLOT_KEY", "open-review-5m")
+    monkeypatch.setattr(runner, "partial", lambda *args: lambda: shanghai(9, 28))
+    monkeypatch.setattr(runner, "wait_for_cutoff", lambda *a: pytest.fail("wrong timer"))
+    with pytest.raises(SystemExit):
+        runner.main(opts)
+
+
+def test_service_claim_rechecked_at_exec(monkeypatch):
+    monkeypatch.setenv("TRADE_SLOT_SERVICE", "com.alyx.tradesystem.board-break-intraday")
+    monkeypatch.setenv("TRADE_SLOT_DAY", "2026-11-20")
+    monkeypatch.setenv("TRADE_SLOT_KEY", "tail")
+    monkeypatch.setattr(runner, "partial", lambda *args: lambda: shanghai(14, 43))
+    monkeypatch.setattr(runner, "wait_for_cutoff", lambda *a: shanghai(14, 50) + timedelta(days=1))
+    monkeypatch.setattr(runner.os, "execv", lambda *a: pytest.fail("cross-day"))
+    with pytest.raises(SystemExit, match="跨日"):
+        runner.main(["--stage", "tail", "--input-by", "launchd", "--push"])

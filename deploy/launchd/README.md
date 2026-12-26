@@ -195,6 +195,10 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.volume-watch.plist
 
 **时段**：21:00 在 today-post(20:00)之后、sector-correlation(21:15)之前，无冲突。
 
+## 断板反包盘中复核
+
+工作日由 `com.alyx.tradesystem.board-break-intraday` 在 09:28、09:33、14:43 分别启动计时器。见[正式时点与批次](../../docs/board-break-intraday.md)。盘后 `board-break` 仍独立运行。备份、核对空闲并暂停旧三条 Codex 任务后才加载新服务，回滚先卸载新入口。窗口外只查跳过，窗口内禁止强制重启或验证实发。分发日志为 `/tmp/tradesystem-board-break-intraday.log`。独立记录见 `data/runs/report-slots/board-break-intraday/`，原始清单和回执仍在 `data/reports/board-break-intraday/`。
+
 ## 课程三模式
 
 工作日由 `com.alyx.tradesystem.course-models` 提前 7 分钟唤醒。09:28、13:53、14:43、20:08 分别对应 09:35、14:00、14:50、20:15。只由匹配的本机服务调用 `scripts/automations/course_models_daily.py` 的指定槽，保留 SSE 日历、收盘基准、0823、0811 和过大阴跨日跟踪。请求者用 `launchd`，兼容历史 `codex_automation` 的同口径归档。原生产首波基准仍用 `close/first-wave-v2`，非首波版本只用 `close/macd-v1`，不得混用或自行初始化。

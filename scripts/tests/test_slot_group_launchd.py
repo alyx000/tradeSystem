@@ -190,3 +190,51 @@ def test_course_slot(start, slot, end):
     assert selected.key == slot
     assert selected.command == ("scripts/project-python", "-B", "scripts/automations/course_models_daily.py",
                                 "--slot", slot, "--save", "--input-by", "launchd", "--push")
+
+
+BOARD = "board-break-intraday"
+
+
+def test_board_calendar_and_stage_boundaries():
+    check_plist(BOARD, [(d, t) for d in range(1, 6) for t in (928, 933, 1443)])
+    for hhmm, keys in [
+        ("09:27", []), ("09:28", ["open-review-5m"]),
+        ("09:33", ["open-review-5m", "open-review"]),
+        ("09:45", ["open-review"]), ("09:50", []),
+        ("14:42", []), ("14:43", ["tail"]), ("15:00", []),
+    ]:
+        stamp = datetime.fromisoformat("2026-12-25T" + hhmm + "+08:00")
+        assert [s.key for s in group.due(BOARD, stamp)] == keys
+        assert group.due(BOARD, stamp + timedelta(days=1)) == []
+        for s in group.due(BOARD, stamp):
+            assert s.command == (
+                "scripts/project-python", "-B", "scripts/automations/board_break_tail_wait.py",
+                "--stage", s.key, "--input-by", "launchd", "--push",
+            )
+
+
+def test_morning_timer_overlap_and_failure_isolation(tmp_path, monkeypatch):
+    clock = Clock("2026-12-25T09:28+08:00")
+    started = []
+
+    class Timer:
+        pid = 40
+
+        def __init__(self, cmd, *, env, **kwargs):
+            self.key = env["TRADE_SLOT_KEY"]
+            assert env["TRADE_SLOT_DAY"] == "2026-12-25"
+            started.append((self.key, clock.now.strftime("%H:%M:%S")))
+
+        def poll(self):
+            if self.key == "open-review-5m":
+                return 2 if clock.now.minute >= 42 else None
+            return 0 if clock.now.minute >= 41 else None
+
+    monkeypatch.setattr(group.subprocess, "Popen", Timer)
+    assert group.run(tmp_path, BOARD, clock, clock.advance) != 0
+    assert started == [("open-review-5m", "09:28:00"), ("open-review", "09:33:00")]
+    assert group.run(tmp_path, BOARD, clock, clock.advance) == 0
+    assert len(started) == 2
+    folder = tmp_path / "data/runs/report-slots" / BOARD
+    assert "exit 2" in (folder / "2026-12-25-open-review-5m.log").read_text()
+    assert "exit 0" in (folder / "2026-12-25-open-review.log").read_text()
