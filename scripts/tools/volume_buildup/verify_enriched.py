@@ -1,8 +1,7 @@
 """Independent arithmetic/readback validation for the research addition."""
-import argparse, hashlib, json, math, pickle, statistics, sys
+import argparse, json, math, pickle, statistics
 from pathlib import Path
 import pandas as pd
-import numpy as np
 from .enrich import VERSION, sha, read, dump, verified_base, strict_reasons, daily_run_dir
 
 def near(a,b):

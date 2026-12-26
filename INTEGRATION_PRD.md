@@ -1,4 +1,6 @@
-# tradeSystem 整合 PRD 文档
+# tradeSystem 整合 PRD 文档（历史归档）
+
+> **历史文档说明**：本方案对应早期 `daily-review-web` + VPS Obsidian 整合阶段。文中涉及的 `scripts/collectors/teacher_collector.py` 已退役并移除；现行老师观点录入统一以 SQLite `teacher_notes` 与 `scripts/main.py db add-note` 为事实源。
 
 **版本**: v1.0  
 **日期**: 2026-03-29  

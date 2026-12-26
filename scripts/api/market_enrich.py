@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from analyzers.shanghai_ma import PERIODS, archived_view, daily_cross_signals
+from db import queries as Q
 
 from utils.etf_flow import etf_previous_session, label_etf_flow
 from utils.hk_indices import hk_indices_view
@@ -149,4 +150,21 @@ def enrich_daily_market_row(row: dict | None, *, conn=None) -> dict | None:
     if flows is not None:
         day = row.get("date")
         row["etf_flow"] = label_etf_flow(flows, day, previous_session=etf_previous_session(day, conn=conn))
+    return row
+
+
+def apply_market_ma5w_fallback(conn: sqlite3.Connection, row: dict | None) -> dict | None:
+    if not row:
+        return row
+    if row.get("sh_above_ma5w") is not None and row.get("sz_above_ma5w") is not None:
+        return row
+    flags = Q.compute_ma5w_flags_from_history(
+        conn,
+        target_date=str(row.get("date") or ""),
+        sh_close=row.get("sh_index_close"),
+        sz_close=row.get("sz_index_close"),
+    )
+    for key, value in flags.items():
+        if row.get(key) is None and value is not None:
+            row[key] = value
     return row

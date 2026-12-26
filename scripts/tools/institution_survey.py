@@ -14,7 +14,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv

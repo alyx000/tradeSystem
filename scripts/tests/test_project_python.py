@@ -104,9 +104,6 @@ def test_maintained_launchd_commands_use_project_python():
     runners = sorted((ROOT / "deploy/launchd").glob("*-runner.sh"))
     for runner in runners:
         source = runner.read_text()
-        if runner.name == "research-digest-runner.sh":
-            assert "已废弃" in source
-            continue
         commands = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
         if runner.name == "intraday-monitor-runner.sh":
             # 独立工作树共享主仓解释器，仍从工作树加载业务代码。

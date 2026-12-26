@@ -409,12 +409,6 @@ def _strategy_sort_key(candidate: Mapping[str, Any]) -> tuple[int, int, str]:
     )
 
 
-def _month_rank(value: Any) -> int:
-    text = str(value or "").strip()
-    digits = text.replace("-", "")[:6]
-    return int(digits) if len(digits) == 6 and digits.isdigit() else -1
-
-
 def _stock_projections(
     candidates: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -505,39 +499,12 @@ def _stock_projections(
     return stocks
 
 
-def _stock_sort_key(stock: Mapping[str, Any]) -> tuple[Any, ...]:
-    score = stock.get("score")
-    valid_score = isinstance(score, Real) and not isinstance(score, bool)
-    return (
-        0 if valid_score else 1,
-        -float(score) if valid_score else 0.0,
-        -int(stock.get("strategy_count") or 0),
-        -_month_rank(stock.get("latest_signal_month")),
-        _safe_text(stock.get("stock_code")),
-    )
-
-
 def _sector_sort_key(sector: str) -> tuple[int, str]:
     if sector == "行业冲突":
         return 1, sector
     if sector == "未分类":
         return 2, sector
     return 0, sector
-
-
-def _sector_groups(
-    candidates: Sequence[Mapping[str, Any]],
-) -> list[tuple[str, list[dict[str, Any]]]]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for stock in _stock_projections(candidates):
-        grouped.setdefault(str(stock["sector"]), []).append(stock)
-    return [
-        (sector, sorted(stocks, key=_stock_sort_key))
-        for sector, stocks in sorted(
-            grouped.items(),
-            key=lambda item: _sector_sort_key(item[0]),
-        )
-    ]
 
 
 def _score_text(value: Any) -> str:
@@ -917,64 +884,6 @@ def _counts_with_candidate_semantics(
     return result
 
 
-def _render_grouped_candidates(
-    candidates: Sequence[Mapping[str, Any]],
-) -> list[str]:
-    stocks = _stock_projections(candidates)
-    lines = [
-        "## 候选观察（按申万二级板块聚合）",
-        "",
-        f"> 生命周期观察分 v1（{LIFECYCLE_SCORE_VERSION}）：[判断] "
-        "在池观察=4、基本面已核验=3、"
-        "技术候选=2、风险观察=1、已移出观察=0。"
-        "该分数只反映池状态层级，不代表胜率、技术强弱或买卖建议；"
-        "触发条件与主线证据只展示、不加分。",
-        "",
-        "> 同股多策略取最高分、不累加；同分依次按策略记录数降序、"
-        "最近信号月降序、股票代码升序破平。",
-        "",
-        f"- 本次共 {len(stocks)} 只独立股票，来自 {len(candidates)} 条策略记录。",
-        "",
-    ]
-    for sector, sector_stocks in _sector_groups(candidates):
-        record_count = sum(
-            int(stock.get("strategy_count") or 0) for stock in sector_stocks
-        )
-        lines += [
-            f"### {sector}（{len(sector_stocks)}只 / {record_count}条策略记录）",
-            "",
-        ]
-        for rank, stock in enumerate(sector_stocks, 1):
-            score = _score_text(stock.get("score"))
-            lines += [
-                f"#### {rank}. {stock['stock_code']} {stock['stock_name']}"
-                f"｜生命周期观察分 {score}",
-                f"- 评分依据：[判断] 主策略={stock['primary_strategy']}；"
-                f"生命周期状态={stock['primary_status']}；"
-                f"最高池状态分={score}；同股多策略不累加",
-                f"- 板块归属：[事实] {stock['sector']}"
-                f"（来源={stock['sector_source']}）",
-                f"- 命中策略：[判断] {'、'.join(stock['strategies'])}"
-                f"（{stock['strategy_count']} 条策略记录）",
-            ]
-            if stock.get("sector_status") == "conflict":
-                lines.append(
-                    "- 行业归属：[事实] 同质量证据冲突，已归入“行业冲突”；"
-                    f"候选={'、'.join(stock.get('sector_options') or ())}"
-                )
-            lines.append("")
-            for record in stock["records"]:
-                lines += _render_candidate(
-                    record,
-                    heading=(
-                        f"##### {_strategy_text(record.get('strategy_type'))}"
-                        f"｜{_pool_status_text(_candidate_status(record))}"
-                        f"｜策略分 {_score_text(lifecycle_priority_score(record))}"
-                    ),
-                )
-    return lines
-
-
 def _focus_breakdown_text(item: Mapping[str, Any]) -> str:
     breakdown = item.get("breakdown")
     values = breakdown if isinstance(breakdown, Mapping) else {}
@@ -1286,18 +1195,6 @@ def _push_critical_transition_lines(transitions: Any) -> list[str]:
         prioritized.append((0 if to_status == "exited" else 1, index, line))
     prioritized.sort(key=lambda item: (item[0], item[1]))
     return [line for _priority, _index, line in prioritized]
-
-
-def _push_stock_line(stock: Mapping[str, Any]) -> str:
-    code = _push_plain(stock.get("stock_code"), 20)
-    name = _push_plain(stock.get("stock_name"), 40)
-    statuses = "、".join(str(value) for value in stock.get("statuses") or ())
-    strategies = "、".join(str(value) for value in stock.get("strategies") or ())
-    return (
-        f"- {code} {name}｜评分={_score_text(stock.get('score'))}｜"
-        f"状态={_push_plain(statuses, 40) or '未提供'}｜"
-        f"策略={_push_plain(strategies, 80) or '未提供'}"
-    ).rstrip()
 
 
 def _push_focus_line(item: Mapping[str, Any]) -> str:

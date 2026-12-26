@@ -21,7 +21,6 @@ from utils.sector_fund_flow import fund_flow_rows_view
 from utils.fx_validation import (
     CHINAMONEY_C_SWAP_ALLOWED_URLS,
     CHINAMONEY_C_SWAP_SOURCES,
-    CHINAMONEY_C_SWAP_URL,
     CHINAMONEY_SPOT_URL,
     validate_usd_cny_spot_values,
     validate_usd_cny_swap_values,

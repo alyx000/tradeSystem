@@ -1452,12 +1452,6 @@ TEACHER_NOTE_PROVENANCE_COLUMNS = frozenset({
     "content_sha256",
 })
 
-TEACHER_NOTE_PROVENANCE_INDEX_NAMES = frozenset({
-    "uq_teacher_notes_source_article",
-    "uq_teacher_notes_source_url",
-    "uq_teacher_notes_content_fallback",
-})
-
 _TEACHER_NOTE_PROVENANCE_INDEX_SPECS = {
     "uq_teacher_notes_source_article": {
         "columns": ("source_platform", "source_article_id"),

@@ -202,13 +202,6 @@ def _resolve_workflow_date(today: str) -> tuple[str, str]:
     return _prev_weekday(today), "prev_weekday_fallback"
 
 
-def _resolve_prev_trade_date(today: str) -> tuple[str, str]:
-    db_date = _prev_trade_date_from_db(today)
-    if db_date:
-        return db_date, "trade_calendar_db"
-    return _prev_weekday(today), "weekday_fallback"
-
-
 def _prev_trade_date_from_db(today: str) -> str | None:
     from db.connection import _DEFAULT_DB_PATH  # noqa: PLC2701
     from db import queries as Q
@@ -775,14 +768,6 @@ def _extract_huibo_markdown_body(markdown: str) -> str:
         if in_huibo or stripped.startswith(("> ranker=fallback", "> Antigravity 不可用")):
             out.append(line)
     return "\n".join(out).strip()
-
-
-def _strip_report_disclaimer(markdown: str) -> str:
-    marker = "\n---\n> 本报告"
-    idx = markdown.find(marker)
-    if idx != -1:
-        return markdown[:idx]
-    return markdown
 
 
 def _strip_markdown_title(markdown: str) -> str:

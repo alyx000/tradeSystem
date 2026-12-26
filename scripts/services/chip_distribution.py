@@ -13,10 +13,8 @@ import hashlib
 import hmac
 import json
 import math
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -25,6 +23,7 @@ import pandas as pd
 from providers.eastmoney_provider import _norm_a_code
 from providers.tencent_provider import normalize_trade_date
 from utils.cyq import compute_cyq
+from utils.post_archive import atomic_text as _atomic_write_text
 from utils.qfq import DEFAULT_PRICE_KEYS, apply_qfq
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -308,29 +307,6 @@ def render_cyq_markdown(items: list[dict[str, Any]], *, show_histogram: bool = T
                 lines.append(f"> ℹ️ 其中 {m['fallback_total_days']} 个交易日缺少自由流通换手率，已回退总流通换手率。")
 
     return "\n".join(lines) + "\n"
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as fp:
-            tmp_path = Path(fp.name)
-            fp.write(content)
-            fp.flush()
-            os.fsync(fp.fileno())
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
 
 
 def _resolve_cyq_paths(archive_root: Path, as_of_date: str, stock_code: str) -> tuple[str, str, Path, Path]:

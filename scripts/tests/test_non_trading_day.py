@@ -230,7 +230,6 @@ class TestPostCommandIngestAudit:
         # 本用例只验证 ingest 审计接线；所有盘后派生任务必须隔离，避免测试落真实报告、
         # 写业务快照或向外部渠道推送固定历史日期的消息。
         with patch("main.without_standard_http_proxy", new=proxy_tracker), \
-             patch("main._schedule_task_enabled", return_value=False), \
              patch("main._run_regulatory_overview_for_post") as mock_regulatory_for_post, \
              patch("main._run_volume_record_for_post") as mock_volume_record_for_post, \
              patch("main._run_top20_feedback_for_post"), \
@@ -429,6 +428,7 @@ class TestPrefillIsTradingDay:
 
     def _mock_prefill(self, date, conn, market=None):
         with patch("api.routes.review.Q") as mock_q, \
+             patch("api.market_enrich.Q", new=mock_q), \
              patch("api.routes.review.build_holding_signals", return_value={"date": date, "items": []}), \
              patch("api.routes.review.parse_post_market_envelope", return_value=None), \
              patch("api.routes.review.enrich_daily_market_row"):
@@ -467,6 +467,7 @@ class TestPrefillIsTradingDay:
         """法定假日（工作日）在 DB 有交易日历时应返回 False。"""
         conn = _make_test_db(tmp_path, holiday="2026-05-01")
         with patch("api.routes.review.Q") as mock_q, \
+             patch("api.market_enrich.Q", new=mock_q), \
              patch("api.routes.review.build_holding_signals", return_value={"date": "2026-05-01", "items": []}), \
              patch("api.routes.review.parse_post_market_envelope", return_value=None), \
              patch("api.routes.review.enrich_daily_market_row"):
@@ -487,6 +488,30 @@ class TestPrefillIsTradingDay:
             result = get_prefill("2026-05-01", conn=conn)  # 劳动节（周五）
             assert result["is_trading_day"] is False
             assert result["prev_trade_date"] == "2026-04-30"
+
+    def test_ma5w_fallback_fills_only_missing_index(self):
+        from api.market_enrich import apply_market_ma5w_fallback
+
+        conn = MagicMock(spec=sqlite3.Connection)
+        row = {
+            "date": "2026-04-10",
+            "sh_index_close": 3200.0,
+            "sz_index_close": 10000.0,
+            "sh_above_ma5w": 1,
+            "sz_above_ma5w": None,
+        }
+        with patch("api.market_enrich.Q.compute_ma5w_flags_from_history",
+                   return_value={"sh_above_ma5w": 0, "sz_above_ma5w": 1}) as mock_calc:
+            out = apply_market_ma5w_fallback(conn, row)
+
+        mock_calc.assert_called_once_with(
+            conn,
+            target_date="2026-04-10",
+            sh_close=3200.0,
+            sz_close=10000.0,
+        )
+        assert out["sh_above_ma5w"] == 1
+        assert out["sz_above_ma5w"] == 1
 
 
 # ──────────────────────────────────────────────────────────────

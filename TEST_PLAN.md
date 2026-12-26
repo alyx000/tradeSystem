@@ -1,4 +1,6 @@
-# tradeSystem 整合测试方案
+# tradeSystem 整合测试方案（历史归档）
+
+> **历史文档说明**：本方案对应早期 VPS/OpenClaw 集成阶段。文中提及的 `scripts/collectors/teacher_collector.py` 与旧根目录 `tests/test_integration.py` 均已退役并移除；当前自动化单测统一位于 `scripts/tests/`，可通过 `make check` 运行。
 
 **版本**: v1.0  
 **日期**: 2026-03-29  

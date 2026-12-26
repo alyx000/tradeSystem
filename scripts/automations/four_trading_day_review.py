@@ -769,10 +769,6 @@ def _build_dingtalk_summary(
     return "\n".join(lines)
 
 
-def _merge_actions(day_rows: list[dict]) -> str:
-    return _format_actions(_group_trade_actions(day_rows))
-
-
 def _row_key_time(r: dict) -> tuple:
     return (r.get("biz_date") or "", r.get("exec_time") or "", r.get("id") or 0)
 

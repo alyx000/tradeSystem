@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.fund_subscription.collector import ROOT, archive_evidence, collect
+from services.fund_subscription.collector import archive_evidence, collect
 
 
 def main(argv=None):

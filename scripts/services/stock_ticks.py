@@ -15,10 +15,8 @@ import hashlib
 import hmac
 import json
 import math
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -28,6 +26,7 @@ from providers.tencent_provider import (
     normalize_tencent_symbol,
     normalize_trade_date,
 )
+from utils.post_archive import atomic_text as _atomic_write_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARCHIVE_ROOT = REPO_ROOT / "data" / "reports" / "stock-ticks"
@@ -487,29 +486,6 @@ def _resolve_archive_paths(
     json_path.relative_to(root_resolved)
     md_path.relative_to(root_resolved)
     return norm_date, ts_code, json_path, md_path
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as fp:
-            tmp_path = Path(fp.name)
-            fp.write(content)
-            fp.flush()
-            os.fsync(fp.fileno())
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
 
 
 def archive_stock_ticks(

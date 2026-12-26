@@ -16,7 +16,7 @@ import re
 from datetime import date, datetime, timedelta
 from time import monotonic
 from requests import HTTPError
-from .base import DataProvider, DataResult, DataType, Confidence, Timeliness
+from .base import DataProvider, DataResult, Timeliness
 from .adj_factor_evidence import FactorDayEvidence, positive_factor
 from .factor_reference import confirmed_cash_ex_date, verified_reference
 from .base import source_failure_kind

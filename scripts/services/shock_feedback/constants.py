@@ -27,6 +27,5 @@ FULL_WINDOW = max(HORIZONS)
 # 根。lookback 窗口最长 + 触发后 10 个交易日，取 lookback + 40 自然日缓冲足够；
 # 起点再往前留 30 自然日，保证触发日本身一定落在序列内（含长假）。
 QUOTE_LEAD_DAYS = 30
-QUOTE_TAIL_DAYS = 0
 
 REPORT_DIR = "data/reports/shock-feedback"

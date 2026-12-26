@@ -387,27 +387,6 @@ def prefetch_calendar_result(
     )
 
 
-def prefetch_calendar(
-    registry: ProviderRegistry,
-    *,
-    days: int = 14,
-    from_date: str | None = None,
-    base_dir: Path = BASE_DIR,
-) -> tuple[int, int]:
-    """
-    预拉取 [from_date, from_date+days-1] 区间的经济日历，写入 tracking/calendar_auto.yaml。
-    与已有条目按 (date, event) 合并更新，不删除区间外的历史条目。
-    返回 (API 返回条数, 写入后文件内事件总数)。
-    """
-    result = prefetch_calendar_result(
-        registry,
-        days=days,
-        from_date=from_date,
-        base_dir=base_dir,
-    )
-    return result.fetched_count, result.total_count
-
-
 from utils import is_st_stock as _is_st_stock
 
 
@@ -1865,14 +1844,3 @@ class MarketCollector:
 
         logger.info("盘前数据采集完成")
         return result
-
-    def collect_stock_data(self, stock_codes: list[str], date: str) -> list[dict]:
-        """采集指定个股的日线数据"""
-        results = []
-        for code in stock_codes:
-            r = self.registry.call("get_stock_daily", code, date)
-            if r.success:
-                results.append(r.data)
-            else:
-                results.append({"code": code, "error": r.error})
-        return results

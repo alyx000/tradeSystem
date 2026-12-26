@@ -12,6 +12,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from services.dram_price import chart, collector, renderer
+from utils.post_archive import atomic_text as _atomic_text
 
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -333,20 +334,3 @@ def _publish_staged_files(staged_files: list[tuple[Path, Path]]) -> None:
             for _, backup in backups:
                 if backup:
                     backup.unlink(missing_ok=True)
-
-
-def _atomic_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
-        raise

@@ -4,7 +4,6 @@ from contextlib import closing, nullcontext
 from datetime import date, datetime, time
 import json
 from pathlib import Path
-import re
 import zipfile
 
 import requests
