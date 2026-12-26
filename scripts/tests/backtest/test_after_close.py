@@ -245,3 +245,27 @@ def test_termination_while_waiting_reaps_the_isolated_child(env):
     calls, result = run(env, rc=7)
     assert len(calls) == 2 and "取消" in result.stderr
     assert "143" in result.stderr and result.returncode == 7
+
+
+@pytest.mark.parametrize("case", ("normal", "manual", "earlier", "signal", "rc", "bad_service"))
+def test_local_audit_runs_after_delivery_without_inheriting_credentials(env, case):
+    home, root, _, _ = env
+    text_file(root / "scripts/tools/schedule_audit.py", """import os, sys
+from pathlib import Path
+assert not any(k in os.environ for k in ('PYTHONPATH','TUSHARE_TOKEN','OPENAI_API_KEY','HTTP_PROXY',
+                                          'DINGTALK_WEBHOOK_TOKEN','DINGTALK_WEBHOOK_SECRET','PRIMARY_RC'))
+assert os.environ['TRADE_AUDIT_SERVICE'] == 'com.alyx.tradesystem.no-new-low'
+assert sys.argv[1:] == ['--date','2026-12-11','--input-by','launchd','--no-push','--save']
+with (Path.home()/'calls').open('a') as f:
+    print('local-audit',file=f)
+sys.exit(9)
+""")
+    calls, result = run(env, *(["--no-push"] if case == "manual" else []),
+                        at="2026-12-11 2319" if case == "earlier" else "2026-12-11 2320",
+                        service="other" if case == "bad_service" else SERVICE,
+                        rc={"signal": 143, "rc": 3}.get(case, 0))
+    if case in ("normal", "rc"):
+        assert calls[-2:] == ["notify", "local-audit"]
+        assert "月报未生成" in result.stderr
+    else:
+        assert "local-audit" not in calls

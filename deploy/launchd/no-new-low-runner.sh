@@ -65,5 +65,10 @@ if [ "$scan_status" -lt 128 ]; then
                 "$REPO_ROOT/scripts/automations/scorecard_dingtalk.py" "${scorecard_slot%% *}"
         ) || echo "[scorecard] 钉钉日报失败或送达未确认，请查当日回执，保留原扫描状态 $scan_status" >&2
     fi
+    # 月报在原计分和通知流程结束后单独运行。只读现有回执，不继承凭据。
+    /usr/bin/env -i HOME="$HOME" PATH="/usr/bin:/bin" TZ="Asia/Shanghai" TRADE_AUDIT_SERVICE="$scorecard_service" \
+        "$REPO_ROOT/scripts/project-python" -I -B "$REPO_ROOT/scripts/tools/schedule_audit.py" \
+        --date "${scorecard_slot%% *}" --input-by launchd --no-push --save \
+        || echo "[schedule-audit] 月报未生成，保留原任务状态 $scan_status" >&2
 fi
 exit "$scan_status"

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>定时任务月报 · ${day}</title>
+<style>
+:root{color-scheme:light;--ink:#142f35;--teal:#006657;--muted:#475f67;--edge:#ccdbda}
+*{box-sizing:border-box}body{margin:0;background:#f3f6f5;color:var(--ink);font:18px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+main{max-width:1180px;margin:auto;padding:34px 30px 70px}header{padding:30px 34px;background:#123c41;color:white;border-radius:22px}
+h1,h2,p{margin:0}h1{font-size:clamp(32px,4.2vw,48px);line-height:1.3;margin:8px 0 10px}h2{font-size:26px;margin:28px 0 8px}
+.eyebrow{color:#afeee2;font-weight:650;letter-spacing:.3px;font-size:16px}.metrics,.cards,.decisions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.metrics{grid-template-columns:repeat(4,minmax(0,1fr));margin-top:24px}.metrics div{border-top:1px solid #61938d;padding-top:10px;color:#c6e9e5}
+.metrics b{display:block;font-weight:650;font-size:clamp(23px,2.35vw,32px);line-height:1.4;color:#fff;font-variant-numeric:tabular-nums}
+article,.panel,details{background:white;padding:20px 23px;border:1px solid var(--edge);border-radius:16px;min-width:0}
+article b{font-size:21px;line-height:1.5}.panel p+p,p+p{margin-top:10px}.line{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.line small{flex-shrink:0}.number{align-items:center;flex-wrap:wrap;margin-top:10px;font-size:17px}.number strong{font-size:23px;color:var(--teal)}
+.note,small,footer{display:block;font-size:16px;color:var(--muted);overflow-wrap:anywhere}.states{margin:8px 0;padding:7px 11px;background:#edf6f3;border-radius:8px}
+.filters{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}input,select{padding:10px 14px;background:white;border:1px solid #759a98;color:var(--ink);font:inherit;border-radius:11px}
+input{min-width:0;flex:1 1 270px}summary{font-size:20px;font-weight:650;cursor:pointer;color:var(--teal)}details,footer{margin-top:16px}
+table{width:100%;border-collapse:collapse;min-width:680px;text-align:left}th,td{border-bottom:1px solid var(--edge);padding:12px 10px}
+td:first-child{width:39%}.scroll{overflow:auto}strong{color:var(--teal)}.decisions p{margin:6px 0 0}.decisions b{color:var(--teal)}
+@media(max-width:780px){main{padding:14px 13px 44px}header{padding:22px 19px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cards,.decisions{grid-template-columns:1fr}article,.panel,details{padding:17px}h2{font-size:23px}.metrics b{font-size:22px}select{flex:1;max-width:100%}}
+@media print{.filters{display:none}article,header{break-inside:avoid}body{font-size:14px}}
+</style></head><body><main>
+<header><div class="eyebrow">本机月报　/　截至 ${day}　<span style="white-space:nowrap">上海时间</span></div>
+<h1>定时任务运行与费用</h1>
+<p>${days} 个已确认开放日 · ${calendar}</p>
+<div class="metrics"><div>当前登记入口<b>${jobs}</b></div><div>已核送达批次<b>${sent}</b></div><div>形态复核估算<b>${fee}</b></div><div>日线复用 / 请求<b>${quotes}</b></div></div></header>
+<h2>先看结论</h2>
+<section class="panel"><p><strong>有专项回执的入口共 ${known} 个。</strong> 当前已安装 ${launchd} 个本机调度配置，已识别 ${agents} 个活跃 Codex 任务。任务登记、报告完整度和平台送达分别核验。未接入或无回执时，执行次数和费用均待核。</p>
+<p><strong>形态复核</strong>　${pilot}${calls} 金额仅汇总六组定时批次中可复算的用量，其他模型费用未核验。重复摘要只提示输入相同，不能据此判定调用浪费。</p>
+<p><strong>盘后日线</strong>　20:00 后的日志有 ${fresh} 同日日线返回记录。复用率仅统计启用后有动作记录的入口。一次整表可对应多页请求。日志轮转可能造成漏计。</p>
+<p><strong>钉钉</strong>　只计课程、断板及成绩单有送达证据的批次，多页只计一批。断板的状态通知也算送达。旧身份包括课程旧自动化和断板历史 USER 批次，无法据此证明新调度已运行。未采集阅读行为。</p></section>
+<h2>逐项核对</h2><p>统计本月截至所选日的正式报告或停止回执。同一任务的不同时段分别计数。未核验时段可能早于任务上线，不能直接判作漏跑。最近时间按回执的开始、完成或送达时刻展示。</p>
+<div class="filters"><input id="search" type="search" aria-label="搜索任务名称" placeholder="搜索任务名称">
+<select id="origin" aria-label="选择调度来源"><option value="">全部入口</option><option>launchd</option><option>Codex</option><option>历史</option></select>
+<select id="scope" aria-label="选择回执状态"><option value="">全部状态</option><option value="1">有专项回执</option><option value="0">未核验</option></select></div>
+<section id="cards" class="cards">${cards}</section><p id="empty" hidden>没有符合筛选条件的任务。</p>
+<h2>下游使用与历史反馈</h2>${scores}
+<h2>精简建议 · 判断</h2>
+<section class="decisions"><article><b>20:40 采集校验</b><p>常规检查已有本地工具。保留原 Agent 的异常核验及受限修复，禁止因缺口整批重跑。</p></article>
+<article><b>情绪统计</b><p>继续由本机计算，原会话负责五段解读。只读利用已核验历史回执，保护人工确认和当日事实。</p></article>
+<article><b>宽幅震荡</b><p>先保留独立校验。分页冲突、历史基线和送达条件未核实前，不把结果并入其他候选池。</p></article>
+<article><b>每周清理</b><p>缓存清理和存储维护的保护范围不同。保留独立检查与备份约束，不扩大自动删除范围。</p></article></section>
+<footer>本地统计 · 请求者 ${actor} · 继续保留断板 PK、原定 20 个开放日的形态试点与量化研究。月报不调整频率、开关或任何发送条件。</footer>
+</main>
+<script>
+const field=id=>document.getElementById(id);
+function filterTasks(){let n=0;const q=field('search').value.toLowerCase().trim();
+for(const card of document.querySelectorAll('.task')){
+card.hidden=!(card.querySelector('b').textContent.toLowerCase().includes(q)&&(!field('origin').value||field('origin').value===card.dataset.origin)&&(!field('scope').value||field('scope').value===card.dataset.known));
+if(!card.hidden)n++;
+}field('empty').hidden=n!==0;}
+for(const id of ['search','origin','scope'])field(id).addEventListener('input',filterTasks);
+</script></body></html>
