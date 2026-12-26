@@ -10,6 +10,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.tzzb-executions-sync" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "tzzb-executions-sync"
+fi
+(
 
 if [ -f "$HOME/.config/tradeSystem.env" ]; then
     # shellcheck disable=SC1090
@@ -24,3 +28,4 @@ exec ./scripts/project-python scripts/automations/tzzb_executions_sync.py \
     --lookback-days 5 \
     --account default \
     --input-by launchd
+)

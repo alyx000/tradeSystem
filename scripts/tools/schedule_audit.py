@@ -29,6 +29,49 @@ def e(value):
     return escape(str(value), quote=True)
 
 
+def execution(health):
+    if not health:
+        return ""
+    lines = [f'当前安装时钟 {health["plan"] or "待核"}', f'系统状态 {health["system"] or "未核验"}']
+    if health["starts"]:
+        lines.append(f'本月启动 {health["starts"]} 次，已退出 {health["exits"]} 次')
+        if health["exits"]:
+            lines.append(f'非零退出 {health["failures"]} 次，平均 {health["elapsed"]} 秒')
+        lines.append(f'最近 {health["last_start"]} → {health["last_end"] or "结束未核验"}')
+        if health["code"] is not None:
+            lines.append(f'退出码 {health["code"]}')
+    elif health["passive"]:
+        lines.append("独立运行入口，未接入逐次计时")
+    else:
+        lines.append("未见可核验的启动记录")
+    if health["invalid"]:
+        lines.append(f'记录异常 {health["invalid"]} 份')
+    counts = health["counts"]
+    if "tushare" in counts:
+        lines.append(f'Tushare 请求 {counts["tushare"]} 次')
+    if "ai" in counts:
+        lines.append(f'模型请求 {counts["ai"]} 次')
+    if "metered" in counts:
+        lines.append(f'已计量 {counts["metered"]} 次，输入 {counts["input_tokens"]}、输出 {counts["output_tokens"]} tokens')
+    if "priced" in counts:
+        lines.append(f'已估价 {counts["priced"]} 次，共 {counts["micro_usd"]/1_000_000:.6f} 美元')
+    if "ding_attempt" in counts:
+        lines.append(f'通用钉钉请求 {counts["ding_attempt"]} 次，已确认 {counts.get("ding_ack", "待核")}')
+    return '<div class="clock">' + e(" · ".join(lines)) + '</div>'
+
+
+def health_panel(tasks):
+    labels = dict(STATUS, delivery="送达待核", process="非零退出", unfinished="结束待核",
+                  invalid="记录异常", expired="启动前过窗", start_failed="启动失败",
+                  unloaded="当前未加载", schedule="计划待核")
+    lines = []
+    for task in tasks:
+        if task["issues"]:
+            flags = "、".join(f"{labels[k]} {n}" for k, n in task["issues"].items())
+            lines.append(f'<li><b>{e(task["label"])}</b>　{e(flags)}</li>')
+    return ("<ul>" + "".join(lines) + "</ul>") if lines else "<p>当日已接入的记录未见异常，未接入和无回执的任务仍待核。</p>"
+
+
 def card(task):
     ident = task["key"]
     details = []
@@ -64,7 +107,7 @@ def card(task):
     return f"""<article class="task" data-origin="{e(task['origin'])}" data-known="{int(bool(task['runs']))}">
         <div class="line"><b>{e(task['label'])}</b><small>{e(task['origin'])}</small></div>
         <div class="line number"><strong>{str(task['runs'])+' 份' if task['runs'] else '未核验'}</strong><span>{e(send)}</span></div>
-        {content}<div class="note">{e(' · '.join(details))}</div></article>"""
+        {execution(task.get("health"))}{content}<div class="note">{e(' · '.join(details))}</div></article>"""
 
 
 def scores(data):
@@ -103,7 +146,7 @@ def render(data, actor):
     template = Path(__file__).with_suffix(".html").read_text()
     from string import Template
     return Template(template).substitute(
-        day=e(data["end"]), actor=e(actor), calendar=cal, days=data["open_days"],
+        day=e(data["end"]), actor=e(actor), calendar=cal, days=data["open_days"], health=health_panel(tasks),
         jobs=sum(facts.values()) or "待核", launchd=facts.get("launchd", "待核"), agents=facts.get("Codex", "待核"),
         known=len(known), sent=notifications, fee=fee, calls=calls, pilot=pilot,
         quotes=quotes, fresh=fresh, cards="".join(card(t) for t in tasks), scores=scores(data["signals"]))

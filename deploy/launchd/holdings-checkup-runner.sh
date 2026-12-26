@@ -6,6 +6,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 # 2. cd 到仓库根
 cd /Users/alyx/tradeSystem
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.holdings-checkup" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "holdings-checkup"
+fi
+(
 
 # 3. source 项目专属 env（如含 HITHINK_FINANCE_API_KEY 等）
 if [ -f "$HOME/.config/tradeSystem.env" ]; then
@@ -23,3 +27,4 @@ if [ "$#" -eq 0 ]; then
 fi
 
 exec ./scripts/project-python scripts/tools/holdings_checkup.py "$@"
+)

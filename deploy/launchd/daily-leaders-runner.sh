@@ -12,6 +12,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # 2. 仓库根（python import 解析）
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.daily-leaders" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "daily-leaders"
+fi
+(
 
 # 3. env：launchd 不读交互 shell；这里只 source 项目专属 env。
 if [ -f "$HOME/.config/tradeSystem.env" ]; then
@@ -28,3 +32,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') daily-leaders propose start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} ANTIGRAVITY_BIN=${ANTIGRAVITY_BIN:+set} AGY_BIN=${AGY_BIN:+set} LLM_MODEL=${LLM_MODEL:+set}"
 
 exec ./scripts/project-python scripts/main.py daily-leaders propose --push --wait-ready --input-by launchd
+)

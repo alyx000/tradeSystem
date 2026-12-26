@@ -7,6 +7,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.monthly-pattern" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "monthly-pattern"
+fi
+(
 
 # 行情/财务凭据与钉钉凭据分开加载。
 if [ -f "$REPO_ROOT/scripts/.env" ]; then
@@ -22,3 +26,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') monthly-pattern daily start ====="
 echo "[env] TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
 exec ./scripts/project-python scripts/main.py monthly-pattern daily --input-by launchd
+)

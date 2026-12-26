@@ -8,6 +8,10 @@ export TZ="Asia/Shanghai"
 
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.calendar-sync" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "calendar-sync"
+fi
+(
 
 if [ -f "$REPO_ROOT/scripts/.env" ]; then
     # shellcheck disable=SC1091
@@ -30,3 +34,4 @@ exec ./scripts/project-python scripts/main.py prefetch-calendar \
     --input-by launchd_calendar_sync \
     --json \
     "$@"
+)

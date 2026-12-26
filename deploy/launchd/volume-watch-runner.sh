@@ -12,6 +12,10 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # 2. 仓库根（python import 解析）
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.volume-watch" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "volume-watch"
+fi
+(
 
 # 3. env：scripts/.env（TUSHARE_TOKEN，main.py 也会 load_dotenv 它）
 #       + ~/.config/tradeSystem.env（DingTalk webhook 凭据）
@@ -33,3 +37,4 @@ echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHO
 
 export TRADE_POST_QUOTES_JOB=volume-watch
 exec ./scripts/project-python scripts/main.py volume-watch daily --input-by launchd
+)

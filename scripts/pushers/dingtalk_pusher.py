@@ -15,6 +15,7 @@ import urllib.parse
 import requests
 
 from .base import MessagePusher
+from utils import schedule_meter
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ class DingTalkPusher(MessagePusher):
         try:
             sess = requests.Session()
             sess.trust_env = self.trust_env
+            schedule_meter.count("ding_attempt")
             resp = sess.post(url, json=payload, timeout=10)
             if resp.status_code != 200:
                 logger.error(
@@ -75,6 +77,8 @@ class DingTalkPusher(MessagePusher):
                     f"DingTalk 发送失败: {data.get('errcode')} {data.get('errmsg', '')}"
                 )
                 return False
+            if type(data.get("errcode")) is int and type(resp.status_code) is int:
+                schedule_meter.count("ding_ack")
             return True
         except Exception as e:
             # 脱敏：requests 异常 message 常含完整 URL（带 access_token / sign）

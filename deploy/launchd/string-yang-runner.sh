@@ -11,6 +11,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.string-yang" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "string-yang"
+fi
+(
 
 if [ -f "$REPO_ROOT/scripts/.env" ]; then
     # shellcheck disable=SC1091
@@ -25,3 +29,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') string-yang daily start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} ANTIGRAVITY_BIN=${ANTIGRAVITY_BIN:+set} AGY_BIN=${AGY_BIN:+set}"
 
 exec ./scripts/project-python scripts/main.py string-yang daily
+)

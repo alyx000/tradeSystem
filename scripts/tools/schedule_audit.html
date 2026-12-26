@@ -14,7 +14,7 @@ article,.panel,details{background:white;padding:20px 23px;border:1px solid var(-
 article b{font-size:21px;line-height:1.5}.panel p+p,p+p{margin-top:10px}.line{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .line small{flex-shrink:0}.number{align-items:center;flex-wrap:wrap;margin-top:10px;font-size:17px}.number strong{font-size:23px;color:var(--teal)}
 .note,small,footer{display:block;font-size:16px;color:var(--muted);overflow-wrap:anywhere}.states{margin:8px 0;padding:7px 11px;background:#edf6f3;border-radius:8px}
-.filters{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}input,select{padding:10px 14px;background:white;border:1px solid #759a98;color:var(--ink);font:inherit;border-radius:11px}
+.clock{border-top:1px solid var(--edge);font-size:16px;margin-top:10px;padding:10px 0;color:#324e57}.filters{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}input,select{padding:10px 14px;background:white;border:1px solid #759a98;color:var(--ink);font:inherit;border-radius:11px}
 input{min-width:0;flex:1 1 270px}summary{font-size:20px;font-weight:650;cursor:pointer;color:var(--teal)}details,footer{margin-top:16px}
 table{width:100%;border-collapse:collapse;min-width:680px;text-align:left}th,td{border-bottom:1px solid var(--edge);padding:12px 10px}
 td:first-child{width:39%}.scroll{overflow:auto}strong{color:var(--teal)}.decisions p{margin:6px 0 0}.decisions b{color:var(--teal)}
@@ -26,7 +26,9 @@ td:first-child{width:39%}.scroll{overflow:auto}strong{color:var(--teal)}.decisio
 <h1>定时任务运行与费用</h1>
 <p>${days} 个已确认开放日 · ${calendar}</p>
 <div class="metrics"><div>当前登记入口<b>${jobs}</b></div><div>已核送达批次<b>${sent}</b></div><div>形态复核估算<b>${fee}</b></div><div>日线复用 / 请求<b>${quotes}</b></div></div></header>
-<h2>先看结论</h2>
+<h2>当日运行健康</h2><section class="panel">${health}
+<p class="note">当日按所选日期统计，系统加载状态取生成时，时钟按当前安装配置展示。进程退出码不证明业务完整或送达。接口、模型和钉钉计数仅含接入计量并正常结束的进程，未计量时不推算成本。形态试点与通用计量可能重叠，请勿相加。</p></section>
+<h2>本月概况</h2>
 <section class="panel"><p><strong>有专项回执的入口共 ${known} 个。</strong> 当前已安装 ${launchd} 个本机调度配置，已识别 ${agents} 个活跃 Codex 任务。任务登记、报告完整度和平台送达分别核验。未接入或无回执时，执行次数和费用均待核。</p>
 <p><strong>形态复核</strong>　${pilot}${calls} 金额仅汇总六组定时批次中可复算的用量，其他模型费用未核验。重复摘要只提示输入相同，不能据此判定调用浪费。</p>
 <p><strong>盘后日线</strong>　20:00 后的日志有 ${fresh} 同日日线返回记录。复用率仅统计启用后有动作记录的入口。一次整表可对应多页请求。日志轮转可能造成漏计。</p>

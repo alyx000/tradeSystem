@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from functools import partial
 
+from utils import schedule_meter
+
 import pandas as pd
 import requests
 
@@ -17,6 +19,7 @@ class TushareMirrorClient:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= self._timeout:
             raise ValueError("request timeout must be positive and no greater than configured timeout")
         # 该镜像按 body.api_name 路由；SDK 1.4.25 追加 /api_name 会失败。
+        schedule_meter.count("tushare")
         response = requests.post(
             "http://tushare.xyz",
             json={"api_name": api_name, "token": self._token,

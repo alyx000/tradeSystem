@@ -12,6 +12,9 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.pattern-scan" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "pattern-scan"
+fi
 
 # `set -a` 让 source 进来的变量自动导出给 `exec` 的子进程。两个 env 文件形式不同：
 #   ~/.config/tradeSystem.env → 14 行 `export KEY=value`，本来就会传给子进程

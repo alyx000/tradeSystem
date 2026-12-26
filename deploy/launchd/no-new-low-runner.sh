@@ -37,6 +37,9 @@ if [[ "$scorecard_slot" != ????-??-??\ 23[2-5][0-9] ]]; then
 fi
 
 # 只在原任务退出后独立统计。原扫描失败时照实保留缺口，被信号中止则不再启动子任务。
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.no-new-low" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "no-new-low"
+fi
 scan_status=0
 (exec ./scripts/project-python scripts/main.py no-new-low daily "$@") || scan_status=$?
 if [ "$scan_status" -lt 128 ]; then
@@ -64,6 +67,10 @@ if [ "$scan_status" -lt 128 ]; then
             exec "$REPO_ROOT/scripts/project-python" -I -B \
                 "$REPO_ROOT/scripts/automations/scorecard_dingtalk.py" "${scorecard_slot%% *}"
         ) || echo "[scorecard] 钉钉日报失败或送达未确认，请查当日回执，保留原扫描状态 $scan_status" >&2
+    fi
+    if [[ -n "${trade_clock_base:-}" ]] && declare -F trade_clock_finish >/dev/null; then
+        trap - EXIT
+        trade_clock_finish "$scan_status"
     fi
     # 月报在原计分和通知流程结束后单独运行。只读现有回执，不继承凭据。
     /usr/bin/env -i HOME="$HOME" PATH="/usr/bin:/bin" TZ="Asia/Shanghai" TRADE_AUDIT_SERVICE="$scorecard_service" \

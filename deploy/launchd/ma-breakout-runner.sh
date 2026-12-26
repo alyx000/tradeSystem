@@ -10,6 +10,10 @@ export TZ="Asia/Shanghai"
 
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.ma-breakout" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "ma-breakout"
+fi
+(
 
 if [ -f "$REPO_ROOT/scripts/.env" ]; then
     # shellcheck disable=SC1091
@@ -24,3 +28,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') ma-breakout daily start ====="
 echo "[env] TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
 exec ./scripts/project-python scripts/main.py ma-breakout daily "$@"
+)

@@ -16,6 +16,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # 2. 仓库根（python import 解析）
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.trend-leader" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "trend-leader"
+fi
+(
 
 # 3. env：scripts/.env（TUSHARE_TOKEN，行情区间 OHLCV 走 Tushare 镜像）
 #       + ~/.config/tradeSystem.env（DingTalk webhook 凭据）
@@ -37,3 +41,4 @@ echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHO
 
 export TRADE_POST_QUOTES_JOB=trend-leader
 exec ./scripts/project-python scripts/main.py trend-leader daily
+)

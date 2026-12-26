@@ -6,6 +6,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 # 2. cd 到仓库根（python import 与 project-python 解析）
 cd /Users/alyx/tradeSystem
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.opening-auction-brief" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "opening-auction-brief"
+fi
+(
 
 # 3. source 项目专属 env（钉钉 webhook 等凭据在此加载）
 if [ -f "$HOME/.config/tradeSystem.env" ]; then
@@ -39,3 +43,4 @@ if [ "$#" -eq 0 ]; then
 fi
 
 exec ./scripts/project-python scripts/tools/opening_auction_brief.py "$@"
+)

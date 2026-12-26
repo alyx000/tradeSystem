@@ -19,6 +19,9 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.today-$MODE" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "today-$MODE"
+fi
 
 # 加载钉钉 webhook 凭据
 if [ -f "$HOME/.config/tradeSystem.env" ]; then

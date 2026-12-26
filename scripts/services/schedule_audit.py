@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from db.connection import get_readonly_connection
 from providers.post_close_quotes import JOBS
+from services import schedule_health
 from services.board_break_intraday import store
 from services.board_break_intraday.windows import WINDOWS
 from services.daily_leaders.store import readiness_summary
@@ -331,12 +332,17 @@ def report(root, end, home):
     quotes, fresh = quote_log(root / "scripts/trade_system.log", days)
     tasks = []
     names = {**LABELS, **{job: name for name, job in AGENTS.items()}}
+    live = schedule_health.loaded(root, home)
     for job, runs in events.items():
+        state = live.get(job, "未加载") if live is not None and job in jobs else None
+        health = (schedule_health.summarize(root, home, job, end, datetime.now(TZ), state)
+                  if job in LABELS else None)
         states = Counter(x["status"] for x in runs)
         times = [x["seconds"] for x in runs if "seconds" in x]
         verified = [x for x in runs if x.get("sent") == 1]
         last = max((r["day"] + " " + r.get("at", "") for r in runs), default=None)
         tasks.append(dict(key=job, label=names[job], origin=jobs.get(job, ("历史",))[0],
+                          health=health, issues=schedule_health.daily_issues(runs, end, health),
                           runs=len(runs) or None, last=last, states=dict(states), gaps=gaps.get(job),
                           legacy=sum(bool(r.get("legacy")) for r in runs),
                           seconds=sum(times)/len(times) if times else None, timed=len(times),

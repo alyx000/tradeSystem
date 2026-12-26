@@ -21,6 +21,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # 2. 仓库根（python import 解析）
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.board-break" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "board-break"
+fi
+(
 
 # 3. env：scripts/.env（TUSHARE_TOKEN，行情/公告/增减持/复权因子走 Tushare 镜像）
 #       + ~/.config/tradeSystem.env（DingTalk webhook 凭据 + Antigravity PK LLM）
@@ -41,3 +45,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') board-break daily start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set} TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} ANTIGRAVITY_BIN=${ANTIGRAVITY_BIN:+set} AGY_BIN=${AGY_BIN:+set} LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:+set}"
 
 exec ./scripts/project-python scripts/main.py board-break daily --input-by launchd "$@"
+)

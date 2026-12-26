@@ -2,6 +2,9 @@
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 cd "$(dirname "$0")/../.."
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.storage-maintenance" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "storage-maintenance"
+fi
 umask 077
 if [ -f "$HOME/.config/tradeSystem.env" ]; then
     source "$HOME/.config/tradeSystem.env"

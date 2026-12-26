@@ -2,6 +2,10 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.intraday-events" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "intraday-events"
+fi
+(
 
 read -r day weekday hour minute <<< "$(TZ=Asia/Shanghai /bin/date '+%F %u %H %M')"
 case "$weekday:$hour:$minute" in
@@ -77,3 +81,4 @@ echo "[intraday-events] slot=$planned market=$market_exit catalysts=$catalyst_ex
 for status in "$market_exit" "$catalyst_exit" "$cross_market_exit" "$etf_exit"; do
     if [ "$status" -ne 0 ]; then exit "$status"; fi
 done
+)

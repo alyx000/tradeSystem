@@ -58,7 +58,8 @@ def run(root: Path, family: str, instant: datetime) -> int:
         if mode:
             args.append(mode)
         try:
-            code = subprocess.run(args, cwd=root, env={**os.environ, "TZ": SHANGHAI.key}).returncode
+            code = subprocess.run(args, cwd=root, env={**os.environ, "TZ": SHANGHAI.key,
+                                                 "TRADE_METER_ID": f"{now.date()}.{family}"}).returncode
         except OSError as exc:
             print("runner failed to start", exc, file=log)
             raise

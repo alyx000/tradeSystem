@@ -126,7 +126,8 @@ def run(root: Path, group: str, clock=local_now, pause=time.sleep) -> int:
                     child = subprocess.Popen(
                         slot.command, cwd=root, stdout=stream, stderr=subprocess.STDOUT,
                         env={**os.environ, "TZ": SHANGHAI.key,
-                             "TRADE_SLOT_DAY": day.isoformat(), "TRADE_SLOT_KEY": slot.key},
+                             "TRADE_SLOT_DAY": day.isoformat(), "TRADE_SLOT_KEY": slot.key,
+                             "TRADE_METER_ID": f"{day}.{group}"},
                     )
                 except OSError as exc:
                     print("start failed", exc, file=stream)

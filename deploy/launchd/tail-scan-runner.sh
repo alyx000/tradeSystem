@@ -7,6 +7,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 # 2. cd 到仓库根（python import 才能正确解析）
 cd /Users/alyx/tradeSystem
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.tail-scan" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "tail-scan"
+fi
+(
 
 # 3. source 项目专属 env（launchd 不读 ~/.zshrc，所以钉钉 token 等必须在这里加载）
 if [ -f "$HOME/.config/tradeSystem.env" ]; then
@@ -20,3 +24,4 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') tail-scan start ====="
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
 exec ./scripts/project-python scripts/main.py tail-scan daily "$@"
+)

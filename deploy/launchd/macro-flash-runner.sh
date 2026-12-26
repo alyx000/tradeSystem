@@ -15,6 +15,9 @@ export TZ="Asia/Shanghai"
 # 2. 仓库根(python import 解析)
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.macro-flash" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "macro-flash"
+fi
 
 # 3. env:~/.config/tradeSystem.env(DingTalk 凭据)
 if [ -f "$HOME/.config/tradeSystem.env" ]; then

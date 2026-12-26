@@ -49,6 +49,7 @@ def request_payload(prompt: str, *, model: str, timeout: int, output_cap: int | 
                                    "strict": True, "schema": response_schema}}
     try:
         # 固定官方 HTTPS；禁止重定向，避免凭据被配置或重定向送到其它主机。
+        _observe_request()
         response = requests.post(
             ENDPOINT,
             headers={"Authorization": f"Bearer {key}"},
@@ -72,7 +73,25 @@ def request_payload(prompt: str, *, model: str, timeout: int, output_cap: int | 
         raise ResponseFailure("source_failed: invalid OpenAI JSON response") from None
     if not isinstance(payload, dict):
         raise ResponseFailure("source_failed: invalid OpenAI JSON response")
+    _observe_request(model, payload)
     return payload
+
+
+def _observe_request(model=None, payload=None):
+    if not os.environ.get("TRADE_METER_ID"):
+        return
+    try:
+        # 兼容作为独立脚本启动的调用方。
+        if __package__:
+            from . import schedule_meter
+        else:
+            import schedule_meter
+        if payload is None:
+            schedule_meter.count("ai")
+        else:
+            schedule_meter.tokens(model, payload)
+    except Exception:
+        pass
 
 
 def check_response_model(payload: dict, *, model: str) -> None:

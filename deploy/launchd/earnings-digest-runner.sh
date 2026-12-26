@@ -18,6 +18,10 @@ export TZ="Asia/Shanghai"
 # 2. 仓库根（python import 解析；对齐其余 runner 的 cd 根目录惯例）
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.earnings-digest" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "earnings-digest"
+fi
+(
 
 # 3. env：scripts/.env（TUSHARE_TOKEN）+ ~/.config/tradeSystem.env（DingTalk 凭据）
 if [ -f "$REPO_ROOT/scripts/.env" ]; then
@@ -37,3 +41,4 @@ echo "[env] TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} DINGTALK_WEBHOOK_TOKEN=${DINGTAL
 
 if [ "$#" -eq 0 ]; then export TRADE_POST_QUOTES_JOB=earnings-digest; fi
 exec ./scripts/project-python scripts/main.py earnings-digest daily "$@"
+)

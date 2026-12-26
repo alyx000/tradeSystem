@@ -21,6 +21,10 @@ esac
 
 REPO_ROOT="/Users/alyx/tradeSystem"
 cd "$REPO_ROOT"
+if [[ "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.intraday-summary" && -f deploy/launchd/run-clock.sh ]]; then
+    source deploy/launchd/run-clock.sh "intraday-summary"
+fi
+(
 
 set -a
 if [ -f "$REPO_ROOT/scripts/.env" ]; then
@@ -37,3 +41,4 @@ echo "===== $(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z') intraday-summary st
 echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
 exec ./scripts/project-python scripts/main.py intraday-summary run --json
+)
