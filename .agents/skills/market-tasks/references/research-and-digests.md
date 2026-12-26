@@ -100,11 +100,11 @@ scripts/project-python scripts/main.py research-digest trend --recent-n 10 --top
 
 ## 交易认知沉淀定时推送（cognition-digest）
 
-按窗口对 `cognition-evolution` 沉淀下来的交易认知做**只读**汇总推送钉钉，三个独立周期各挂自己的 per-task launchd（**不进 `main.py schedule` APScheduler**）：
+按窗口对 `cognition-evolution` 沉淀下来的交易认知做**只读**汇总推送钉钉，三个独立周期共用 `com.alyx.tradesystem.cognition-digest`（**不进 `main.py schedule` APScheduler**）：
 
-- **recent3d**（`com.alyx.tradesystem.cognition-digest-recent3d`）：每天 18:30，近 3 日窗口。
-- **weekly**（`com.alyx.tradesystem.cognition-digest-weekly`）：每周日 20:00，近 7 日窗口。
-- **monthly**（`com.alyx.tradesystem.cognition-digest-monthly`）：每月 1 号 09:00，近 30 日窗口。
+- **recent3d**：工作日 18:30，近 3 日窗口。
+- **weekly**：每周日 20:00，近 7 日窗口。
+- **monthly**：每月 1 号 09:00，近 30 日窗口。
 
 手动入口（在 `scripts/` 目录运行）：
 
