@@ -269,3 +269,30 @@ sys.exit(9)
         assert "月报未生成" in result.stderr
     else:
         assert "local-audit" not in calls
+
+
+@pytest.mark.parametrize("case", ("normal", "manual", "earlier", "signal", "rc", "bad_service"))
+def test_system_health_after_month_even_if_month_failed(env, case):
+    home, root, _, _ = env
+    text_file(root / "scripts/tools/schedule_audit.py", """from pathlib import Path
+with (Path.home()/'calls').open('a') as f: print('audit', file=f)
+raise SystemExit(2)
+""")
+    text_file(root / "scripts/tools/system_health.py", """import os, sys
+from pathlib import Path
+assert not any(k in os.environ for k in ('PYTHONPATH','TUSHARE_TOKEN','OPENAI_API_KEY','HTTP_PROXY',
+                                         'DINGTALK_WEBHOOK_TOKEN','DINGTALK_WEBHOOK_SECRET','PRIMARY_RC'))
+assert os.environ['TRADE_AUDIT_SERVICE'] == 'com.alyx.tradesystem.no-new-low'
+assert sys.argv[1:] == ['--phase','close','--date','2026-12-11','--input-by','launchd','--no-push','--save']
+with (Path.home()/'calls').open('a') as f: print('health', file=f)
+raise SystemExit(2)
+""")
+    calls, result = run(env, *(["--no-push"] if case == "manual" else []),
+                        at="2026-12-11 2319" if case == "earlier" else "2026-12-11 2320",
+                        service="other" if case == "bad_service" else SERVICE,
+                        rc={"signal": 143, "rc": 3}.get(case, 0))
+    if case in ("normal", "rc"):
+        assert calls[-3:] == ["notify", "audit", "health"]
+        assert "运行质量待核" in result.stderr
+    else:
+        assert "health" not in calls

@@ -618,6 +618,12 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.board-break.plist
 
 该入口只允许写 `monthly_pattern_derived_month_facts` 和追加式 `monthly_pattern_derived_fact_runs`，不覆盖原始月线五表、不修改观察池/关注池/计划层、不推送。A 股选股宇宙中的缺口才进入回补；沪深 B 股代码 `200/201/900` 单列审计，不当作 A 股缺口。日线 `vol=手`、`amount=千元` 统一换算为月线 `股`、`元` 后才允许交叉验签。`certified_no_trade` 是“在册但整月两层行情均无成交记录”的证据，不得转换为平盘月 K。由于其运行依赖人工确认且可能耗时数分钟，禁止配置 launchd、APScheduler 或其他自动重试。
 
+## 盘前与收尾检查
+
+按[本机检查口径](../../docs/operations-health.md#盘前与收尾检查)安装。只有工作日 08:45 新增 `com.alyx.tradesystem.system-preflight.plist`。使用同目录 `system-preflight-runner.sh`，登录用户与上海时区核对通过才运行。确认脚本可执行、模板通过 `plutil -lint` 后，将 plist 复制到登录用户 LaunchAgents，首次使用 `launchctl bootstrap`，核对加载入口、五个时点和 `/tmp/tradesystem-system-preflight.log`。不使用开机补跑。停用时只卸载此标签并移出其配置。
+
+23:20 复用 `no-new-low-runner.sh` 原末尾，月报之后独立调用 `scripts/tools/system_health.py --phase close`，单独限时 90 秒。保留原任务身份、无参数、信号中止和日期限制。原扫描、成绩单、投递、月报与系统检查的结果相互独立。仅替换同路径脚本，无需重载或启动原扫描。回滚时先撤回新增调用，再撤回依赖。日志沿用 `/tmp/tradesystem-no-new-low.log`。实际触发以对应日期的正式检查页和回执为准。
+
 ## 七天横盘不创新低
 
 ### 定时任务本机月报

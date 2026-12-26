@@ -210,8 +210,10 @@ API 路由完整清单见 [Skills 依赖索引](.agents/skills/INDEX.md#api-端�
 | --- | --- | --- | --- |
 | 07:00 | 工作日 | `deploy/launchd/today-runner.sh pre` | 盘前简报（排除钉钉渠道，采集归档及其他已启用渠道照常） |
 | 07:10 | 工作日 | `deploy/launchd/recommend-runner.sh daily` | 行业推荐日报（最近 3 自然日） |
+| 08:45 | 交易日 | `deploy/launchd/system-preflight-runner.sh` | [盘前系统健康检查](docs/operations-health.md#盘前与收尾检查)，只读本机证据 |
 | 20:00 | 工作日 | `deploy/launchd/today-runner.sh post` | 常规盘后主流程（含晚间任务与双写）+ 炸板明细、竞价、题材扩散与分钟回放等专项步骤 |
 | 20:00 | 周日 | `deploy/launchd/recommend-runner.sh weekly` | 行业推荐周报（最近 7 自然日） |
+| 23:20 原任务收尾 | 交易日 | `deploy/launchd/no-new-low-runner.sh` | [全系统运行质量检查](docs/operations-health.md#盘前与收尾检查)，复用原时钟 |
 
 ### VPS / 远端同步部署（与本机分离）
 

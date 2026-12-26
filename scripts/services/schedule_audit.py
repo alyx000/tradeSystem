@@ -25,6 +25,7 @@ TZ = ZoneInfo("Asia/Shanghai")
 INVALID = (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError, RecursionError)
 SLOTS = ("0935", "1400", "1450", "2015")
 LABELS = {
+    "system-preflight": "盘前系统健康检查",
     "evening-scans": "晚间选股",
     "calendar-sync": "宏观事件日历", "today-pre": "盘前主批次", "recommend": "行业推荐",
     "tzzb-executions-sync": "成交流水同步", "cognition-digest": "交易认知",
@@ -41,6 +42,7 @@ LABELS = {
     "intraday-monitor": "盘中价位与指数监控",
 }
 AGENTS = {
+    "交易日午间QQ课程资料归档": "qq-noon",
     "每日盘后情绪变化与核心生命周期分析": "emotion-leader", "宽幅震荡模式采集核对": "wide",
     "堆量与涨停后缩量回调双阶段观察": "volume", "交易系统每周缓存清理": "cleanup",
     "盘后采集校验 Agent": "inspection", "每日百度网盘课程文稿归档": "baidu",
@@ -117,10 +119,12 @@ def course(base, day, slot):
         card = (folder / "card.md").read_text()
         require(cutoff <= attempt < cutoff + timedelta(minutes=30 if slot == "2015" else 5)
                 and receipt["input_by"] == scan["input_by"] and scan["card"] == card and card
-                and receipt["status"] == "sent" and type(receipt["http_status"]) is int
-                and receipt["http_status"] == 200 and type(receipt["errcode"]) is int
-                and receipt["errcode"] == 0 and hashlib.sha256(card.encode()).hexdigest() == receipt["card_sha256"])
-        event.update(sent=1, at=attempt.strftime("%H:%M"))
+                and type(receipt["http_status"]) is int and receipt["http_status"] == 200
+                and type(receipt["errcode"]) is int and hashlib.sha256(card.encode()).hexdigest() == receipt["card_sha256"])
+        if receipt["status"] == "sent" and receipt["errcode"] == 0:
+            event.update(sent=1, at=attempt.strftime("%H:%M"))
+        elif receipt["status"] == "failed" and receipt["errcode"] != 0:
+            event.update(delivery_failed=True)
     except INVALID:
         pass
     return event
@@ -145,8 +149,12 @@ def board(base, day, stage):
         pages = r["pages"]
         sent_at = stamp(r["at"], day)
         require(r["manifest_sha256"] == digest and r["report_status"] == result["status"]
-                and r["input_by"] == result["input_by"] and r["status"] == "sent" and sent_at >= end
-                and r["message_kind"] in ("report", "status")
+                and r["input_by"] == result["input_by"] and sent_at >= end
+                and r["message_kind"] in ("report", "status"))
+        if r["status"] == "failed" and pages and (pages[-1]["status"] == "not_sent"
+                or store._platform_status(pages[-1]["platform"]) == "failed"):
+            event.update(delivery_failed=True)
+        require(r["status"] == "sent"
                 # 发送意图登记后，渲染耗时仍可能令完整报告切换为延迟状态通知。
                 and (r["message_kind"] == "status" or
                      (result["status"] == "complete" and sent_at <= cutoff + timedelta(seconds=600)))
@@ -197,7 +205,15 @@ def daily(base, day, job):
     if job == "daily-leaders":
         out = readiness_summary(day, {}, base / job)
         require(out["state"] in ("blocked", "ready"))
-        return dict(status=out["state"], attempts=out.get("attempts"))
+        event = dict(status=out["state"], attempts=out.get("attempts"))
+        if out["state"] == "blocked":
+            # 只转交可公开的原因分类和经校验的概念缺码，禁止转发任意上游错误。
+            if out.get("source") in ("sector_concept", "sector_industry", "limit_step", "limit_cpt_list"):
+                event["source"] = out["source"]
+            if (out.get("source") == "sector_concept" and
+                    re.fullmatch(r"概念日线未完整覆盖目录 \d{1,5}/\d{1,5}，缺 \d{6}\.TI", str(out.get("reason")))):
+                event["gap"] = out["reason"]
+        return event
     if job == "emotion-leader":
         v = read(base / job / (day + ".json"))
         require(v["date"] == day and v["input_by"] == "codex_automation")
@@ -234,15 +250,19 @@ def score(base, day):
     require(all(doc[k] == m[k] for k in ("date", "schema", "status", "today_status", "today_signals", "signals", "start"))
             and doc["strategies"] == m["request"]["strategies"])
     event = dict(status=m["today_status"], at=created.strftime("%H:%M"), score_id=m["score_id"], sent=None)
+    event["today_states"] = doc.get("today_states")
     try:
         notification = read(root / "dingtalk" / (day + ".json"))
         body = render_brief(doc)
         texts = (body, body.replace("详情见桌面「回测看板」。", "看板更新异常，请核对日期。"))
         require(notification["text_sha256"] in {hashlib.sha256(text.encode()).hexdigest() for text in texts}
                 and notification["date"] == day and notification["score_id"] == m["score_id"]
-                and notification["channel"] == "dingtalk" and notification["status"] == "sent"
+                and notification["channel"] == "dingtalk"
                 and created <= stamp(notification["started_at"], day) <= stamp(notification["finished_at"], day))
-        event["sent"] = 1
+        if notification["status"] == "sent":
+            event["sent"] = 1
+        elif notification["status"] == "failed":
+            event["delivery_failed"] = True
     except INVALID:
         pass
     return event

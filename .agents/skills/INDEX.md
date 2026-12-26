@@ -96,6 +96,7 @@
 | 流程 | 入口与边界 |
 | --- | --- |
 | 运行健康 | `make ingest-health` 查采集健康。`scripts/tools/ops_health.py` 和 `GET /api/ingest/operations` 查[运行健康](../../docs/operations-health.md)。仅既有 20:40 任务按 `AGENTS.md` 核实当日原批次已退出且无并发，先只读，再在授权窗口内对默认接口统一 `--repair` 一次。跳过、失败或部分完成不再逐项重试，保留专项检查和回读，禁止整批补跑及推送 |
+| 定时系统检查 | `scripts/tools/system_health.py` 核对[盘前与收尾](../../docs/operations-health.md#盘前与收尾检查)。先读当天本机回执，不代跑、不补发。 |
 | 盘后与复盘 | `scripts/tools/market_followup.py`、`scripts/tools/sector_adjustment_risk.py`、`scripts/tools/consecutive_pool_backfill.py`。专项补采与正式 HTML 只读重算分开 |
 | 盘中 | `scripts/tools/intraday_events.py`、`scripts/automations/board_break_tail_wait.py`。断板盘中三次复核共用本机 `board-break-intraday`，分阶段查[交接与回执](../topics/board-break.md) |
 | 独立研究 | 默认只读。下列独立研究和课程模型均不接入 20:00 主任务，不写业务表、不推送，`--save --input-by USER` 仅本地归档 |

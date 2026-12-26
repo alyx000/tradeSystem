@@ -77,5 +77,10 @@ if [ "$scan_status" -lt 128 ]; then
         "$REPO_ROOT/scripts/project-python" -I -B "$REPO_ROOT/scripts/tools/schedule_audit.py" \
         --date "${scorecard_slot%% *}" --input-by launchd --no-push --save \
         || echo "[schedule-audit] 月报未生成，保留原任务状态 $scan_status" >&2
+    # 独立读取当日证据。月报失败仍核对，保持原任务与计分、投递的状态。
+    /usr/bin/env -i HOME="$HOME" PATH="/usr/bin:/bin" TZ="Asia/Shanghai" TRADE_AUDIT_SERVICE="$scorecard_service" \
+        "$REPO_ROOT/scripts/project-python" -I -B "$REPO_ROOT/scripts/tools/system_health.py" --phase close \
+        --date "${scorecard_slot%% *}" --input-by launchd --no-push --save \
+        || echo "[system-health] 运行质量待核，保留原任务状态 $scan_status" >&2
 fi
 exit "$scan_status"
