@@ -73,3 +73,39 @@ def test_health_distinguishes_halts_from_missing_quotes():
     assert not _market_gap(evidence)
     evidence['adj_factor'].add('missing')
     assert _market_gap(evidence)
+
+
+@pytest.mark.parametrize("name", ["daily_basic", "adj_factor", "regulatory_suspend"])
+def test_market_rows_require_date_and_identity_without_stale_evidence(name):
+    day = "2024-12-18"  # 只核对行证据，分市场数量门槛从 2025 年起适用。
+    stage = "post_extended" if name == "regulatory_suspend" else "post_core"
+    provider = "mock:" + name
+    evidence = {}
+    row = dict(ts_code="600000.SH", trade_date=day)
+    other = dict(ts_code="000001.SZ", trade_date="20241218")
+    if name == "adj_factor":
+        row.update(adj_factor=1)
+        other.update(adj_factor=2)
+    elif name == "regulatory_suspend":
+        row.update(suspend_type="S", suspend_timing=None)
+        other.update(suspend_type="S", suspend_timing="10:00-10:30")
+
+    def check(rows, status="success"):
+        data = dict(biz_date=day, interface_name=name, provider=provider, rows=rows,
+                    summary=dict(row_count=len(rows)))
+        raw = json.dumps(data)
+        item = (day, stage, name, status, len(rows), provider, raw, hashlib.sha256(raw.encode()).hexdigest())
+        return _payload_status(item, securities=evidence)
+
+    assert check([row, other]) == ("success", 2, provider)
+    expected = {"600000.SH"} if name == "regulatory_suspend" else {"600000.SH", "000001.SZ"}
+    assert evidence[day][name] == expected
+    assert check([row, dict(other, trade_date="2024-12-17")]) is None
+    assert name not in evidence[day]
+    assert check([row, dict(other, trade_date="2024-1218")]) is None
+    assert check([row, dict(other, code="600000.SH")]) is None
+    for status, rows in (("partial", [row]), ("empty", [])):
+        assert check([row, other]) == ("success", 2, provider)
+        assert evidence[day][name] == expected
+        assert check(rows, status) == (status, len(rows), provider)
+        assert name not in evidence[day]
