@@ -10,7 +10,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from api.course_attachments import CourseAttachments
 
 from api.routes.backtest import router as backtest_router
 from api.routes.review import router as review_router
@@ -46,9 +46,9 @@ app.include_router(regulatory_monitor_router)
 app.include_router(cognition_router)
 app.include_router(review_factors_router)
 
-# 附件图片静态路由：data/attachments/ → /attachments/
+# 原有文件优先，已登记的缺件可在本机读取已核验副本。
 _ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/attachments", StaticFiles(directory=str(_ATTACHMENTS_DIR)), name="attachments")
+app.mount("/attachments", CourseAttachments(directory=_ATTACHMENTS_DIR), name="attachments")
 
 
 @app.get("/api/health")

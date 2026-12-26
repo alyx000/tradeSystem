@@ -7,7 +7,7 @@ import type { TeacherNote } from '../lib/types'
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(
+  return render(
     <QueryClientProvider client={qc}>
       <TeacherNotes />
     </QueryClientProvider>
@@ -40,6 +40,33 @@ describe('TeacherNotes 原始全文懒加载', () => {
   })
 
   afterEach(() => vi.restoreAllMocks())
+
+  it('折叠时不请求附件，展开后沿用原始地址，失败仍有提示和重试入口', async () => {
+    const prefix = '/attachments/2026-10-26/'
+    const attachments = ['图.png', '课件.pdf', '讲解.mp3'].map(name => ({
+      file_path: 'data' + prefix + name, url: prefix + name,
+    }))
+    vi.mocked(api.getNotes).mockResolvedValue([{ ...noteWithRaw, attachments }])
+    const page = renderPage()
+    const card = (await screen.findByText('有全文的笔记')).closest('details')!
+    expect(page.container.querySelectorAll('img,iframe,a[download]')).toHaveLength(0)
+    expect(screen.getByText('3 个附件')).toBeInTheDocument()
+    card.open = true
+    fireEvent(card, new Event('toggle'))
+    const image = await screen.findByRole('img', { name: '附件1' })
+    expect(image).toHaveAttribute('src', attachments[0].url)
+    expect(screen.getByTitle('课件.pdf')).toHaveAttribute('src', attachments[1].url)
+    expect(screen.getByRole('link', { name: '下载' })).toHaveAttribute('href', attachments[1].url)
+    expect(screen.getByText('讲解.mp3').closest('a')).toHaveAttribute('href', attachments[2].url)
+    fireEvent.error(image)
+    expect(screen.getByText(/图片加载失败/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '重试加载图片' }))
+    expect(screen.getByRole('img', { name: '附件1' })).toBeVisible()
+    expect(api.getNote).not.toHaveBeenCalled()
+    card.open = false
+    fireEvent(card, new Event('toggle'))
+    await waitFor(() => expect(page.container.querySelectorAll('img,iframe')).toHaveLength(0))
+  })
 
   it('初始加载不携带 raw_content，也不调用详情端点', async () => {
     renderPage()

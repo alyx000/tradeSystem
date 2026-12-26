@@ -106,8 +106,10 @@ class Item:
 
 
 class Catalogue:
-    def __init__(self, root, output):
+    def __init__(self, root, output, *, recorded_root=None):
         self.root, self.output = root, output
+        # 异地核对时只改变旧绝对路径的解析根。读取和展示始终使用当前目录。
+        self.recorded_root = recorded_root if recorded_root is not None else root
         self.files, self.pending = {}, {}
         self.docs, self.groups = defaultdict(list), defaultdict(set)
         self.notices = defaultdict(list)
@@ -147,7 +149,7 @@ class Catalogue:
                     continue
                 group = source_name(select(r, "source", "conversation", "来源会话"))
                 tm = clock(select(r, "qq_time_anchor", "original_time", "message_time", "原消息时间"))
-                target = self.root / day
+                target = self.recorded_root / day
                 raw = select(r, "relative_path", "formal_relative_path", "正式相对路径", "path")
                 rel = local_path(raw, target)
                 if raw and not rel:

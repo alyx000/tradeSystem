@@ -110,11 +110,34 @@ export default function TeacherNotes() {
   )
 }
 
+function AttachmentImage({ url, alt }: { url: string; alt: string }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) {
+    return (
+      <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-gray-500">
+        <span>图片加载失败，附件记录仍保留。</span>
+        <button type="button" className="text-blue-600 hover:underline" onClick={() => setFailed(false)}>
+          重试加载图片
+        </button>
+      </div>
+    )
+  }
+  return (
+    <img
+      src={url} alt={alt}
+      className="w-full object-contain max-h-80 bg-gray-50 cursor-pointer"
+      onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
+      onError={() => setFailed(true)}
+    />
+  )
+}
+
 function NoteCard({ note, onDelete, deleting }: {
   note: TeacherNote
   onDelete: () => void
   deleting?: boolean
 }) {
+  const [expanded, setExpanded] = useState(false)
   const tags = safeParseJson(note.tags)
   const keyPoints = safeParseJson(note.key_points)
   const sectors = safeParseJson(note.sectors)
@@ -123,12 +146,16 @@ function NoteCard({ note, onDelete, deleting }: {
   const sectorList = Array.isArray(sectors) ? sectors : null
 
   return (
-    <details className="bg-white rounded-lg shadow group" open={false}>
+    <details className="bg-white rounded-lg shadow group" open={expanded}
+      onToggle={e => setExpanded(e.currentTarget.open)}>
       <summary className="cursor-pointer px-4 py-3 flex justify-between items-start list-none select-none">
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-2 flex-wrap">
             <span className="font-medium text-gray-800">{note.title}</span>
             <span className="text-xs text-blue-600 shrink-0">{note.teacher_name}</span>
+            {!!note.attachments?.length && (
+              <span className="text-xs text-gray-500 shrink-0">{note.attachments.length} 个附件</span>
+            )}
           </div>
           {note.core_view && (() => {
             const lines = splitLines(note.core_view)
@@ -234,7 +261,7 @@ function NoteCard({ note, onDelete, deleting }: {
         {/* 原始全文 — 折叠显示，避免撑开卡片；列表不带全文，展开时按需拉取 */}
         {note.has_raw_content && <RawContentSection noteId={note.id} />}
 
-        {note.attachments && note.attachments.length > 0 && (
+        {expanded && note.attachments && note.attachments.length > 0 && (
           <div>
             <div className="text-xs font-semibold text-gray-500 mb-2">附件</div>
             <div className="space-y-2">
@@ -250,20 +277,7 @@ function NoteCard({ note, onDelete, deleting }: {
                 if (isImage && fileUrl) {
                   return (
                     <div key={i} className="rounded overflow-hidden border border-gray-100">
-                      <img
-                        src={fileUrl}
-                        alt={altText}
-                        className="w-full object-contain max-h-80 bg-gray-50 cursor-pointer"
-                        onClick={() => window.open(fileUrl, '_blank')}
-                        onError={e => {
-                          const el = e.currentTarget
-                          el.style.display = 'none'
-                          el.nextElementSibling?.removeAttribute('hidden')
-                        }}
-                      />
-                      <span hidden className="block text-xs text-gray-400 px-2 py-1">
-                        图片加载失败：{att.file_path}
-                      </span>
+                      <AttachmentImage key={fileUrl} url={fileUrl} alt={altText} />
                       {att.description && (
                         <div className="text-xs text-gray-500 px-2 py-1 border-t border-gray-100">{att.description}</div>
                       )}
