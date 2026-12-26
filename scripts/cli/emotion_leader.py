@@ -9,22 +9,13 @@ import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from ._validators import positive_int as _positive_int
 from db.connection import get_readonly_connection
 from services.emotion_leader import constants as C
 from services.emotion_leader import renderer, service
 from services.emotion_leader.state import load_previous_report
 
 logger = logging.getLogger(__name__)
-
-
-def _positive_int(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("必须为正整数") from exc
-    if value <= 0:
-        raise argparse.ArgumentTypeError("必须为正整数")
-    return value
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:

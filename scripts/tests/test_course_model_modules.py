@@ -58,3 +58,18 @@ def test_intraday_revision_keeps_original_bytes_and_rejects_tampering(tmp_path):
     path.write_bytes(path.read_bytes().replace("样例甲".encode(), "样例乙".encode()))
     with pytest.raises(ValueError, match="SHA-256"):
         archive.load_archived_course_model_report(model, day, slot="0935", archive_root=tmp_path)
+
+
+def test_market_day_cache_get_turnover_map_compat():
+    cache = engine._MarketDayCache(None)
+    cache._turnover_pair["2026-12-10"] = {
+        "000001.SZ": (3.2, 1.5),
+        "000002.SZ": (None, 2.4),
+        "000003.SZ": (None, None),
+    }
+    cache._turnover_pair["2026-12-11"] = None
+    assert cache.get_turnover_map("2026-12-10") == {
+        "000001.SZ": 3.2,
+        "000002.SZ": 2.4,
+    }
+    assert cache.get_turnover_map("2026-12-11") is None

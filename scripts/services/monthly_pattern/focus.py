@@ -1,12 +1,12 @@
 """月线观察池的可解释重点漏斗与 100 分观察评分。"""
 from __future__ import annotations
 
-import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from services.monthly_pattern import financials
+from .models import finite_number as _number
 
 
 FOCUS_SCORE_VERSION = "monthly_focus_score_v1"
@@ -26,16 +26,6 @@ _VALID_STRATEGIES = {
     "theme_monthly_attack",
     "monthly_reacceleration",
 }
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
 
 
 def _code(record: Mapping[str, Any]) -> str:

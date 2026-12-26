@@ -785,8 +785,6 @@ def _with_common_fields(
     evidence_text: str,
     extra_evidence: list[str] | None = None,
 ) -> dict[str, Any]:
-    stock = _text(item.get("stock")).strip()
-    sector = _text(item.get("sector")).strip()
     out = dict(item)
     out["stock"] = normalize_stock_display(out.get("stock"))
     if out.get("stock_name"):

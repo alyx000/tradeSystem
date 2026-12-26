@@ -17,17 +17,9 @@ import logging
 import os
 import sys
 
+from ._validators import positive_int_en as _positive_int
+
 logger = logging.getLogger(__name__)
-
-
-def _positive_int(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("must be a positive integer") from exc
-    if value <= 0:
-        raise argparse.ArgumentTypeError("must be a positive integer")
-    return value
 
 
 def _env_float(name: str, default: float) -> float:

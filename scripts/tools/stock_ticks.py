@@ -21,6 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from providers.tencent_provider import TencentProvider, normalize_trade_date
+from tools._common import emit_error as _emit_error
 from services.stock_ticks import (
     DEFAULT_ARCHIVE_ROOT,
     archive_stock_ticks,
@@ -46,13 +47,6 @@ def _load_tencent_config() -> dict[str, Any]:
         return {}
     return {}
 
-
-def _emit_error(message: str, *, as_json: bool) -> int:
-    if as_json:
-        print(json.dumps({"status": "error", "error": message}, ensure_ascii=False, indent=2))
-    else:
-        print(f"[失败] {message}", file=sys.stderr)
-    return 2
 
 
 def build_parser() -> argparse.ArgumentParser:

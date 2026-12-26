@@ -25,6 +25,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from providers.eastmoney_provider import EastmoneyProvider
 from providers.tencent_provider import normalize_trade_date
 from providers.tushare_provider import TushareProvider
+from tools._common import emit_error as _emit_error
 from services.institution_survey import (
     DEFAULT_ARCHIVE_ROOT,
     analyze_institution_surveys,
@@ -37,13 +38,6 @@ from utils.network_env import without_standard_http_proxy
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-
-def _emit_error(message: str, *, as_json: bool) -> int:
-    if as_json:
-        print(json.dumps({"status": "error", "error": message}, ensure_ascii=False, indent=2))
-    else:
-        print(f"[失败] {message}", file=sys.stderr)
-    return 2
 
 
 def _load_sw_l2_sector_map() -> dict[str, str]:

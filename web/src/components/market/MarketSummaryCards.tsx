@@ -1,3 +1,4 @@
+import { fmtSignedYi } from './marketSelectors'
 import type {
   MarketFullData,
   MarketMoneyflowSummary,
@@ -12,12 +13,6 @@ function fmtPct(v: number | null | undefined) {
   if (v == null) return '-'
   const sign = v >= 0 ? '+' : ''
   return `${sign}${v.toFixed(2)}%`
-}
-
-function fmtSignedYi(v: number | null | undefined) {
-  if (v == null) return '-'
-  const sign = v >= 0 ? '+' : ''
-  return `${sign}${v.toFixed(2)}亿`
 }
 
 function StatCard({

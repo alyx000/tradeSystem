@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import json
 
 from analyzers.strong_stock_feedback import _cohort, _code
-from .evidence import archive, calendar, digest, limit_rows, number
+from .evidence import archive, digest, limit_rows, number
 from services.intraday_monitor.guards import quote_datetime, shanghai_now
 from services.intraday_summary.service import _initialize_capability
 from utils import is_st_stock

@@ -4,9 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
 import re
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,30 +13,13 @@ from zoneinfo import ZoneInfo
 from providers.tencent_provider import normalize_trade_date
 from services.board_break_intraday.store import lock
 from utils.course_models import VALID_INTRADAY_SLOTS
+from utils.post_archive import atomic_text as _atomic_write_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARCHIVE_ROOT = REPO_ROOT / "data" / "reports" / "course-models"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 VALID_MODELS = ("macd-cyq", "amp-20cm", "macd-cyq-intraday", "yin-break")
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
 
 
 def _canonical_json_sha256(payload: dict[str, Any]) -> str:

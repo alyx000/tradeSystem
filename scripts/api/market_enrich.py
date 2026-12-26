@@ -5,6 +5,7 @@ import json
 from datetime import date
 from pathlib import Path
 import sqlite3
+from typing import Any
 
 from analyzers.shanghai_ma import PERIODS, archived_view, daily_cross_signals
 from db import queries as Q
@@ -151,6 +152,18 @@ def enrich_daily_market_row(row: dict | None, *, conn=None) -> dict | None:
         day = row.get("date")
         row["etf_flow"] = label_etf_flow(flows, day, previous_session=etf_previous_session(day, conn=conn))
     return row
+
+
+def section_rows(section: Any) -> list[dict[str, Any]]:
+    if not section:
+        return []
+    if isinstance(section, list):
+        return [row for row in section if isinstance(row, dict)]
+    if isinstance(section, dict):
+        data = section.get("data")
+        if isinstance(data, list):
+            return [row for row in data if isinstance(row, dict)]
+    return []
 
 
 def apply_market_ma5w_fallback(conn: sqlite3.Connection, row: dict | None) -> dict | None:

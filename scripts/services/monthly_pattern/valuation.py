@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 from collections import defaultdict
 from datetime import date
 from typing import Any, Mapping
+
+from .models import finite_number as _number
 
 
 VALUATION_VERSION = "monthly_industry_valuation_percentile_v1"
@@ -18,16 +19,6 @@ MAX_SNAPSHOT_AGE_DAYS = 7
 MIN_INDUSTRY_SAMPLE_SIZE = 5
 
 _FINANCIAL_INDUSTRY_TOKENS = ("银行", "证券", "保险", "多元金融")
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
 
 
 def _code(row: Mapping[str, Any]) -> str:

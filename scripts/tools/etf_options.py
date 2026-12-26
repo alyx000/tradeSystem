@@ -22,6 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from providers.sina_provider import SinaProvider
 from providers.tencent_provider import normalize_trade_date
+from tools._common import emit_error as _emit_error
 from services.etf_option_sentiment import (
     DEFAULT_ARCHIVE_ROOT,
     DEFAULT_UNDERLYINGS,
@@ -34,13 +35,6 @@ from utils.network_env import without_standard_http_proxy
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-
-def _emit_error(message: str, *, as_json: bool) -> int:
-    if as_json:
-        print(json.dumps({"status": "error", "error": message}, ensure_ascii=False, indent=2))
-    else:
-        print(f"[失败] {message}", file=sys.stderr)
-    return 2
 
 
 def build_parser() -> argparse.ArgumentParser:

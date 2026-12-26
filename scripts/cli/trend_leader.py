@@ -18,29 +18,18 @@ import argparse
 import datetime
 import json
 import logging
-import os
 import sqlite3
 import sys
-import tempfile
 from pathlib import Path
 
+from ._validators import positive_int as _positive_int
 from db.connection import get_connection
 from services.trend_leader import constants as C
 from services.trend_leader import pool, renderer, scanner, review_evidence
+from utils.post_archive import atomic_text
 
 logger = logging.getLogger(__name__)
 REPORT_ROOT = Path(__file__).resolve().parents[2] / "data" / "reports" / "trend-leader"
-
-
-def _positive_int(raw: str) -> int:
-    """--top-k 必须为正整数：否则 [:top_k] 切片会静默扩成「全部除末尾」等异常主线池。"""
-    try:
-        v = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("必须为正整数") from exc
-    if v <= 0:
-        raise argparse.ArgumentTypeError("必须为正整数")
-    return v
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -163,27 +152,8 @@ def _run_daily(config: dict, args: argparse.Namespace) -> None:
 
 def _write_report(date: str, markdown: str, *, root: Path | None = None) -> Path:
     """同目录临时文件 + replace 原子落盘；失败时不留下半份正式报告。"""
-    report_root = root or REPORT_ROOT
-    report_root.mkdir(parents=True, exist_ok=True)
-    path = report_root / f"{date}.md"
-    temp_path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=report_root,
-            prefix=f".{date}.",
-            suffix=".md.tmp",
-            delete=False,
-        ) as handle:
-            temp_path = handle.name
-            handle.write(markdown)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_path, path)
-    finally:
-        if temp_path and os.path.exists(temp_path):
-            os.unlink(temp_path)
+    path = (root or REPORT_ROOT) / f"{date}.md"
+    atomic_text(path, markdown)
     return path
 
 

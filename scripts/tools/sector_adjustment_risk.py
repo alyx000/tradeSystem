@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
-import tempfile
 from html import escape
 from pathlib import Path
 
@@ -15,18 +13,11 @@ sys.path.insert(0, str(ROOT/"scripts"))
 
 from services.sector_adjustment_risk.collector import collect
 from services.sector_adjustment_risk.renderer import render, validate
+from utils.post_archive import atomic_text
 
 
 def atomic(path, content):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".sector-risk-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(content)
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    atomic_text(path, content)
 
 
 def save(payload, output_dir):

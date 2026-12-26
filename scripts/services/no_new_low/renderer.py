@@ -4,11 +4,10 @@ from __future__ import annotations
 import datetime
 import html
 import json
-import os
 import pathlib
-import tempfile
 
 from services.no_new_low import constants as C
+from utils.post_archive import atomic_text
 
 
 def _cell(value) -> str:
@@ -242,24 +241,7 @@ def render_push(result: dict, pk_result: dict | None) -> str:
 
 
 def _atomic_write(path: pathlib.Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent,
-        prefix=f".{path.name}.", suffix=".tmp", delete=False,
-    )
-    tmp_path = pathlib.Path(handle.name)
-    try:
-        with handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    atomic_text(path, content)
 
 
 def render_html(result: dict, pk_result: dict | None) -> str:

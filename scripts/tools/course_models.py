@@ -83,17 +83,10 @@ from utils.course_models import (
     DEFAULT_YIN_WATCH_DAYS,
     VALID_INTRADAY_SLOTS,
 )
+from tools._common import emit_error as _emit_error
 from utils.network_env import without_standard_http_proxy
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-
-
-def _emit_error(message: str, *, as_json: bool) -> int:
-    if as_json:
-        print(json.dumps({"status": "error", "error": message}, ensure_ascii=False, indent=2))
-    else:
-        print(f"[失败] {message}", file=sys.stderr)
-    return 2
 
 
 def _parse_ma_windows(raw: str) -> tuple[int, ...]:

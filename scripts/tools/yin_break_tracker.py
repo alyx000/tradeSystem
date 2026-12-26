@@ -30,6 +30,8 @@ SCRIPT_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from tools._common import emit_error as _emit_error
+
 from providers.tencent_provider import normalize_trade_date
 from services.course_model_scanner import DEFAULT_ARCHIVE_ROOT
 from services.yin_break_tracker.report import render_html, render_markdown
@@ -56,13 +58,6 @@ from utils.network_env import without_standard_http_proxy
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-
-def _emit_error(message: str, *, as_json: bool) -> int:
-    if as_json:
-        print(json.dumps({"status": "error", "error": message}, ensure_ascii=False, indent=2))
-    else:
-        print(f"[失败] {message}", file=sys.stderr)
-    return 2
 
 
 def _add_common_rule_args(p: argparse.ArgumentParser) -> None:

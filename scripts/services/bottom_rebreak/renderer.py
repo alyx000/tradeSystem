@@ -1,11 +1,10 @@
 """低位换手再突破观察清单 Markdown 渲染与原子落盘。"""
 from __future__ import annotations
 
-import os
-import tempfile
 from pathlib import Path
 
 from services.bottom_rebreak import constants as C
+from utils.post_archive import atomic_text
 
 _REDLINE = ("> 盘后只读观察清单 · 不构成买卖建议、不含目标价、不写 TradeDraft / "
             "TradePlan、不自动加入持仓池或关注池。")
@@ -126,21 +125,6 @@ def render_daily(result: dict) -> str:
 
 def write_report(markdown: str, date: str, *, root: Path | None = None) -> Path:
     repo_root = root or Path(__file__).resolve().parents[3]
-    out_dir = repo_root / C.REPORT_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{date}.md"
-    temp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=out_dir,
-            prefix=f".{date}.", suffix=".md.tmp", delete=False,
-        ) as handle:
-            handle.write(markdown)
-            handle.flush()
-            os.fsync(handle.fileno())
-            temp_path = Path(handle.name)
-        os.replace(temp_path, path)
-    finally:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
+    path = repo_root / C.REPORT_DIR / f"{date}.md"
+    atomic_text(path, markdown)
     return path

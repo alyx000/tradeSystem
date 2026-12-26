@@ -11,24 +11,13 @@ from __future__ import annotations
 import argparse
 import datetime
 import logging
-import re
 import sys
 
+from ._validators import iso_date_regex as _iso_date
 from db.connection import get_connection
 from services.morning_brief import formatter, service
 
 logger = logging.getLogger(__name__)
-
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _iso_date(value: str) -> str:
-    if not _DATE_RE.match(value):
-        raise argparse.ArgumentTypeError(f"日期须为 YYYY-MM-DD 格式: {value!r}")
-    try:
-        return datetime.date.fromisoformat(value).isoformat()
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"非法日期: {value!r}")
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:

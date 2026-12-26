@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import sys
 
+from ._validators import positive_int as _positive_int
 from db.connection import get_connection
 from services.ma_breakout import constants as C
 from services.ma_breakout import renderer, scanner
@@ -15,16 +16,6 @@ from services.ma_breakout import renderer, scanner
 logger = logging.getLogger(__name__)
 _TAIL_WINDOW_START = datetime.time(14, 45)
 _TAIL_WINDOW_END = datetime.time(15, 0)
-
-
-def _positive_int(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("必须为正整数") from exc
-    if value <= 0:
-        raise argparse.ArgumentTypeError("必须为正整数")
-    return value
 
 
 def _windows(raw: str) -> tuple[int, ...]:

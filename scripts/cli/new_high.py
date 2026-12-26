@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 
+from ._validators import positive_int as _positive_int
 from db.connection import get_connection
 from db.migrate import migrate
 from services.new_high import constants as C
@@ -29,16 +30,6 @@ _REPORT_RECORD_KEYS = (
     "stocks",
     "source",
 )
-
-
-def _positive_int(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("必须为正整数") from exc
-    if value <= 0:
-        raise argparse.ArgumentTypeError("必须为正整数")
-    return value
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
