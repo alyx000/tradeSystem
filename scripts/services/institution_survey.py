@@ -14,15 +14,14 @@ from datetime import date as dt_date, datetime, timedelta
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from providers.eastmoney_provider import EASTMONEY_SURVEY_SOURCE
 from providers.tencent_provider import normalize_trade_date
+from utils.post_archive import atomic_text as _atomic_write_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARCHIVE_ROOT = REPO_ROOT / "data" / "reports" / "institution-survey"
@@ -347,29 +346,6 @@ def render_survey_detail_markdown(payload: dict[str, Any]) -> str:
             lines.append(f"\n> 其余 {len(rows) - 50} 家机构已省略，完整明细请加 `--json` 查看。")
         lines.append("")
     return "\n".join(lines) + "\n"
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as fp:
-            tmp_path = Path(fp.name)
-            fp.write(content)
-            fp.flush()
-            os.fsync(fp.fileno())
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
 
 
 def _resolve_scan_paths(archive_root: Path, end_date: str, days: int) -> tuple[str, Path, Path]:

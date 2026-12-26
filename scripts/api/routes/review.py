@@ -11,7 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from api.deps import get_provider_registry
 from api.deps import get_db_conn
-from api.market_enrich import enrich_daily_market_row
+from api.market_enrich import (
+    apply_market_ma5w_fallback as _apply_market_ma5w_fallback,
+    enrich_daily_market_row,
+)
 from db import queries as Q
 from db.dual_write import (
     parse_post_market_envelope,
@@ -174,23 +177,6 @@ def _industry_info_date_from(date_str: str) -> str:
     """计算行业信息回溯起始日期（当日往前 N 天）。"""
     d = _date.fromisoformat(date_str) - timedelta(days=_INDUSTRY_INFO_LOOKBACK_DAYS)
     return d.isoformat()
-
-
-def _apply_market_ma5w_fallback(conn: sqlite3.Connection, row: dict | None) -> dict | None:
-    if not row:
-        return row
-    if row.get("sh_above_ma5w") is not None and row.get("sz_above_ma5w") is not None:
-        return row
-    flags = Q.compute_ma5w_flags_from_history(
-        conn,
-        target_date=str(row.get("date") or ""),
-        sh_close=row.get("sh_index_close"),
-        sz_close=row.get("sz_index_close"),
-    )
-    for key, value in flags.items():
-        if row.get(key) is None and value is not None:
-            row[key] = value
-    return row
 
 
 def _extract_holding_tasks_from_step7(step7_positions: Any) -> list[dict[str, str]]:

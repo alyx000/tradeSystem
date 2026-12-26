@@ -86,15 +86,6 @@ if not _LOCAL_BACKTEST:
 logger = logging.getLogger("main")
 
 
-def _schedule_task_enabled(config: dict, section: str, task_name: str) -> bool:
-    try:
-        tasks = (config.get("schedule") or {}).get(section) or {}
-        lst = tasks.get("tasks") or []
-        return task_name in lst
-    except Exception:
-        return False
-
-
 def _emit_cli_result(payload: dict, as_json: bool = False) -> None:
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -306,15 +297,6 @@ _COGNITION_COMMANDS = {
     "instance-list",
     "review-generate", "review-show", "review-confirm", "review-list",
 }
-
-
-def _parse_optional_json(raw: Optional[str], field_name: str):
-    if raw is None or str(raw).strip() == "":
-        return None
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{field_name} 不是合法 JSON: {exc.msg}") from exc
 
 
 def _parse_tags_arg(raw: Optional[str]):
