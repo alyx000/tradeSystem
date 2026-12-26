@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 import sys
 
-from cli._validators import positive_int as _positive_int
+from ._validators import positive_int as _positive_int
 from db.connection import get_connection
 from services.ma_breakout import constants as C
 from services.ma_breakout import renderer, scanner

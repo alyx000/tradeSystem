@@ -13,7 +13,7 @@ import datetime
 import logging
 import sys
 
-from cli._validators import iso_date_regex as _iso_date
+from ._validators import iso_date_regex as _iso_date
 from db.connection import get_connection
 from services.morning_brief import formatter, service
 

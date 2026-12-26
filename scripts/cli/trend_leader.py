@@ -22,7 +22,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from cli._validators import positive_int as _positive_int
+from ._validators import positive_int as _positive_int
 from db.connection import get_connection
 from services.trend_leader import constants as C
 from services.trend_leader import pool, renderer, scanner, review_evidence

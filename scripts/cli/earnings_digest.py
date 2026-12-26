@@ -17,7 +17,7 @@ import logging
 import os
 import sys
 
-from cli._validators import positive_int_en as _positive_int
+from ._validators import positive_int_en as _positive_int
 
 logger = logging.getLogger(__name__)
 

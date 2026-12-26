@@ -11,7 +11,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Mapping
 
-from services.monthly_pattern.models import finite_number as _number
+from .models import finite_number as _number
 
 
 VALUATION_VERSION = "monthly_industry_valuation_percentile_v1"

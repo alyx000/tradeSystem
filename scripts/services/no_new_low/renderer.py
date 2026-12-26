@@ -7,7 +7,7 @@ import json
 import pathlib
 
 from services.no_new_low import constants as C
-from utils.post_archive import atomic_text as _atomic_write
+from utils.post_archive import atomic_text
 
 
 def _cell(value) -> str:
@@ -238,6 +238,10 @@ def render_push(result: dict, pk_result: dict | None) -> str:
         except UnicodeDecodeError:
             encoded = encoded[:-1]
     return prefix + suffix
+
+
+def _atomic_write(path: pathlib.Path, content: str) -> None:
+    atomic_text(path, content)
 
 
 def render_html(result: dict, pk_result: dict | None) -> str:

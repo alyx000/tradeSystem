@@ -6,7 +6,7 @@ import datetime
 import logging
 import sys
 
-from cli._validators import strict_iso_date as _iso_date
+from ._validators import strict_iso_date as _iso_date
 from db.connection import get_readonly_connection
 from services.no_new_low import pk, renderer, scanner
 

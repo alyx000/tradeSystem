@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from services.board_break_intraday import copy_check, final_copy
+from services.board_break_intraday import copy_check, dingtalk_copy, final_copy
 from services.board_break_intraday.data import digest
 
 
@@ -77,10 +77,25 @@ def test_generation_passes_facts_and_uses_unmodified_markdown(monkeypatch):
         return BODY
 
     monkeypatch.setattr(final_copy.astra_api, 'generate', generate)
-    pages, audit = final_copy.generate(dict(date=FACTS['日期']), 30)
-    assert pages == [BODY]
+    pages, audit = dingtalk_copy.generate(dict(date=FACTS['日期']), 30)
+    assert pages == ['### 断板反包 PK · 2026-12-10 · 14:50 尾盘\n\n' + BODY]
     assert audit['status'] == 'complete'
-    assert audit['body_sha256'] == digest(pages)
+    assert audit['body_sha256'] == dingtalk_copy.digest(pages)
+
+    raw_pages, raw_audit = final_copy.generate(dict(date=FACTS['日期']), 30)
+    assert raw_pages == [BODY]
+    assert raw_audit['status'] == 'complete'
+    assert raw_audit['body_sha256'] == digest(raw_pages)
+
+
+def test_dingtalk_copy_header_overflow_falls_back(monkeypatch):
+    monkeypatch.setattr(final_copy, '_facts', lambda *_: FACTS)
+    monkeypatch.setattr(final_copy, 'generate', lambda *a, **kw: ([BODY], dict(status='complete')))
+    monkeypatch.setattr(dingtalk_copy.push_report, 'MAX_BODY_BYTES', len(BODY.encode()) + 4)
+    pages, audit = dingtalk_copy.generate(dict(date=FACTS['日期']), 30)
+    assert pages is None
+    assert audit['status'] == 'fallback'
+    assert audit['reason'] == 'message_too_large'
 
 
 @pytest.mark.parametrize('draft', [

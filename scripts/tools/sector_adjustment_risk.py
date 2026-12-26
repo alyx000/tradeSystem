@@ -13,7 +13,11 @@ sys.path.insert(0, str(ROOT/"scripts"))
 
 from services.sector_adjustment_risk.collector import collect
 from services.sector_adjustment_risk.renderer import render, validate
-from utils.post_archive import atomic_text as atomic
+from utils.post_archive import atomic_text
+
+
+def atomic(path, content):
+    atomic_text(path, content)
 
 
 def save(payload, output_dir):

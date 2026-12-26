@@ -51,11 +51,6 @@ def _init_sample_db(db_path: Path) -> None:
             total_amount_billion REAL,
             market_total_billion REAL
         );
-        CREATE TABLE sector_crowding_daily (
-            date TEXT PRIMARY KEY,
-            market_total_billion REAL,
-            sectors_json TEXT
-        );
         CREATE TABLE trend_leader_pool (
             code TEXT,
             name TEXT,
@@ -183,37 +178,6 @@ def _init_sample_db(db_path: Path) -> None:
         ('2026-12-18', 20, 1385.53, 13466.43)
         """
     )
-
-    # 3 个交易日，检验分位严格截至当行日期（防未来函数）及 share_pct=None 回退
-    crowding_days = [
-        (
-            "2026-12-16",
-            10000.0,
-            [
-                {"code": "801080.SI", "name": "电子", "level": "L1", "amount_billion": 1000.0, "share_pct": None},
-                {"code": "801081.SI", "name": "半导体L2", "level": "L2", "amount_billion": 500.0, "share_pct": 5.0},
-            ],
-        ),
-        (
-            "2026-12-17",
-            10000.0,
-            [
-                {"code": "801080.SI", "name": "电子", "level": "L1", "amount_billion": 800.0, "share_pct": 8.0},
-            ],
-        ),
-        (
-            "2026-12-18",
-            10000.0,
-            [
-                {"code": "801080.SI", "name": "电子", "level": "L1", "amount_billion": 1500.0, "share_pct": 15.0},
-            ],
-        ),
-    ]
-    for d, mkt, items in crowding_days:
-        conn.execute(
-            "INSERT INTO sector_crowding_daily VALUES (?, ?, ?)",
-            (d, mkt, json.dumps(items, ensure_ascii=False)),
-        )
 
     conn.execute(
         """

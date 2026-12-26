@@ -13,7 +13,7 @@ import datetime
 import logging
 import sys
 
-from cli._validators import positive_int as _positive_int
+from ._validators import positive_int as _positive_int
 from db.connection import get_connection
 from services.pattern_scan import renderer, scanner
 

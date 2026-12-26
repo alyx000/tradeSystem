@@ -60,3 +60,69 @@ def test_section_rows_and_finite_number():
     assert finite_number(float("nan")) is None
     assert finite_number(float("inf")) is None
     assert finite_number("x") is None
+
+
+def test_atomic_write_wrappers_preserve_content_keyword_arg(tmp_path: Path):
+    from services import top20_feedback_report
+    from services.macro_flash import service as macro_service
+    from services.no_new_low import renderer as no_new_low_renderer
+    from services.volume_record import service as volume_record_service
+    from tools import sector_adjustment_risk, weekly_handwritten_audit
+
+    wrappers = [
+        ("volume_record", volume_record_service.atomic_write),
+        ("top20", top20_feedback_report.atomic_write),
+        ("macro_flash", macro_service._atomic_write),
+        ("no_new_low", no_new_low_renderer._atomic_write),
+        ("sector_risk", sector_adjustment_risk.atomic),
+        ("weekly_audit", weekly_handwritten_audit._atomic_write),
+    ]
+    for idx, (label, fn) in enumerate(wrappers):
+        target = tmp_path / f"{idx}-{label}.txt"
+        fn(path=target, content=f"payload-{label}")
+        assert target.read_text(encoding="utf-8") == f"payload-{label}"
+
+
+def test_save_derived_facts_alias_forwards_keyword_only_first_run_id(monkeypatch):
+    from services.monthly_pattern import repository
+
+    captured = {}
+
+    def fake_save(conn, rows, *, first_run_id):
+        captured["conn"] = conn
+        captured["rows"] = rows
+        captured["first_run_id"] = first_run_id
+        return {"inserted": len(rows), "idempotent": 0}
+
+    monkeypatch.setattr(repository, "save_derived_month_facts", fake_save)
+    assert repository.save_derived_facts("CONN", [{"id": 1}], first_run_id="run-1") == {
+        "inserted": 1,
+        "idempotent": 0,
+    }
+    assert captured == {"conn": "CONN", "rows": [{"id": 1}], "first_run_id": "run-1"}
+    with pytest.raises(TypeError):
+        repository.save_derived_facts("CONN", [], "positional-not-allowed")
+
+
+def test_scripts_package_path_imports_work_from_repo_root():
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    modules = (
+        "scripts.tools.tradenote_prewrite_qa",
+        "scripts.cli.earnings_digest",
+        "scripts.cli.research_digest",
+        "scripts.services.monthly_pattern.financials",
+        "scripts.services.monthly_pattern.market",
+        "scripts.services.monthly_pattern.valuation",
+    )
+    code = "import importlib; " + "; ".join(f"importlib.import_module({m!r})" for m in modules)
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr

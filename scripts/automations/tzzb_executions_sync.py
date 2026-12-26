@@ -34,6 +34,7 @@ for _p in (str(PROJECT_ROOT), str(SCRIPT_DIR)):
         sys.path.insert(0, _p)
 
 from automations._tzzb_mcp import (  # noqa: E402
+    ACCOUNT_PARAMS,  # noqa: F401  保留对外导出兼容
     DESKTOP_CODEX,
     QUERY_TIMEOUT,
     account_arguments as _account_arguments,

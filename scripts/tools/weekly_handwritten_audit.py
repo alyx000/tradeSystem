@@ -9,7 +9,11 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.handwritten_review import DEFAULT_ARCHIVE
 from services.weekly_handwritten_audit import DEFAULT_DB, build_weekly_audit, render_markdown_summary
-from utils.post_archive import atomic_text as _atomic_write
+from utils.post_archive import atomic_text
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    atomic_text(path, content)
 
 
 def main(argv: list[str] | None = None) -> int:

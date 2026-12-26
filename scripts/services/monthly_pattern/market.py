@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from services.monthly_pattern.models import finite_number as _number
+from .models import finite_number as _number
 
 
 class SourceCoverageError(RuntimeError):

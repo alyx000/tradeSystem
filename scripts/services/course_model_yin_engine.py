@@ -221,6 +221,13 @@ class _MarketDayCache:
             self._load_daily_basic_day(day_iso)
         return self._turnover_pair[day_iso]
 
+    def get_turnover_map(self, day_iso):
+        """向后兼容：返回自由流通换手率优先的单值映射（仅供模式一 CYQ 连续换手使用，禁止用于跨日比值）。"""
+        pairs = self.get_turnover_pair_map(day_iso)
+        if not pairs:
+            return None
+        return {k: (vf if vf is not None else vt) for k, (vf, vt) in pairs.items() if (vf is not None or vt is not None)}
+
     def get_adj_factor_map(self, day_iso):
         """单日复权因子：逐行校验类型与日期；单股同日因子冲突仅隔离该票并记入 factor_conflicts 账本。"""
         if day_iso not in self._adj_factor:

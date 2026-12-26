@@ -17,7 +17,7 @@ import hashlib
 import json
 import sys
 
-from cli._validators import iso_date_regex as _iso_date
+from ._validators import iso_date_regex as _iso_date
 from services.macro_flash import collector, service
 
 

@@ -10,7 +10,11 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[2]
 from services.review_feedback_trends import _calendar, _read, render_feedback_trends
 from services.top20_feedback import compute_feedback, validate_point
-from utils.post_archive import atomic_text as atomic_write
+from utils.post_archive import atomic_text
+
+
+def atomic_write(path, content):
+    atomic_text(path, content)
 
 
 def run_report(end, input_by, *, registry=None, root=ROOT, now=None, collect_history=True):

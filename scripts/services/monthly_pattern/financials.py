@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from services.monthly_pattern.models import finite_number as _number
+from .models import finite_number as _number
 
 
 ROE_MIN = 15.0

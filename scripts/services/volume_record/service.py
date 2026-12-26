@@ -11,11 +11,15 @@ from zoneinfo import ZoneInfo
 
 from db.connection import get_readonly_connection
 from utils.network_env import without_standard_http_proxy
-from utils.post_archive import atomic_text as atomic_write
+from utils.post_archive import atomic_text
 from .history import build_baseline, code, day, fingerprint, load_baseline, metric_spec, number, rows_by_day
 
 ROOT = Path(__file__).resolve().parents[3]
 LOG = logging.getLogger(__name__)
+
+
+def atomic_write(path, content):
+    atomic_text(path, content)
 
 
 @contextmanager

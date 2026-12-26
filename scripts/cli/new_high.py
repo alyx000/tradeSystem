@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from cli._validators import positive_int as _positive_int
+from ._validators import positive_int as _positive_int
 from db.connection import get_connection
 from db.migrate import migrate
 from services.new_high import constants as C

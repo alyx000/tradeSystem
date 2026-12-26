@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from services.monthly_pattern import financials
-from services.monthly_pattern.models import finite_number as _number
+from .models import finite_number as _number
 
 
 FOCUS_SCORE_VERSION = "monthly_focus_score_v1"

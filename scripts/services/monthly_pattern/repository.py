@@ -664,6 +664,16 @@ def save_derived_month_facts(
     return {"inserted": len(to_insert), "idempotent": idempotent}
 
 
+def save_derived_facts(
+    conn: sqlite3.Connection,
+    rows: list[dict],
+    *,
+    first_run_id: str,
+) -> dict[str, int]:
+    """``save_derived_month_facts`` 的稳定短名。"""
+    return save_derived_month_facts(conn, rows, first_run_id=first_run_id)
+
+
 def load_effective_month_bars(
     conn: sqlite3.Connection,
     month_ends: list[str],

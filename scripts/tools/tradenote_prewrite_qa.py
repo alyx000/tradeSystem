@@ -11,8 +11,9 @@ import time
 from pathlib import Path
 from typing import Iterable
 
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_SCRIPT_DIR = str(Path(__file__).resolve().parents[1])
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
 from tools._common import file_sha256
 from utils.post_archive import atomic_text as atomic_write
