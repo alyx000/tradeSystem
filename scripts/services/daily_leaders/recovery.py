@@ -49,6 +49,19 @@ def verified_recovery_block(conn, date, key, block):
         codes = [r.get('ts_code') for r in rows]
         gains = [float(r['change_pct']) for r in top]
         losses = [float(r['change_pct']) for r in bottom]
+        retired = block.get('retired_codes')
+        if retired is not None:
+            if (key != 'sector_concept' or not isinstance(retired, list) or not 1 <= len(retired) <= 20
+                    or any(not isinstance(c, str) or not re.fullmatch(r'[0-9]{6}\.TI', c) for c in retired)
+                    or len(set(retired)) != len(retired) or set(retired) & set(codes)):
+                return False
+            days = conn.execute(
+                "SELECT date FROM trade_calendar WHERE exchange='SSE' AND is_open=1 AND date<=? "
+                "ORDER BY date DESC LIMIT 6", (date,),
+            ).fetchall()
+            if (len(days) != 6 or days[0][0] != date
+                    or block.get("retirement_days") != [r[0].replace("-", "") for r in days]):
+                return False
         return (all(isinstance(code, str) and code.strip() for code in codes) and len(set(codes)) == 35
                 and gains == sorted(gains, reverse=True) and losses == sorted(losses) and min(gains) >= max(losses)
                 and all(isinstance(row.get('name'), str) and row['name'].strip() for row in rows)
@@ -68,6 +81,9 @@ def _fetch(registry, date, key, issue):
                      'universe_count': result.data.get('universe_count')}
             if result.data.get('query_mode') in ('trade_date', 'start_date=end_date'):
                 block['query_mode'] = result.data['query_mode']
+            if result.data.get('retired_codes') is not None:
+                block['retired_codes'] = result.data['retired_codes']
+                block['retirement_days'] = result.data.get('retirement_days')
             return block
     elif key in DATED_BLOCKS:
         result = getattr(provider, 'get_' + key)(date)

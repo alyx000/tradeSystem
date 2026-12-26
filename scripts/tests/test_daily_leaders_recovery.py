@@ -294,3 +294,184 @@ def test_concept_catalog_requires_qualified_identities_and_closed_pagination(mon
     p.pro.query.side_effect = [pd.DataFrame([row]), pd.DataFrame([row])]
     assert not p.get_concept_catalog_snapshot(DAY).success
     assert not p.get_concept_catalog_snapshot('2026-11-25').success
+
+
+def _retired_concept_provider(*, mode='trade_date', missing_codes=('886109.TI',),
+                              ref_dates=('20261126', '20261125', '20261124', '20261123', '20261120', '20261119'),
+                              recent_map=None, hist_map=None, active_count=35):
+    day8 = DAY.replace('-', '')
+    active = [{'name': f'概念{i}', 'change_pct': 100 - i, 'trade_date': DAY, 'ts_code': f'880{i:03d}.TI'}
+              for i in range(active_count)]
+    catalog = active + [{'name': f'缺口{i}', 'ts_code': c} for i, c in enumerate(missing_codes)]
+    daily_rows = [{'ts_code': r['ts_code'], 'trade_date': day8, 'pct_change': str(r['change_pct'])} for r in active]
+    recent_map = recent_map or {}
+    hist_map = hist_map or {}
+    single_calls = []
+
+    def ths_daily(**kw):
+        if kw.get('trade_date') == day8:
+            return pd.DataFrame() if mode == 'start_date=end_date' else pd.DataFrame(daily_rows)
+        code = kw.get('ts_code')
+        single_calls.append(kw)
+        if code == active[0]['ts_code'] and kw.get('start_date'):
+            return pd.DataFrame([{'ts_code': code, 'trade_date': d} for d in ref_dates])
+        if kw.get('start_date'):
+            return pd.DataFrame(recent_map.get(code, []))
+        return pd.DataFrame(hist_map.get(code, []))
+
+    p = TushareProvider.__new__(TushareProvider)
+    p.get_concept_catalog_snapshot = Mock(return_value=DataResult(data={'rows': catalog}, source='catalog'))
+    p.pro = Mock()
+    p.pro.ths_daily.side_effect = ths_daily
+    if mode == 'start_date=end_date':
+        p.pro.query.return_value = pd.DataFrame(daily_rows)
+    return p, single_calls
+
+
+@pytest.mark.parametrize('mode', ['trade_date', 'start_date=end_date'])
+def test_concept_recovery_excludes_verified_retired_concept(archive, mode):
+    hist = {'886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261009', 'close': 1114.108}]}
+    p, calls = _retired_concept_provider(mode=mode, hist_map=hist)
+    result = p.get_sector_rankings(DAY, 'concept', require_dated=True)
+    assert result.success
+    assert result.data['universe_count'] == 35
+    assert result.data['query_mode'] == mode
+    assert result.data['retired_codes'] == ['886109.TI']
+    assert len(result.data['top']) == 30 and len(result.data['bottom']) == 5
+    assert any(c.get('ts_code') == '886109.TI' and c.get('start_date') == '20261119' for c in calls)
+    assert any(c.get('ts_code') == '886109.TI' and c.get('end_date') == '20261118' for c in calls)
+    # 只有当基准日线与本机最近六个 SSE 开放日完全一致时才允许覆盖。
+    conn = archive[0]
+    conn.executemany("INSERT INTO trade_calendar VALUES (?,1,'SSE')",
+                     [(f'2026-11-{d}',) for d in (18, 20, 23, 24, 25)])
+    conn.commit()
+    provider = Mock()
+    provider.get_sector_rankings.return_value = result
+    assert not recover(archive, provider=provider)
+    conn.execute("INSERT INTO trade_calendar VALUES ('2026-11-19',1,'SSE')")
+    conn.commit()
+    # 恢复流程可原子写回并透传 retired_codes 审计留痕。
+    provider = Mock()
+    provider.get_sector_rankings.return_value = result
+    assert recover(archive, provider=provider)
+    a, b = snapshots(archive)
+    assert a == b and a['sector_concept']['retired_codes'] == ['886109.TI']
+    assert a['sector_concept']['universe_count'] == 35
+
+
+@pytest.mark.parametrize('case', [
+    'recent_active', 'no_history', 'bad_history_code', 'bad_history_date',
+    'bad_history_close', 'weekend', 'short_ref_window', 'mixed_retired_and_active', 'too_many_missing',
+])
+def test_concept_recovery_rejects_unverified_or_active_missing_concept(case):
+    valid_hist = {'886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261009', 'close': 1114.108}]}
+    kwargs = dict(hist_map=valid_hist)
+    if case == 'recent_active':
+        kwargs['recent_map'] = {'886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261125'}]}
+    elif case == 'no_history':
+        kwargs['hist_map'] = {}
+    elif case == 'bad_history_code':
+        kwargs['hist_map'] = {'886109.TI': [{'ts_code': '886999.TI', 'trade_date': '20261009', 'close': 100.0}]}
+    elif case == 'bad_history_date':
+        kwargs['hist_map'] = {'886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261119', 'close': 100.0}]}
+    elif case == 'bad_history_close':
+        kwargs['hist_map'] = {'886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261009', 'close': 0.0}]}
+    elif case == 'weekend':
+        kwargs['ref_dates'] = ('20261126','20261125','20261124','20261123','20261122','20261121')
+    elif case == 'short_ref_window':
+        kwargs['ref_dates'] = ('20261126', '20261125', '20261124', '20261123', '20261120')
+    elif case == 'mixed_retired_and_active':
+        kwargs['missing_codes'] = ('886109.TI', '886108.TI')
+        kwargs['recent_map'] = {'886108.TI': [{'ts_code': '886108.TI', 'trade_date': '20261125'}]}
+        kwargs['hist_map'] = {
+            '886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261009', 'close': 1114.108}],
+            '886108.TI': [{'ts_code': '886108.TI', 'trade_date': '20261118', 'close': 1000.0}],
+        }
+    elif case == 'too_many_missing':
+        kwargs['missing_codes'] = tuple(f'889{i:03d}.TI' for i in range(21))
+    p, calls = _retired_concept_provider(**kwargs)
+    result = p.get_sector_rankings(DAY, 'concept', require_dated=True)
+    assert not result.success
+    if case == 'mixed_retired_and_active':
+        assert result.error == '概念日线未完整覆盖目录 35/36，缺 886108.TI'
+        p.pro.query.assert_not_called()
+    if case == 'too_many_missing':
+        assert not calls
+
+
+@pytest.mark.parametrize('bad_retired', [
+    [], ['bad'], ['886109.TI', '886109.TI'], ['000000.TI'], '886109.TI',
+    [f'889{i:03d}.TI' for i in range(21)],
+])
+def test_verified_recovery_block_rejects_invalid_retired_codes(archive, bad_retired):
+    conn, _ = archive
+    data = ranking()
+    block = {'_source': 'tushare:ths_daily', 'data': data['top'], 'bottom': data['bottom'],
+             'universe_count': 35, 'retired_codes': bad_retired}
+    assert not recovery.verified_recovery_block(conn, DAY, 'sector_concept', block)
+
+
+def test_retired_codes_rejected_for_industry_and_malformed_passthrough(archive):
+    conn, _ = archive
+    data = ranking()
+    block = {'_source': 'tushare:sw_daily', 'data': data['top'], 'bottom': data['bottom'],
+             'universe_count': 35, 'retired_codes': ['886109.TI']}
+    assert not recovery.verified_recovery_block(conn, DAY, 'sector_industry', block)
+    # _fetch 不得静默丢弃空列表等畸形 retired_codes，必须透传交由 verified_recovery_block 拒收。
+    provider = Mock()
+    provider.get_sector_rankings.return_value = DataResult(
+        data={**data, 'retired_codes': []}, source='tushare:ths_daily',
+    )
+    assert not recover(archive, provider=provider)
+
+
+def test_concept_retired_verification_edge_guards(monkeypatch):
+    # 1. 非法日历日期 20261131 绝不引发未捕获 strptime 异常且严格拒收。
+    hist = {'886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261009', 'close': 1114.108}]}
+    p, _ = _retired_concept_provider(
+        ref_dates=('20261126', '20261125', '20261124', '20261123', '20261120', '20261131'),
+        hist_map=hist,
+    )
+    res = p.get_sector_rankings(DAY, 'concept', require_dated=True)
+    assert not res.success and '886109.TI' in res.error
+
+    # 2. 首个基准探针失败时自动顺延至第 2 个探针并核验成功。
+    day8 = DAY.replace('-', '')
+    active = [{'name': f'概念{i}', 'change_pct': 100 - i, 'trade_date': DAY, 'ts_code': f'880{i:03d}.TI'}
+              for i in range(35)]
+    catalog = active + [{'name': '停更', 'ts_code': '886109.TI'}]
+    daily_rows = [{'ts_code': r['ts_code'], 'trade_date': day8, 'pct_change': str(r['change_pct'])} for r in active]
+    good_ref_dates = ('20261126', '20261125', '20261124', '20261123', '20261120', '20261119')
+
+    def probe_fallback(**kw):
+        if kw.get('trade_date') == day8:
+            return pd.DataFrame(daily_rows)
+        code = kw.get('ts_code')
+        if code == active[0]['ts_code']:
+            raise ConnectionError('probe0 failed')
+        if code == active[1]['ts_code']:
+            return pd.DataFrame([{'ts_code': code, 'trade_date': d} for d in good_ref_dates])
+        if kw.get('start_date'):
+            return pd.DataFrame()
+        return pd.DataFrame(hist['886109.TI'])
+
+    p2 = TushareProvider.__new__(TushareProvider)
+    p2.get_concept_catalog_snapshot = Mock(return_value=DataResult(data={'rows': catalog}, source='catalog'))
+    p2.pro = Mock()
+    p2.pro.ths_daily.side_effect = probe_fallback
+    ok = p2.get_sector_rankings(DAY, 'concept', require_dated=True)
+    assert ok.success and ok.data['retired_codes'] == ['886109.TI']
+
+    # 3. recent 查询抛网络异常时 fail-closed。
+    def recent_error(**kw):
+        if kw.get('ts_code') == '886109.TI' and kw.get('start_date'):
+            raise TimeoutError('network')
+        return probe_fallback(**kw)
+
+    p2.pro.ths_daily.side_effect = recent_error
+    assert not p2.get_sector_rankings(DAY, 'concept', require_dated=True).success
+
+    # 4. 超出总时间预算时 fail-closed 返回缺口。
+    p3, _ = _retired_concept_provider(hist_map=hist)
+    monkeypatch.setattr('providers.tushare_provider.monotonic', Mock(side_effect=[0.0, 31.0]))
+    assert not p3.get_sector_rankings(DAY, 'concept', require_dated=True).success

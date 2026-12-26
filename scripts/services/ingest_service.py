@@ -411,6 +411,7 @@ class IngestService:
                 target_date,
                 triggered_by=triggered_by,
                 input_by=input_by,
+                _resolve_errors=False,
             )
             run = result.get("run")
             if isinstance(run, dict):
@@ -560,7 +561,7 @@ class IngestService:
         triggered_by: str,
         input_by: str | None,
         notes: str,
-    ) -> tuple[str, str, dict[str, Any]]:
+    ) -> tuple[str, str, dict[str, Any], int]:
         started_at = datetime.now().isoformat(timespec="microseconds")
         run_id = f"ingest_{interface['interface_name']}_{uuid4().hex[:12]}"
         params = self._default_params(interface, target_date)
@@ -593,7 +594,9 @@ class IngestService:
                     notes,
                 ),
             )
-        return run_id, started_at, params
+            # 在创建本次运行的同一事务内锁定上限。请求期间新增的失败留待下次核验。
+            max_error_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ingest_errors").fetchone()[0]
+        return run_id, started_at, params, max_error_id
 
     def _finalize_run(
         self,
@@ -1008,6 +1011,7 @@ class IngestService:
         *,
         triggered_by: str = "cli",
         input_by: str | None = None,
+        _resolve_errors: bool = True,
     ) -> dict[str, Any]:
         interface = get_interface(name)
         if not interface:
@@ -1022,6 +1026,7 @@ class IngestService:
             target_date,
             triggered_by=triggered_by,
             input_by=input_by,
+            resolve_errors=_resolve_errors,
         )
         return {
             "status": run["status"],
@@ -1038,8 +1043,9 @@ class IngestService:
         *,
         triggered_by: str,
         input_by: str | None,
+        resolve_errors: bool = True,
     ) -> dict[str, Any]:
-        run_id, started_at, params = self._begin_run(
+        run_id, started_at, params, max_error_id = self._begin_run(
             interface,
             target_date,
             triggered_by=triggered_by,
@@ -1123,6 +1129,11 @@ class IngestService:
             notes=notes,
             started_at=started_at,
         )
+        if resolve_errors and not self.repair_only and status == "success" and max_error_id:
+            self._resolve_retryable_errors(
+                interface_name=interface["interface_name"], target_date=target_date,
+                stage=interface["stage"], max_error_id=max_error_id,
+            )
         return self._enrich_run_record({
             "run_id": run_id,
             "interface_name": interface["interface_name"],

@@ -4,6 +4,7 @@ Tushare 数据提供者
 """
 from __future__ import annotations
 
+from collections import Counter
 import json
 
 from utils.limit_identity import positive_streak
@@ -25,6 +26,28 @@ logger = logging.getLogger(__name__)
 
 # 仅用于识别近年全市场快照明显截断，逐股覆盖仍由消费方按当日名单核验。
 MARKET_DAY_MIN_CODES = 5000
+_CONCEPT_RETIRED_MAX_MISSING = 20
+_CONCEPT_RETIRED_LOOKBACK_DAYS = 6
+_CONCEPT_RETIRED_REF_CALENDAR_DAYS = 45
+_CONCEPT_RETIRED_REF_PROBES = 3
+_CONCEPT_RETIRED_BUDGET_SECONDS = 30.0
+
+
+def _is_dataframe(obj) -> bool:
+    """区分真实 DataFrame 与 None/Mock，避免未配置 Mock 伪装成空表。"""
+    return obj is not None and isinstance(getattr(obj, "empty", None), bool) and hasattr(obj, "to_dict")
+
+
+def _parse_yyyymmdd(raw) -> str | None:
+    """校验严格 8 位有效日历日期，拒绝 20261131 等非法日期。"""
+    td = str(raw or "").replace("-", "")
+    if not re.fullmatch(r"\d{8}", td):
+        return None
+    try:
+        datetime.strptime(td, "%Y%m%d")
+    except ValueError:
+        return None
+    return td
 
 
 class _ConceptCoverageGap(ValueError):
@@ -818,12 +841,57 @@ class TushareProvider(DataProvider):
                     raise ValueError("adj_factor duplicate or conflicting record")
                 unique[code] = row
             if len(unique) == before:
-                raise ValueError("adj_factor 重复页无进展")
+                if retry or not unique:
+                    raise ValueError("adj_factor 重复页无进展")
+                # 首轮遇镜像回卷（整页均为完全一致的无冲突重复行）时结束首轮，
+                # 交由独立复查按不同页长重新分页并核验当日证券名单。
+                return unique, offset + len(page)
             offset += len(page)
         raise ValueError("adj_factor pagination exceeded 20 pages without empty page")
 
+    def _delisted_codes_as_of(self, day: str, deadline: float) -> set[str]:
+        """分页核验截至事实日已退市的 A 股代码，用于区分复权因子中的合法已退市残余。"""
+        fields = "ts_code,list_date,delist_date,list_status"
+        page_size = 2000
+        offset = 0
+        seen = set()
+        delisted = set()
+        for _ in range(16):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("退市名单分页超时")
+            df = self.pro.stock_basic(
+                exchange="", list_status="D", fields=fields,
+                limit=page_size, offset=offset,
+                _request_timeout=min(remaining, self._market_page_timeout()),
+            )
+            if monotonic() >= deadline:
+                raise TimeoutError("退市名单分页超时")
+            if df is None:
+                raise RuntimeError("stock_basic list_status=D 返回 None")
+            rows = self._df_to_records(df)
+            if not rows:
+                return delisted
+            if len(rows) > page_size:
+                raise ValueError("stock_basic D 分页超限")
+            for row in rows:
+                if row.get("list_status") != "D":
+                    raise ValueError("stock_basic D 分页上市状态错位")
+                code = _to_clean_str(row.get("ts_code"))
+                if not code or code in seen:
+                    raise ValueError("stock_basic D 分页身份重复或缺失")
+                seen.add(code)
+                list_date = self._normalize_financial_date(row.get("list_date"), "list_date")
+                delist_date = self._normalize_financial_date(row.get("delist_date"), "delist_date")
+                if delist_date < list_date:
+                    raise ValueError("退市日早于上市日")
+                if list_date <= day and delist_date <= day:
+                    delisted.add(code)
+            offset += len(rows)
+        raise ValueError("stock_basic D 未在16页内到达末页")
+
     def get_adj_factor(self, date: str, *, deadline: float | None = None) -> DataResult:
-        """重复行只触发独立复查。复查结果须逐股吻合当日上市名单（含停牌）。"""
+        """重复行或满页截断风险只触发独立复查。复查结果须全覆盖当日上市名单（含停牌），多出项仅允许≤1%且已证实退市的证券。"""
         try:
             d = self._date_fmt(date)
             err = self._ensure_pro("get_adj_factor")
@@ -833,21 +901,46 @@ class TushareProvider(DataProvider):
                 deadline = monotonic() + self._market_page_timeout()
             rows, count = self._factor_pages(d, 5000, deadline)
             note = ""
-            if count != len(rows):
+            needs_recheck = count != len(rows) or (count > 0 and count % 5000 == 0)
+            if needs_recheck:
                 from utils.market_coverage import check_exchanges
 
                 fresh, _ = self._factor_pages(d, 4000, deadline, retry=True)
                 if not fresh or any(fresh.get(k) != v for k, v in rows.items()):
                     raise ValueError("adj_factor 两批数据不一致")
+                if any(not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", c) for c in fresh):
+                    raise ValueError("adj_factor 复查证券范围不符")
                 check_exchanges(d, set(fresh))
-                roster = self.get_stock_universe_as_of(d, exact_day=True, deadline=deadline)
+                delisted_snapshot = []
+                roster = self.get_stock_universe_as_of(
+                    d, exact_day=True, deadline=deadline, _delisted_snapshot=delisted_snapshot,
+                )
                 if not roster.success or not roster.data or monotonic() >= deadline:
                     raise ValueError("adj_factor 缺同日上市名单或复查超时")
                 active = {r["ts_code"] for r in roster.data
                           if not r.get("delist_date") or str(r["delist_date"]).replace("-", "") > d}
-                if fresh.keys() != active or any(not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", c) for c in fresh):
+                missing = active - fresh.keys()
+                extra = fresh.keys() - active
+                if missing:
                     raise ValueError("adj_factor 复查证券范围不符")
-                note = f"复权因子首批重复 {count - len(rows)} 行，重新分页并核验上市名单 {len(fresh)} 只"
+                if extra:
+                    totals = Counter(c[-2:] for c in fresh)
+                    extra_counts = Counter(c[-2:] for c in extra)
+                    if any(n > totals[ex] * 0.01 for ex, n in extra_counts.items()):
+                        raise ValueError("adj_factor 复查证券范围不符")
+                    check_exchanges(d, active)
+                    if delisted_snapshot:
+                        delisted = delisted_snapshot[0]
+                    else:
+                        delisted = self._delisted_codes_as_of(d, deadline)
+                    if not extra <= delisted:
+                        raise ValueError("adj_factor 复查证券范围不符")
+                if count != len(rows):
+                    note = f"复权因子首批重复 {count - len(rows)} 行，重新分页并核验上市名单 {len(fresh)} 只"
+                else:
+                    note = f"复权因子首批满页 {count} 行，重新分页并核验上市名单 {len(fresh)} 只"
+                if extra:
+                    note += f"（含已退市证券 {len(extra)} 只）"
                 rows = fresh
             return DataResult(data=list(rows.values()), source="tushare:adj_factor", note=note)
         except Exception as e:
@@ -1549,12 +1642,15 @@ class TushareProvider(DataProvider):
             return DataResult(data=None, source=self.name, error=str(e))
 
     @staticmethod
-    def _dated_ranking_universe(df, day, universe, *, concept=False):
+    def _dated_ranking_universe(df, day, universe, *, concept=False, allowed_missing=None):
         required = {"ts_code", "trade_date", "pct_change"}
         if not universe or not required.issubset(df.columns):
             raise ValueError("排名缺少板块范围、交易日或涨跌幅")
         frame = df.loc[df["ts_code"].isin(universe)].copy()
         missing = set(universe) - set(frame["ts_code"])
+        excluded = set(allowed_missing or ()) & missing if concept else set()
+        missing -= excluded
+        active_total = len(universe) - len(excluded)
         if frame["ts_code"].duplicated().any() or (not concept and (missing or len(frame) < 35)):
             raise ValueError("板块日线未完整覆盖目录或不足以生成涨前30及跌前5")
         if not frame["trade_date"].map(lambda value: str(value).replace("-", "") == day).all():
@@ -1564,10 +1660,112 @@ class TushareProvider(DataProvider):
             raise ValueError("排名包含无效涨跌幅")
         if concept and missing and all(isinstance(c, str) and re.fullmatch(r"[0-9]{6}\.TI", c) for c in missing):
             sample = "、".join(sorted(missing)[:5])
-            raise _ConceptCoverageGap(f"概念日线未完整覆盖目录 {len(frame)}/{len(universe)}，缺 {sample}")
+            raise _ConceptCoverageGap(f"概念日线未完整覆盖目录 {len(frame)}/{active_total}，缺 {sample}")
         if missing or len(frame) < 35:
             raise ValueError("板块日线未完整覆盖目录或不足以生成涨前30及跌前5")
         return frame
+
+    def _verify_retired_concepts(self, day: str, frame, missing: set[str]) -> tuple[set[str], list[str]]:
+        """仅排除经同一 ths_daily 源双重证实已停更的概念：近 6 个交易日无日线且此前有有效历史日线。"""
+        if not missing or len(missing) > _CONCEPT_RETIRED_MAX_MISSING or len(frame) < 35:
+            return set(), []
+        try:
+            day_dt = datetime.strptime(day, "%Y%m%d").date()
+        except ValueError:
+            return set(), []
+        deadline = monotonic() + _CONCEPT_RETIRED_BUDGET_SECONDS
+        window_start = (day_dt - timedelta(days=_CONCEPT_RETIRED_REF_CALENDAR_DAYS)).strftime("%Y%m%d")
+        cutoff = None
+        for ref in sorted(set(frame["ts_code"]))[:_CONCEPT_RETIRED_REF_PROBES]:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return set(), []
+            try:
+                ref_df = self.pro.ths_daily(
+                    ts_code=ref, start_date=window_start, end_date=day,
+                    fields="ts_code,trade_date", _request_timeout=min(12.0, remaining),
+                )
+            except Exception:
+                continue
+            if monotonic() >= deadline:
+                return set(), []
+            if not _is_dataframe(ref_df) or ref_df.empty:
+                continue
+            rows = self._df_to_records(ref_df)
+            dates = set()
+            valid = bool(rows)
+            for row in rows:
+                td = _parse_yyyymmdd(row.get("trade_date"))
+                if (row.get("ts_code") != ref or td is None or not window_start <= td <= day
+                        or td in dates or datetime.strptime(td, "%Y%m%d").weekday() >= 5):
+                    valid = False
+                    break
+                dates.add(td)
+            if valid and day in dates and len(dates) >= _CONCEPT_RETIRED_LOOKBACK_DAYS:
+                cutoff = sorted(dates, reverse=True)[_CONCEPT_RETIRED_LOOKBACK_DAYS - 1]
+                break
+        if cutoff is None:
+            return set(), []
+        prev_before_cutoff = (datetime.strptime(cutoff, "%Y%m%d").date() - timedelta(days=1)).strftime("%Y%m%d")
+        retired = set()
+        for code in sorted(missing):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return set(), []
+            try:
+                recent = self.pro.ths_daily(
+                    ts_code=code, start_date=cutoff, end_date=day,
+                    fields="ts_code,trade_date", _request_timeout=min(12.0, remaining),
+                )
+                if monotonic() >= deadline:
+                    return set(), []
+                if (not _is_dataframe(recent) or len(recent.index) != 0
+                        or (len(recent.columns) and not {"ts_code", "trade_date"}.issubset(recent.columns))):
+                    continue
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return set(), []
+                hist = self.pro.ths_daily(
+                    ts_code=code, end_date=prev_before_cutoff, limit=1,
+                    fields="ts_code,trade_date,close", _request_timeout=min(12.0, remaining),
+                )
+                if monotonic() >= deadline:
+                    return set(), []
+                if not _is_dataframe(hist) or hist.empty:
+                    continue
+                hist_rows = self._df_to_records(hist)
+                if not hist_rows:
+                    continue
+                ok = True
+                for row in hist_rows:
+                    td = _parse_yyyymmdd(row.get("trade_date"))
+                    close = row.get("close")
+                    if (row.get("ts_code") != code or td is None or td >= cutoff
+                            or isinstance(close, bool) or close is None):
+                        ok = False
+                        break
+                    val = float(close)
+                    if not math.isfinite(val) or val <= 0:
+                        ok = False
+                        break
+                if ok:
+                    retired.add(code)
+            except Exception:
+                continue
+        return retired, sorted(dates, reverse=True)[:_CONCEPT_RETIRED_LOOKBACK_DAYS]
+
+    def _dated_concept_frame(self, df, day, catalog):
+        try:
+            return self._dated_ranking_universe(df, day, catalog, concept=True)
+        except _ConceptCoverageGap:
+            frame = df.loc[df["ts_code"].isin(catalog)].copy()
+            missing = set(catalog) - set(frame["ts_code"])
+            retired, reference_days = self._verify_retired_concepts(day, frame, missing)
+            if not retired:
+                raise
+            verified = self._dated_ranking_universe(df, day, catalog, concept=True, allowed_missing=retired)
+            verified.attrs["retirement_days"] = reference_days
+            return verified
 
     def _sector_rankings_sw(self, d: str, require_dated=False) -> DataResult:
         """申万二级行业排名（~134个细分行业）"""
@@ -1627,7 +1825,7 @@ class TushareProvider(DataProvider):
         else:
             if primary is not None and not primary.empty:
                 # 非空但错日、重复或缺码的榜保留原缺口，不用另一份回包掩盖冲突。
-                return self._dated_ranking_universe(primary, day, catalog, concept=True), "trade_date"
+                return self._dated_concept_frame(primary, day, catalog), "trade_date"
             primary_gap = "目标日无数据"
         try:
             frame = self.pro.query("ths_daily", start_date=day, end_date=day, limit=3000,
@@ -1636,7 +1834,7 @@ class TushareProvider(DataProvider):
                 raise ValueError("无同花顺指数日线数据")
             if len(frame) >= 3000:
                 raise ValueError("概念日线回包触及上限")
-            return self._dated_ranking_universe(frame, day, catalog, concept=True), "start_date=end_date"
+            return self._dated_concept_frame(frame, day, catalog), "start_date=end_date"
         except _ConceptCoverageGap as exc:
             raise ValueError(f"trade_date={primary_gap} | start_date=end_date={exc}") from exc
         except Exception as exc:
@@ -1685,8 +1883,12 @@ class TushareProvider(DataProvider):
 
         rankings = {"top": top, "bottom": bottom}
         if require_dated:
-            rankings["universe_count"] = len(concept_map)
+            retired_codes = sorted(set(concept_map) - set(df["ts_code"]))
+            rankings["universe_count"] = len(df)
             rankings["query_mode"] = query_mode
+            if retired_codes:
+                rankings["retired_codes"] = retired_codes
+                rankings["retirement_days"] = df.attrs["retirement_days"]
         return DataResult(data=rankings, source="tushare:ths_daily")
 
     # ---- 北向资金 ----
@@ -3010,7 +3212,8 @@ class TushareProvider(DataProvider):
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
-    def get_stock_universe_as_of(self, date: str, *, exact_day: bool = False, deadline: float | None = None) -> DataResult:
+    def get_stock_universe_as_of(self, date: str, *, exact_day: bool = False, deadline: float | None = None,
+                                 _delisted_snapshot: list[frozenset[str]] | None = None) -> DataResult:
         """返回目标月份曾上市的 A 股宇宙，历史月份包含后来退市股票。
 
         月线 API 会返回当月内曾交易、随后月中退市的股票，因此退市日只需不早于
@@ -3049,8 +3252,10 @@ class TushareProvider(DataProvider):
                             remaining = deadline - monotonic()
                             if remaining <= 0:
                                 raise TimeoutError("证券名单分页超时")
-                            params["_request_timeout"] = remaining
+                            params["_request_timeout"] = min(remaining, self._market_page_timeout())
                         df = self.pro.stock_basic(**params)
+                        if deadline is not None and monotonic() >= deadline:
+                            raise TimeoutError("证券名单分页超时")
                         if df is None:
                             raise RuntimeError(f"stock_basic list_status={list_status} 返回 None")
                         rows = self._df_to_records(df)
@@ -3079,6 +3284,7 @@ class TushareProvider(DataProvider):
                     self._stock_universe_history_cache = history
 
             selected: list[dict] = []
+            delisted_as_of: set[str] = set()
             for row in history:
                 list_date = _to_clean_str(row.get("list_date")).replace("-", "")
                 if exact_day:
@@ -3099,6 +3305,10 @@ class TushareProvider(DataProvider):
                         f"{row.get('ts_code')} delist_date 非法: "
                         f"{row.get('delist_date')!r}"
                     )
+                if exact_day and row.get("list_status") == "D" and list_date <= target and delist_date <= target:
+                    code = _to_clean_str(row.get("ts_code"))
+                    if code:
+                        delisted_as_of.add(code)
                 if list_date <= target and (
                     not delist_date or delist_date >= (target if exact_day else month_start)
                 ):
@@ -3108,6 +3318,8 @@ class TushareProvider(DataProvider):
 
             if window is not None and not window:
                 window.update(history=history, pages=pages)
+            if exact_day and _delisted_snapshot is not None:
+                _delisted_snapshot.append(frozenset(delisted_as_of))
             return DataResult(
                 data=sorted(
                     selected,

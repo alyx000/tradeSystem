@@ -1332,3 +1332,155 @@ def test_preserve_nonempty_on_empty_also_preserves_source_meta_and_inserted_at(t
     ).fetchone()
     conn.close()
     assert dict(after) == dict(before)
+
+
+def test_execute_interface_resolves_prior_retryable_errors_on_success(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = get_connection(db_path)
+    migrate(conn)
+    conn.execute(
+        """
+        INSERT INTO trade_calendar(date, is_open, exchange) VALUES ('2026-12-25', 1, 'SSE')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO ingest_runs
+        (run_id, interface_name, provider, stage, biz_date, target_date, params_json, status,
+         row_count, started_at, finished_at, triggered_by)
+        VALUES ('run_fail_adj', 'adj_factor', 'registry', 'post_core', '2026-12-25', '2026-12-25',
+                '{}', 'failed', 0, '2026-12-25T20:15:31', '2026-12-25T20:15:32', 'system')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO ingest_errors
+        (run_id, interface_name, biz_date, stage, error_type, error_message, retryable)
+        VALUES ('run_fail_adj', 'adj_factor', '2026-12-25', 'post_core', 'provider', 'dup', 1)
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    provider = _FakeProvider(
+        {"get_adj_factor"},
+        {
+            "get_adj_factor": DataResult(
+                data=[{"ts_code": "000001.SZ", "trade_date": "20261225", "adj_factor": 1.25}],
+                source="tushare:adj_factor",
+                fetched_at="2026-12-26T23:00:00+08:00",
+            )
+        },
+    )
+    service = IngestService(str(db_path), registry=_FakeRegistry(provider))
+    res = service.execute_interface("adj_factor", "2026-12-25", input_by="USER")
+    assert res["status"] == "success"
+
+    summary = service.health_summary(end_date="2026-12-25", days=1, stage="post_core", interface_name="adj_factor")
+    assert summary["unresolved_failures"] == 0
+
+    conn = get_connection(db_path)
+    resolved_at = conn.execute(
+        "SELECT resolved_at FROM ingest_errors WHERE run_id = 'run_fail_adj'"
+    ).fetchone()["resolved_at"]
+    conn.close()
+    assert resolved_at is not None
+
+
+def test_execute_interface_error_resolution_guards(tmp_path, monkeypatch):
+    from ingest import operations as ops
+
+    def seed(db_path, *, retryable=1):
+        conn = get_connection(db_path)
+        migrate(conn)
+        conn.execute("INSERT INTO trade_calendar(date, is_open, exchange) VALUES ('2026-12-25', 1, 'SSE')")
+        conn.execute(
+            """
+            INSERT INTO ingest_runs
+            (run_id, interface_name, provider, stage, biz_date, target_date, params_json, status,
+             row_count, started_at, finished_at, triggered_by)
+            VALUES ('run_fail_adj', 'adj_factor', 'registry', 'post_core', '2026-12-25', '2026-12-25',
+                    '{}', 'failed', 0, '2026-12-25T20:15:31', '2026-12-25T20:15:32', 'system')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO ingest_errors
+            (run_id, interface_name, biz_date, stage, error_type, error_message, retryable)
+            VALUES ('run_fail_adj', 'adj_factor', '2026-12-25', 'post_core', 'provider', 'err', ?)
+            """,
+            (retryable,),
+        )
+        conn.commit()
+        conn.close()
+
+    def is_resolved(db_path):
+        conn = get_connection(db_path)
+        val = conn.execute("SELECT resolved_at FROM ingest_errors WHERE run_id='run_fail_adj'").fetchone()["resolved_at"]
+        conn.close()
+        return val is not None
+
+    ok_provider = _FakeProvider(
+        {"get_adj_factor"},
+        {
+            "get_adj_factor": DataResult(
+                data=[{"ts_code": "000001.SZ", "trade_date": "20261225", "adj_factor": 1.25}],
+                source="tushare:adj_factor",
+                fetched_at="2026-12-26T23:00:00+08:00",
+            )
+        },
+    )
+
+    # 1. repair_only=True 成功后绝不提前关闭 ingest_errors（必须留给 ops.verify_attempt）。
+    db_repair = tmp_path / "repair_only.db"
+    seed(db_repair, retryable=1)
+    monkeypatch.setattr(ops, "claim", lambda *a, **kw: None)
+    repair_svc = IngestService(str(db_repair), registry=_FakeRegistry(ok_provider), repair_only=True)
+    assert repair_svc.execute_interface("adj_factor", "2026-12-25", input_by="codex_automation")["status"] == "success"
+    assert not is_resolved(db_repair)
+
+    # 2. empty 结果不关闭旧可重试错误。
+    db_empty = tmp_path / "empty.db"
+    seed(db_empty, retryable=1)
+    empty_provider = _FakeProvider(
+        {"get_adj_factor"},
+        {"get_adj_factor": DataResult(data=[], source="tushare:adj_factor", fetched_at="2026-12-26T23:00:00+08:00")},
+    )
+    empty_svc = IngestService(str(db_empty), registry=_FakeRegistry(empty_provider))
+    assert empty_svc.execute_interface("adj_factor", "2026-12-25", input_by="USER")["status"] == "empty"
+    assert not is_resolved(db_empty)
+
+    # 3. retryable=0（非可重试错误）不被自动关闭。
+    db_nonretry = tmp_path / "nonretry.db"
+    seed(db_nonretry, retryable=0)
+    nonretry_svc = IngestService(str(db_nonretry), registry=_FakeRegistry(ok_provider))
+    assert nonretry_svc.execute_interface("adj_factor", "2026-12-25", input_by="USER")["status"] == "success"
+    assert not is_resolved(db_nonretry)
+
+    # 4. execute_stage 成功后同样关闭同日旧可重试错误，与 execute_interface 对称。
+    db_stage = tmp_path / "stage.db"
+    seed(db_stage, retryable=1)
+    stage_svc = IngestService(str(db_stage), registry=_FakeRegistry(ok_provider))
+    monkeypatch.setattr(stage_svc, "_interfaces_for_stage", lambda st: [stage_svc._interface_meta("adj_factor")])
+    stage_res = stage_svc.execute_stage("post_core", "2026-12-25", input_by="USER")
+    assert stage_res["runs"][0]["status"] == "success"
+    assert is_resolved(db_stage)
+
+def test_success_closes_only_failures_before_request(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "test.db")
+    day = "2026-04-02"
+    provider = _FakeProvider({"get_block_trade"}, {"get_block_trade": DataResult(None, "fake", error="network timeout")})
+    failing = IngestService(db_path, registry=_FakeRegistry(provider))
+    failing.execute_interface("block_trade", day, input_by="test")
+    service = IngestService(db_path, registry=_FakeRegistry(provider))
+    newer = []
+
+    def interleaved(*args, **kwargs):
+        newer.append(failing.execute_interface("block_trade", day, input_by="test")["run"]["run_id"])
+        return DataResult([{"trade_date": day}], "fake")
+
+    monkeypatch.setattr(service, "_call_registered_interface", interleaved)
+    assert service.execute_interface("block_trade", day, input_by="test")["status"] == "success"
+    errors = service.inspect(day)["errors"]
+    assert len(errors) == 2
+    assert [e["run_id"] for e in errors if e["resolved_at"] is None] == newer
