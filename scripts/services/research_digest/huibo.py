@@ -1069,11 +1069,6 @@ def _copy_pdf_to_raw(pdf_path: str, c: HuiboCandidate, raw_dir: str) -> str:
     return str(dest)
 
 
-def _download_pdf(c: HuiboCandidate, raw_dir: str) -> str:
-    pdf_path, _diagnostics = _download_pdf_with_diagnostics(c, raw_dir)
-    return pdf_path
-
-
 def _download_pdf_with_diagnostics(c: HuiboCandidate, raw_dir: str) -> tuple[str, dict[str, Any]]:
     dest_dir = Path(raw_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1145,11 +1140,6 @@ def _fetch_text(url: str, *, headers: dict[str, str] | None = None) -> str:
     req = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - user-configured internal endpoint
         return resp.read().decode("utf-8", errors="replace")
-
-
-def _fetch_bytes(url: str, *, headers: dict[str, str] | None = None) -> bytes:
-    data, _meta = _fetch_bytes_with_meta(url, headers=headers)
-    return data
 
 
 def _fetch_bytes_with_meta(url: str, *, headers: dict[str, str] | None = None) -> tuple[bytes, dict[str, Any]]:

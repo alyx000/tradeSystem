@@ -234,14 +234,14 @@ def test_url_source_prefers_hot_report_api_without_downloading_all_pdfs(tmp_path
 
     def fetch_bytes(url, headers=None):
         fetched_bytes.append(url)
-        return b"%PDF-1.4\nfixture"
+        return b"%PDF-1.4\nfixture", {"http_status": 200}
 
     monkeypatch.delenv("HUIBO_HOT_REPORT_JSON", raising=False)
     monkeypatch.setenv("HUIBO_HOT_REPORT_URL", url)
     monkeypatch.setenv("HUIBO_RAW_DIR", str(raw_dir))
     monkeypatch.setattr(huibo, "_post_json", post_json)
     monkeypatch.setattr(huibo, "_fetch_text", fetch_text)
-    monkeypatch.setattr(huibo, "_fetch_bytes", fetch_bytes)
+    monkeypatch.setattr(huibo, "_fetch_bytes_with_meta", fetch_bytes)
 
     candidates, texts = huibo.build_source_from_env("desktop_terminal")(None, "2026-06-06", 5)
 
@@ -1066,14 +1066,6 @@ def test_download_does_not_use_direct_url_by_default(tmp_path, monkeypatch):
     assert result["reason"] == "terminal_pdf_missing_all"
     assert event_rows[1]["event"] == "terminal_pdf_missing"
     assert event_rows[1]["reason"] == "terminal_pdf_missing_all"
-
-
-def test_research_digest_runner_path_includes_user_local_bin():
-    repo_root = Path(__file__).resolve().parents[2]
-    runner = (repo_root / "deploy/launchd/research-digest-runner.sh").read_text(encoding="utf-8")
-    assert 'export PATH="$HOME/.local/bin:' in runner
-    assert 'export HUIBO_REFRESH_URL_FROM_APP="${HUIBO_REFRESH_URL_FROM_APP:-1}"' in runner
-    assert 'export HUIBO_ALLOW_DIRECT_PDF_DOWNLOAD="${HUIBO_ALLOW_DIRECT_PDF_DOWNLOAD:-0}"' in runner
 
 
 def test_js_workflow_defaults_to_huibo_terminal_pdf_download():

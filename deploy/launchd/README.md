@@ -45,8 +45,6 @@
 - `today-runner.sh` — 包装脚本：cd 仓库根 → source 项目 env → 调 `python3 main.py pre|post`
 - `com.alyx.tradesystem.today-pre.plist` — 工作日 07:00 采集并归档《盘前简报》，该报告已关闭钉钉推送。
 - `com.alyx.tradesystem.today-post.plist` — 工作日 20:00 触发（盘后报告，含钉钉推送）
-- `research-digest-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 判断 A 股交易日/交易日前一天 → 调 JS workflow
-- `com.alyx.tradesystem.research-digest.plist` — 每天 22:00 触发（runner 仅在 A 股交易日或 A 股交易日前一天继续执行；研报速读：A股研报评级[巨潮] + 美股 yfinance 评级 → Top3）
 - `com.alyx.tradesystem.cognition-digest.plist` — 工作日 18:30 近三日汇总、周日 20:00 周报、每月 1 日 09:00 月报
 - `board-break-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 调 `python3 main.py board-break daily`
 - `com.alyx.tradesystem.board-break.plist` — 工作日 21:20 触发（断板反包盘后扫描：昨日连板≥2 断板→八维度加权打分+LLM两两PK→双排序观察清单；日志 `/tmp/tradesystem-board-break.log`）
@@ -358,7 +356,7 @@ launchctl print "gui/$(id -u)/com.alyx.tradesystem.monthly-pattern-monitor"
 
 研报速读不再使用 macOS launchd。生产定时入口是 Codex 自动化「每日慧博研报速读（Computer Use）」：每天 22:00 触发，自动化先按 A 股交易日/交易日前一天判断是否继续，然后必须通过 Computer Use 操作慧博终端进入「热点研报追踪」、获取当前 HotReport URL、按预筛候选在慧博终端下载 PDF 到本地目录，再运行 JS workflow 读取这些本地 PDF 并发布。正式自动化不使用旧 `HUIBO_HOT_REPORT_URL` 兜底，也不走裸 URL 直连下载 PDF。
 
-旧 `com.alyx.tradesystem.research-digest` launchd 已停用；仓库中的 plist/runner 仅保留为历史排障参考，不再安装。若本机仍残留旧任务，按以下方式卸载：
+旧 `com.alyx.tradesystem.research-digest` launchd 已停用并从仓库移除。若本机仍残留旧任务，按以下方式卸载：
 
 ```bash
 launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.research-digest.plist
