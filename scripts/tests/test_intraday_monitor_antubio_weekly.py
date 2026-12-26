@@ -21,8 +21,6 @@ CLOSED = tuple(d.isoformat() for d in DAYS if d.isoformat() not in OPEN)
 
 def _setup(tmp_path, day="2026-11-03"):
     db = _calendar(tmp_path, dates=OPEN, closed_dates=CLOSED)
-    with sqlite3.connect(db) as c:
-        c.execute("alter table trade_calendar add column exchange text not null default 'SSE'")
     r = _DynamicRegistry(price=10)
     r.now = datetime.fromisoformat(day + "T10:00:00").replace(tzinfo=TZ)
     r.pre_close = 10

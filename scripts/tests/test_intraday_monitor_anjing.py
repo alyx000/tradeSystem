@@ -1,5 +1,4 @@
 """安井食品：周线与月线分别触发，互不占用对方的提醒状态。"""
-import sqlite3
 from datetime import date, datetime, timedelta
 
 from services.intraday_monitor.rules import DEFAULT_RULES
@@ -26,8 +25,6 @@ def test_anjing_touch_and_rearm_separately(tmp_path):
     days = [date(2026, 8, 1) + timedelta(days=i) for i in range(136)]
     opened = [d.isoformat() for d in days if d.weekday() < 5]
     db = _calendar(tmp_path, dates=opened, closed_dates=[d.isoformat() for d in days if d.weekday() >= 5])
-    with sqlite3.connect(db) as conn:
-        conn.execute("ALTER TABLE trade_calendar ADD COLUMN exchange TEXT DEFAULT 'SSE'")
 
     class Registry(_DynamicRegistry):
         def call_specific(self, provider, capability, *args):

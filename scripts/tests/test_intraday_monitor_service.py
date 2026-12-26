@@ -353,13 +353,13 @@ def _calendar(
 ):
     path = tmp_path / "trade.db"
     conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL, exchange TEXT NOT NULL DEFAULT 'SSE')")
     conn.executemany(
-        "INSERT INTO trade_calendar VALUES (?, ?)",
+        "INSERT INTO trade_calendar(date, is_open) VALUES (?, ?)",
         [(day, is_open) for day in dates],
     )
     conn.executemany(
-        "INSERT INTO trade_calendar VALUES (?, 0)",
+        "INSERT INTO trade_calendar(date, is_open) VALUES (?, 0)",
         [(day,) for day in closed_dates],
     )
     conn.commit()
@@ -846,10 +846,51 @@ def test_stale_quote_fails_closed(tmp_path):
     assert pusher.messages == []
 
 
+@pytest.mark.parametrize("flag, exchange", [(2, "SSE"), (0, "SZSE"), (1, "SZSE")])
+def test_unverified_calendar_blocks_before_quotes_and_push(tmp_path, flag, exchange):
+    db = _calendar(tmp_path, is_open=flag)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE trade_calendar SET exchange=?", (exchange,))
+    registry, pusher = _Registry(price=1571.0), _Pusher()
+    state = tmp_path / "state.json"
+
+    result = _run(registry, pusher, state, db, registry.now)
+
+    assert result["status"] == "blocked_calendar"
+    assert registry.call_count == 0 and not pusher.messages
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("day, flag, exchange", [
+    ("2026-08-27", 1, "SZSE"),  # 开放日来自其他市场。
+    ("2026-08-29", 0, "SZSE"),  # 休市日也要有上交所证据。
+    ("2026-08-30", 2, "SSE"),   # 非法标记不能当休市跳过。
+])
+def test_unverified_calendar_in_ma_window_stops_before_history(tmp_path, day, flag, exchange):
+    db = _calendar(
+        tmp_path,
+        dates=("2026-08-24", "2026-08-25", "2026-08-26", "2026-08-27", "2026-08-28", "2026-08-31"),
+        closed_dates=("2026-08-29", "2026-08-30"),
+    )
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE trade_calendar SET is_open=?, exchange=? WHERE date=?", (flag, exchange, day))
+    registry, pusher = _DynamicRegistry(price=90.0), _Pusher()
+    registry.now = datetime(2026, 8, 31, 10, 0, tzinfo=TZ)
+
+    result = run_check(
+        registry, rules=(ZHONGKE_FEICE_BELOW_PREVIOUS_MA5_20260831_0902,), now=registry.now,
+        state_path=tmp_path / "state.json", db_path=db, pusher_factory=lambda: pusher,
+    )
+
+    assert result["status"] == "source_failed"
+    assert "开放日历缺失或不可读" in result["errors"][0]
+    assert not registry.history_calls and not result["events"] and not pusher.messages
+
+
 def test_calendar_missing_blocks_before_fetch(tmp_path):
     missing_day_db = tmp_path / "trade.db"
     conn = sqlite3.connect(missing_day_db)
-    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL, exchange TEXT NOT NULL DEFAULT 'SSE')")
     conn.commit()
     conn.close()
     registry = _Registry(price=1571.0)

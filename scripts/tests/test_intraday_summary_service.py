@@ -87,8 +87,8 @@ class _Pusher:
 def _calendar(tmp_path: Path, *, is_open: int = 1) -> Path:
     path = tmp_path / "trade.db"
     conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL)")
-    conn.execute("INSERT INTO trade_calendar VALUES ('2026-08-31', ?)", (is_open,))
+    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL, exchange TEXT NOT NULL DEFAULT 'SSE')")
+    conn.execute("INSERT INTO trade_calendar(date, is_open) VALUES ('2026-08-31', ?)", (is_open,))
     conn.commit()
     conn.close()
     return path
@@ -302,6 +302,15 @@ def test_realtime_failure_is_source_failed_not_empty_summary(tmp_path):
     assert registry.realtime_calls == 2
     assert pusher.messages == []
     assert not (tmp_path / "reports").exists()
+
+
+def test_invalid_calendar_flag_blocks_summary_before_sources(tmp_path):
+    db_path = _calendar(tmp_path, is_open=2)
+    registry, pusher = _Registry(), _Pusher()
+    result = _run(tmp_path, registry, pusher, datetime(2026, 8, 31, 10, 0, tzinfo=TZ), db_path=db_path)
+    assert result["status"] == "blocked_calendar" and not result["pushed"]
+    assert registry.realtime_calls == registry.basic_calls == 0
+    assert not (tmp_path / "state.json").exists() and not (tmp_path / "reports").exists()
 
 
 def test_non_trade_day_skips_before_sources(tmp_path):
