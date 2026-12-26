@@ -131,3 +131,47 @@ def test_align_top_list_and_inst_missing_reason_does_not_default_to_1d():
     _, out2 = _align_top_list_and_inst(tl, ti_blank)
     assert out1.empty
     assert out2.empty
+
+
+def test_midday_no_cross_gap_or_substitute_close():
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.executescript("CREATE TABLE trade_calendar(date, is_open, exchange);"
+                     "CREATE TABLE daily_market(date, total_amount);"
+                     "INSERT INTO daily_market VALUES ('2026-12-23', 42);"
+                     "INSERT INTO trade_calendar VALUES ('2026-12-23',1,'SSE');")
+    assert _MOD._midday_previous(db, "2026-12-25") == ("", None)
+    db.execute("INSERT INTO trade_calendar VALUES ('2026-12-24',1,'SSE')")
+    assert _MOD._midday_previous(db, "2026-12-25") == ("2026-12-24", None)
+    db.close()
+
+
+def test_midday_receipt_without_matching_evidence_is_not_empty(tmp_path, monkeypatch):
+    from services.board_break_intraday import store
+    import hashlib
+    day = "2026-12-25"
+    stage = "open-review"
+    receipt = {"status": "sent", "manifest_sha256": hashlib.sha256(b"batch").hexdigest()}
+    assert _MOD._midday_candidates(tmp_path, day, stage, receipt) is None
+    manifest = tmp_path / "live" / day / stage / "batch/manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(b"batch")
+    data = dict(mode="live", stage=stage, date=day, candidate_coverage=True, status="complete",
+                candidates=[], candidate_count=0)
+    monkeypatch.setattr(store, "load", lambda p: (data, receipt["manifest_sha256"]))
+    assert _MOD._midday_candidates(tmp_path, day, stage, receipt) == []
+    data["candidate_coverage"] = False
+    assert _MOD._midday_candidates(tmp_path, day, stage, receipt) is None
+
+
+def test_midday_uses_current_complete_interval(tmp_path, monkeypatch):
+    from services.intraday_summary import archive
+    report = dict(status="partial", interval={"amount_yi": 123, "amount_coverage_pct": 99,
+                  "up_ratio_pct": 60, "median_pct": 1.2, "indices": [],
+                  "sectors": {"strongest": [], "weakest": []}}, current_breadth={})
+    path = tmp_path / "2026-12-25" / "1000.md"
+    monkeypatch.setattr(archive, "read_previous_report", lambda root, day, slot: report if
+                        (day, slot) == ("2026-12-25", "10:00") else None)
+    assert _MOD._parse_intraday_slot_summary(path)["interval_yi"] is None
+    report["status"] = "complete"
+    assert _MOD._parse_intraday_slot_summary(path)["interval_yi"] == 123

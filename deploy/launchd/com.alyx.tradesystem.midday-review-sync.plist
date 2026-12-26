@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Sleep policy: 午间半场数据包错过可接受——如休眠错过可手动运行 midday-review-sync-runner.sh 补同步 -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.alyx.tradesystem.midday-review-sync</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/alyx/tradeSystem/deploy/launchd/midday-review-sync-runner.sh</string>
+    </array>
+    <!-- 工作日 12:10（本机 Asia/Shanghai）：在 11:30 午间收盘后采集 11:30 截点并同步至私有 Drive，
+         供约 12:15 Gemini 云端定时任务读取并生成午间复盘与午后作战卡；非交易日自动跳过 -->
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>12</integer><key>Minute</key><integer>10</integer></dict>
+        <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>12</integer><key>Minute</key><integer>10</integer></dict>
+        <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>12</integer><key>Minute</key><integer>10</integer></dict>
+        <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>12</integer><key>Minute</key><integer>10</integer></dict>
+        <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>12</integer><key>Minute</key><integer>10</integer></dict>
+    </array>
+    <key>StandardOutPath</key>
+    <string>/tmp/tradesystem-midday-review-sync.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/tradesystem-midday-review-sync.log</string>
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

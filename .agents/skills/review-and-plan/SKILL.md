@@ -165,6 +165,10 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 
 ---
 
+## 午间复盘与午后预案
+
+先读[午间规则](references/midday-review-rules.md)。使用 `collect_review_plan.py midday` 读取半场快照，核对上海时间 11:30 截点、交易日和来源。未覆盖项目留缺。只读研究默认本机交付，保留手写复盘的确认要求。私有同步仅限已单独获准的原任务，按本人可见权限、脱敏与回读校验，不随手工研究运行。
+
 ## 场景三：交互式 HTML 复盘 × 盘前作战看板（默认自动同步交付）
 
 每次执行盘后短线复盘或盘前完整预案时，**默认自动同步生成 1 份独立交互式 HTML 作战看板 Artifact**（与 Markdown 复盘草稿/盘前预案一并交付；用户明确说“只要文字/不用画 html”时才跳过），**必须同时读取并严格遵守 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 与 `generative_ui` 规范**：

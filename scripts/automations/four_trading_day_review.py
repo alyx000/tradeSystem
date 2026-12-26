@@ -5,6 +5,7 @@ from bisect import bisect_left, bisect_right
 import fcntl
 import json
 import math
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -767,6 +768,10 @@ def _build_dingtalk_summary(
         f"本地完整报告：{report_path}",
     ]
     return "\n".join(lines)
+
+
+def _merge_actions(day_rows: list[dict]) -> str:
+    return _format_actions(_group_trade_actions(day_rows))
 
 
 def _row_key_time(r: dict) -> tuple:
@@ -2325,11 +2330,11 @@ def generate(
                 ["胜率(按卖出笔)", f"{win_rate*100:.1f}%" if win_rate is not None else "-", "realized_pnl>0 计胜"],
                 ["平均盈利", _format_money(avg_win) if avg_win is not None else "-", ""],
                 ["平均亏损", _format_money(avg_loss) if avg_loss is not None else "-", ""],
-                ["盈亏比", _format_ratio(pl_ratio), "avg_win / |avg_loss|"],
+                ["盈亏比", _format_ratio(pl_ratio), "avg_win / abs(avg_loss)"],
                 [
                     "Profit Factor",
                     ("∞" if profit_factor == float("inf") else (f"{profit_factor:.2f}" if isinstance(profit_factor, float) else "-")),
-                    "sum(win)/|sum(loss)|",
+                    "sum(win)/abs(sum(loss))",
                 ],
                 ["最大单笔盈利", _format_money(max_win) if max_win is not None else "-", ""],
                 ["最大单笔亏损", _format_money(max_loss) if max_loss is not None else "-", ""],
@@ -2599,6 +2604,63 @@ def generate(
     }
 
 
+def _repair_ledger(path: Path, today: date, requester: str) -> list[str]:
+    """仅在生成 HTML 前，原位补齐当日两日稿中来源失败的区间。"""
+    from scripts.automations import tzzb_trade_review as ledger
+
+    source = path.read_text(encoding="utf-8")
+    days = _try_get_last_n_trade_days(4, today)
+    if (not days or len(days) != 4 or path.with_suffix(".html").exists()
+            or not source.startswith(f"# 最近 2 个交易日交易复盘（运行日 {today}，Asia/Shanghai）\n")
+            or PUSH_STATUS_HEADING in source or "<!-- antigravity-trade-review:" in source
+            or source.count(ledger.BEGIN) != 1 or source.count(ledger.END) != 1
+            or not source.rstrip().endswith(ledger.END)):
+        raise ValueError("当日标准稿或交易日历不符合补查条件")
+    facts, _, section = source.partition(ledger.BEGIN)
+    if f"- 运行请求者 {requester}" not in section.splitlines():
+        raise ValueError("补查请求者与原报告不符")
+    windows = []
+    statuses = []
+    for label, start, end, heading in (
+        ("本期", days[2], days[3], "本期窗口（最近 2 个A股交易日）"),
+        ("上期", days[0], days[1], "上期对照窗口（上一组 2 个A股交易日）"),
+    ):
+        window = ledger.Window(label, date.fromisoformat(start), date.fromisoformat(end))
+        prefix = f"- {ledger._window_label(window)} · "
+        rows = [line for line in section.splitlines() if line.startswith(prefix)]
+        if len(rows) != 1 or f"- [事实] {heading}：{start} ~ {end}" not in facts.splitlines():
+            raise ValueError("账本与券商窗口未核验")
+        status = next((key for key, text in ledger.STATUS_LABELS.items()
+                       if key != "ok" and rows[0] == prefix + text), None)
+        if re.fullmatch(
+            re.escape(prefix + ledger.STATUS_LABELS["ok"])
+            + r" · 区间总盈亏 [+-]\d{1,3}(?:,\d{3})*\.\d{2} · 净值点 [1-9]\d* 日"
+              r"（\d{4}-\d{2}-\d{2} 至 \d{4}-\d{2}-\d{2}）(?: · 本次刷新未取得新结果，沿用同窗已核验值)?",
+            rows[0],
+        ):
+            status = "ok"
+        if not status:
+            raise ValueError("账本状态未核验")
+        statuses.append(status)
+        if status == "source_failed":
+            windows.append((len(statuses) - 1, window, rows[0]))
+    if not windows:
+        return statuses
+    results = ledger.read_windows([item[1] for item in windows])
+    for (index, window, old), result in zip(windows, results, strict=True):
+        if result.window != window:
+            raise ValueError("补查窗口不一致")
+        statuses[index] = result.status
+        if result.status != "source_failed":
+            section = section.replace(old, "- " + ledger._report_lines([result], requester)[1], 1)
+    updated = facts + ledger.BEGIN + section
+    if updated != source:
+        if path.read_text(encoding="utf-8") != source or path.with_suffix(".html").exists():
+            raise ValueError("补查期间报告已更新")
+        ledger._replace_report(path, updated)
+    return statuses
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="生成最近交易日交易复盘（只读业务数据）")
     parser.add_argument(
@@ -2610,6 +2672,7 @@ def main() -> None:
     parser.add_argument("--date", dest="run_date", help="运行日(Asia/Shanghai) YYYY-MM-DD，默认取当前日期")
     parser.add_argument("--push", action="store_true", help="推送钉钉短摘要（需要环境变量凭据）")
     parser.add_argument("--tzzb", action="store_true", help="在本地报告附上投资账本区间汇总")
+    parser.add_argument("--repair-tzzb-only", action="store_true", help="仅补查当日两日稿中来源失败的账本区间")
     parser.add_argument("--input-by", help="启用 --tzzb 时记录本地取数请求者")
     args = parser.parse_args()
 
@@ -2629,6 +2692,19 @@ def main() -> None:
 
     push_paused = args.push and DINGTALK_PUSH_PAUSED
     report_path = _report_path(run_date)
+    if args.repair_tzzb_only:
+        if (not args.tzzb or args.push or args.days != 2 or args.account != "default"
+                or run_date != datetime.now(RUN_TZ).date() or not report_path.is_file()
+                or report_path.resolve() != report_path):
+            parser.error("仅允许补查当日两日标准稿，须带 --tzzb 且禁止推送")
+        with report_path.open("r", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                statuses = _repair_ledger(report_path, run_date, ledger_options["tzzb_input_by"])
+            except ValueError as exc:
+                parser.error(str(exc))
+        print(json.dumps({"tzzb_status": statuses}))
+        return
     report_path.parent.mkdir(parents=True, exist_ok=True)
     with report_path.open("a+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)

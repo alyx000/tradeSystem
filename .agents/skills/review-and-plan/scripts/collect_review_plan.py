@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""只读采集助手：短线复盘（post）与次日盘前预案（pre），支持指定任意交易日。
+"""只读采集助手：短线复盘（post）、次日盘前预案（pre）与午间复盘（midday），支持指定任意交易日。
 
 严格只读：不写入 SQLite 业务表，不修改任何历史报告，不发送钉钉推送，不暴露 TZZB 原始账户标识。
 运行入口（仓库根目录）：
   scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_plan.py post --date YYYY-MM-DD
   scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_plan.py pre --date YYYY-MM-DD
+  scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_plan.py midday --date YYYY-MM-DD [--at-time 11:30]
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import os
 import re
 import sqlite3
 import sys
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -353,6 +354,151 @@ def _align_top_list_and_inst(
     return tl_sel, ti_aligned
 
 
+def _analyze_lhb_seat_premium(
+    pro,
+    td_ymd: str,
+    open_days: list[str],
+    all_st: set[str],
+    name_map: dict[str, str],
+    ti_today_dedup: pd.DataFrame | None,
+    lookback_days: int = 15,
+) -> None:
+    """只读回测截至 td_ymd 的近 15 日龙虎榜席位溢价与竞价跟买胜率（防未来数据截断）。"""
+    print("\n--- 近期龙虎榜席位溢价简析 (近15开放日净买>=1500万 · 剔除次日一字不可买) ---")
+    try:
+        idx_td = open_days.index(td_ymd)
+        start_idx = max(0, idx_td - lookback_days)
+        window_days = open_days[start_idx : idx_td + 1]
+        if len(window_days) < 3:
+            print("  [insufficient_history] 交易日样本不足")
+            return
+        t_days = window_days[:-1]
+        daily_map: dict[str, dict[str, Any]] = {}
+        limit_map: dict[str, dict[str, Any]] = {}
+        for d in window_days:
+            df_d = pro.daily(trade_date=d)
+            if df_d is not None and not df_d.empty:
+                daily_map[d] = df_d.set_index("ts_code").to_dict("index")
+            df_l = pro.stk_limit(trade_date=d)
+            if df_l is not None and not df_l.empty:
+                limit_map[d] = df_l.set_index("ts_code").to_dict("index")
+
+        inst_parts = []
+        for d in t_days:
+            ti_d = pro.top_inst(trade_date=d)
+            if ti_d is not None and not ti_d.empty:
+                ti_d = ti_d.drop_duplicates(subset=["trade_date", "ts_code", "exalter", "buy", "sell", "net_buy"]).copy()
+                ti_d["is_3d"] = ti_d["reason"].astype(str).str.contains("三个交易日|3个交易日", na=False)
+                inst_parts.append(ti_d)
+        if not inst_parts:
+            print("  [missing_data] 近期 top_inst 无数据")
+            return
+
+        all_ti = pd.concat(inst_parts, ignore_index=True)
+        all_ti = all_ti.sort_values(["trade_date", "ts_code", "exalter", "is_3d"]).drop_duplicates(
+            subset=["trade_date", "ts_code", "exalter"], keep="first"
+        )
+        day_pos = {d: i for i, d in enumerate(window_days)}
+        rows = []
+        for _, r in all_ti.iterrows():
+            if float(r["net_buy"]) < 1.5e7 or r["ts_code"] in all_st:
+                continue
+            d0 = r["trade_date"]
+            i0 = day_pos.get(d0)
+            if i0 is None or i0 + 1 >= len(window_days):
+                continue
+            d1 = window_days[i0 + 1]
+            d2 = window_days[i0 + 2] if i0 + 2 < len(window_days) else None
+            q0 = daily_map.get(d0, {}).get(r["ts_code"])
+            q1 = daily_map.get(d1, {}).get(r["ts_code"])
+            if not q0 or not q1 or q0["close"] <= 0 or q1["open"] <= 0:
+                continue
+            l1 = limit_map.get(d1, {}).get(r["ts_code"])
+            t1_yizi = bool(l1 is not None and q1["open"] >= l1["up_limit"] - 1e-4 and q1["low"] >= l1["up_limit"] - 1e-4)
+            q2 = daily_map.get(d2, {}).get(r["ts_code"]) if d2 else None
+            rows.append({
+                "d0": d0,
+                "exalter": str(r["exalter"]),
+                "net_wan": float(r["net_buy"]) / 1e4,
+                "t1_yizi": t1_yizi,
+                "open_prem": (q1["open"] / q0["close"] - 1) * 100,
+                "close_prem": (q1["close"] / q0["close"] - 1) * 100,
+                "intra_ret": (q1["close"] / q1["open"] - 1) * 100,
+                "t2_open": (q2["close"] / q1["open"] - 1) * 100 if q2 else float("nan"),
+            })
+        if not rows:
+            print("  [missing_data] 无有效净买>=1500万样本")
+            return
+        sdf = pd.DataFrame(rows)
+        recent_cut = t_days[-4] if len(t_days) >= 4 else t_days[0]
+
+        def _fmt_summary(sub: pd.DataFrame, lbl: str) -> str:
+            trad = sub[~sub["t1_yizi"]]
+            t2v = trad["t2_open"].dropna()
+            t2_s = f"{t2v.median():+.2f}%" if len(t2v) else "NA"
+            win_s = f"{(trad['intra_ret'] > 0).mean() * 100:.1f}%" if len(trad) else "NA"
+            intra_s = f"{trad['intra_ret'].median():+.2f}%" if len(trad) else "NA"
+            return (
+                f"  {lbl}: n={len(sub)}(可买{len(trad)}) | "
+                f"次日开盘中位={sub['open_prem'].median():+.2f}%(高开{(sub['open_prem']>0).mean()*100:.1f}%) "
+                f"次日收盘中位={sub['close_prem'].median():+.2f}% | "
+                f"竞价跟买→T+1={intra_s}(胜率{win_s}) →T+2={t2_s}"
+            )
+
+        print(_fmt_summary(sdf, f"全区间({t_days[0]}..{t_days[-1]})"))
+        print(_fmt_summary(sdf[sdf["d0"] >= recent_cut], f"近4日窗口({recent_cut}..{t_days[-1]})"))
+
+        seat_rows = []
+        for ex, sub in sdf.groupby("exalter"):
+            if len(sub) < 6 or "机构专用" in ex or "股通专用" in ex:
+                continue
+            trad = sub[~sub["t1_yizi"]]
+            if trad.empty:
+                continue
+            t2v = trad["t2_open"].dropna()
+            seat_rows.append({
+                "exalter": ex,
+                "n": len(sub),
+                "n_trad": len(trad),
+                "avg_net": sub["net_wan"].mean(),
+                "open_med": sub["open_prem"].median(),
+                "intra_med": trad["intra_ret"].median(),
+                "intra_win": (trad["intra_ret"] > 0).mean() * 100,
+                "t2_med": t2v.median() if len(t2v) else float("nan"),
+            })
+        st_df = pd.DataFrame(seat_rows)
+        harvest_seats: set[str] = set()
+        strong_seats: set[str] = set()
+        if not st_df.empty:
+            harv = st_df[(st_df["open_med"] >= 1.5) & ((st_df["intra_win"] < 40) | (st_df["intra_med"] <= -1.0))].sort_values("open_med", ascending=False)
+            if not harv.empty:
+                print("  [高开收割型席位 Top(开盘>=+1.5%但竞价跟买低胜率/大亏)]:")
+                for _, x in harv.head(5).iterrows():
+                    harvest_seats.add(x["exalter"])
+                    print(f"    {x['exalter']} | n={int(x['n'])}(可买{int(x['n_trad'])}) 均{x['avg_net']:.0f}万 | 开盘={x['open_med']:+.2f}% 竞价跟→T+1={x['intra_med']:+.2f}%(胜{x['intra_win']:.0f}%) T+2={x['t2_med']:+.2f}%")
+            strong = st_df[(st_df["open_med"] >= 0.0) & (st_df["intra_win"] >= 55) & (st_df["intra_med"] > 0)].sort_values("intra_med", ascending=False)
+            if not strong.empty:
+                print("  [真持续溢价席位 Top(开盘>=0%且竞价跟买胜率>=55%正收益)]:")
+                for _, x in strong.head(5).iterrows():
+                    strong_seats.add(x["exalter"])
+                    print(f"    {x['exalter']} | n={int(x['n'])}(可买{int(x['n_trad'])}) 均{x['avg_net']:.0f}万 | 开盘={x['open_med']:+.2f}% 竞价跟→T+1={x['intra_med']:+.2f}%(胜{x['intra_win']:.0f}%) T+2={x['t2_med']:+.2f}%")
+
+        if ti_today_dedup is not None and not ti_today_dedup.empty and (harvest_seats or strong_seats):
+            today_hits = ti_today_dedup[ti_today_dedup["net_buy"] >= 1.5e7].copy()
+            print(f"  [当日({td_ymd})买榜命中焦点席位]:")
+            hit_cnt = 0
+            for _, r in today_hits.sort_values("net_buy", ascending=False).iterrows():
+                ex = str(r["exalter"])
+                if ex in harvest_seats or ex in strong_seats:
+                    tag = "高开收割型" if ex in harvest_seats else "持续溢价型"
+                    print(f"    [{tag}] {ex} -> {r['ts_code']} {name_map.get(r['ts_code'], '')} (净买{r['net_buy']/1e4:+.0f}万)")
+                    hit_cnt += 1
+            if hit_cnt == 0:
+                print("    当日无焦点高开收割/持续溢价席位净买>=1500万上榜")
+    except Exception as exc:
+        print(f"  [source_failed] 席位溢价简析计算失败: {exc}")
+
+
 def _check_ath_and_business(pro, td_ymd: str, codes: list[str], name_map: dict[str, str]) -> None:
     dt_obj = datetime.strptime(td_ymd, "%Y%m%d")
     start_10y = (dt_obj - timedelta(days=3653)).strftime("%Y%m%d")
@@ -584,9 +730,10 @@ def run_post(args: argparse.Namespace) -> None:
         )
 
     tdx = _init_tdx()
-    if tdx is not None:
-        tdx_start = (dt_obj - timedelta(days=130)).strftime("%Y-%m-%d")
-        for code, cname in [("avg_price", "通达信平均股价880003"), ("880823.TDX", "通达信微盘股880823")]:
+    tdx_start = (dt_obj - timedelta(days=130)).strftime("%Y-%m-%d")
+    for code, cname in [("avg_price", "通达信平均股价880003"), ("880823.TDX", "通达信微盘股880823")]:
+        printed = False
+        if tdx is not None:
             res = tdx.get_index_daily_range(code, tdx_start, td_iso)
             if res.success and res.data:
                 rows = sorted(res.data, key=lambda x: x.get("trade_date") or x.get("date"))
@@ -599,10 +746,27 @@ def run_post(args: argparse.Namespace) -> None:
                     f"C={last['close']:.2f} ({pct:+.2f}%) | MA5={sum(closes[-5:])/5:.2f} MA10={sum(closes[-10:])/10:.2f} "
                     f"MA20={sum(closes[-20:])/20:.2f} MA60={ma60:.2f}"
                 )
+                printed = True
+        if not printed:
+            db_rows = conn.execute(
+                "SELECT trade_date, close, change_pct FROM market_timing_signal WHERE index_code=? AND trade_date<=? ORDER BY trade_date DESC LIMIT 65",
+                (code, td_iso),
+            ).fetchall()
+            if db_rows and db_rows[0]["trade_date"] == td_iso:
+                db_rows = list(reversed(db_rows))
+                closes = [float(r["close"]) for r in db_rows]
+                last = db_rows[-1]
+                ma5 = sum(closes[-5:]) / 5 if len(closes) >= 5 else 0.0
+                ma10 = sum(closes[-10:]) / 10 if len(closes) >= 10 else 0.0
+                ma20 = sum(closes[-20:]) / 20 if len(closes) >= 20 else 0.0
+                ma60 = sum(closes[-60:]) / 60 if len(closes) >= 60 else 0.0
+                print(
+                    f"  {cname} [fallback:market_timing_signal]: dt={last['trade_date']} C={last['close']:.2f} ({last['change_pct']:+.2f}%) | "
+                    f"MA5={ma5:.2f} MA10={ma10:.2f} MA20={ma20:.2f} MA60={ma60:.2f}"
+                )
             else:
-                print(f"  {cname}: [source_failed] {res.error}")
-    else:
-        print("  [TdxProvider unavailable]")
+                err_msg = res.error if (tdx is not None) else "TDX未初始化"
+                print(f"  {cname}: [source_failed] {err_msg}")
 
     print("\n=== 5. daily_market 外围/汇债/掉期/行业/低价效应/断板反馈/溢价快照 ===")
     dm_rec = conn.execute("SELECT raw_data, hk_indices FROM daily_market WHERE date=?", (td_iso,)).fetchone()
@@ -731,6 +895,9 @@ def run_post(args: argparse.Namespace) -> None:
                     tag = "[3日]" if r["is_3d"] else "[1日]"
                     _, nb_net = _inst_info(c)
                     print(f"  {tag} {c} {r['name']} {r['pct_change']:+.2f}% amt={r['amount']/1e8:.1f}亿 net={r['net_amount']/1e8:+.2f}亿 | 机构={val/1e8:+.2f} 北向={_fmt_flow(nb_net)}")
+        _analyze_lhb_seat_premium(pro, td_ymd, open_days, all_st, name_map, ti_dedup)
+    else:
+        _analyze_lhb_seat_premium(pro, td_ymd, open_days, all_st, name_map, None)
 
     # ATH & 主营核验集合
     check_codes = list(dict.fromkeys(
@@ -1014,8 +1181,468 @@ def run_pre(args: argparse.Namespace) -> None:
     _print_recorded_cognitions(conn, prev_iso, context_text=" ".join(ctx_parts), extra_keywords=extra_kws)
 
 
+def _parse_intraday_slot_summary(md_path: Path) -> dict[str, Any]:
+    from services.intraday_summary.archive import read_previous_report
+    report = read_previous_report(md_path.parent.parent, day=md_path.parent.name,
+                                  slot=md_path.stem[:2] + ":" + md_path.stem[2:])
+    if not report or report["status"] != "complete":
+        return {"interval_yi": None, "judgement": "[partial] 缺档、区间不符或覆盖不全"}
+    interval = report["interval"]
+    def sectors(key):
+        return [f"{r['name']}({r['median_pct']}%,涨{r['up_ratio_pct']}%)"
+                for r in interval["sectors"][key]]
+
+    return {
+        "interval_yi": interval["amount_yi"] if 0 < interval["amount_coverage_pct"] <= 100 else None,
+        "interval_up_ratio": f"{interval['up_ratio_pct']}%",
+        "interval_median": f"{interval['median_pct']}%",
+        "judgement": f"成交覆盖 {interval['amount_coverage_pct']}%",
+        "indices": [f"{r['code']} {r['interval_pct']}%" for r in interval["indices"]],
+        "cum_breadth": report["current_breadth"],
+        "top5": sectors("strongest"), "bot5": sectors("weakest"),
+    }
+
+
+def _midday_previous(conn, day):
+    target = datetime.fromisoformat(day).date()
+    for offset in range(1, 41):
+        prior = (target - timedelta(days=offset)).isoformat()
+        row = conn.execute("SELECT is_open FROM trade_calendar WHERE exchange='SSE' AND date=?", (prior,)).fetchone()
+        if not row or row[0] not in (0, 1):
+            break
+        if row[0]:
+            amount = conn.execute("SELECT total_amount FROM daily_market WHERE date=?", (prior,)).fetchone()
+            return prior, float(amount[0]) if amount and amount[0] is not None else None
+    return "", None
+
+
+def _midday_candidates(root, day, stage, receipt):
+    from services.board_break_intraday import store
+    digest = receipt.get("manifest_sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    for path in (root / "live" / day / stage).glob("*/manifest.json"):
+        if path.is_symlink() or path.parent.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            continue
+        report, actual = store.load(path)
+        rows = report.get("candidates")
+        if (actual != digest or (report["date"], report["mode"], report["stage"]) != (day, "live", stage)
+                or report.get("candidate_coverage") is not True or report.get("unverified")
+                or report.get("status") not in ("complete", "partial") or not isinstance(rows, list)
+                or type(report.get("candidate_count")) is not int or len(rows) != report["candidate_count"]
+                or not all(isinstance(r, dict) and r.get("code") for r in rows)
+                or len({r["code"] for r in rows}) != len(rows)):
+            return None
+        return rows
+    return None
+
+
+def _compute_local_20d_midday_ratio(
+    conn: sqlite3.Connection,
+    td_iso: str,
+    lookback_days: int = 20,
+) -> dict[str, Any]:
+    """用本地近 20 个严格早于 td_iso 的开放日计算「全天成交额 / 上午四档累计额」中位系数（降级兜底）。"""
+    import statistics
+
+    summary_root = REPO_ROOT / "data" / "reports" / "intraday-summary"
+    if not summary_root.exists():
+        return {"ok": False, "reason": "intraday-summary 目录不存在", "sample_days": 0}
+
+    dm_map: dict[str, float] = {}
+    try:
+        for r in conn.execute("SELECT date, total_amount FROM daily_market WHERE date < ? AND total_amount IS NOT NULL", (td_iso,)):
+            dm_map[str(r["date"])] = float(r["total_amount"])
+    except Exception:
+        pass
+
+    morning_slots = ("1000.md", "1030.md", "1100.md", "1130.md")
+    all_slots = ("1000.md", "1030.md", "1100.md", "1130.md", "1330.md", "1400.md", "1430.md", "1500.md")
+
+    def _sum_slots(day_dir: Path, slots: tuple[str, ...]) -> float | None:
+        total = 0.0
+        for s in slots:
+            fp = day_dir / s
+            if not fp.exists():
+                return None
+            val = _parse_intraday_slot_summary(fp).get("interval_yi")
+            if val is None or val <= 0:
+                return None
+            total += val
+        return round(total, 2)
+
+    day_dirs = [summary_root / row[0] for row in conn.execute(
+        "SELECT date FROM trade_calendar WHERE exchange='SSE' AND is_open=1 AND date<? "
+        "ORDER BY date DESC LIMIT ?", (td_iso, lookback_days),
+    )]
+
+    ratios: list[float] = []
+    used_dates: list[str] = []
+    for ddir in day_dirs:
+        if len(ratios) >= lookback_days:
+            break
+        am_yi = _sum_slots(ddir, morning_slots)
+        if not am_yi:
+            continue
+        full_yi = dm_map.get(ddir.name) or _sum_slots(ddir, all_slots)
+        if not full_yi or full_yi <= am_yi:
+            continue
+        ratio = full_yi / am_yi
+        if 1.1 <= ratio <= 2.5:
+            ratios.append(ratio)
+            used_dates.append(ddir.name)
+
+    today_am_yi = _sum_slots(summary_root / td_iso, morning_slots) if (summary_root / td_iso).exists() else None
+    if not ratios:
+        return {
+            "ok": False,
+            "reason": "近 20 日有效上下午成对样本不足",
+            "sample_days": 0,
+            "today_am_yi": today_am_yi,
+        }
+
+    med_ratio = round(statistics.median(ratios), 4)
+    est_yi = round(today_am_yi * med_ratio, 2) if today_am_yi is not None else None
+    return {
+        "ok": True,
+        "sample_days": len(ratios),
+        "date_range": f"{used_dates[-1]}..{used_dates[0]}",
+        "median_ratio": med_ratio,
+        "min_ratio": round(min(ratios), 4),
+        "max_ratio": round(max(ratios), 4),
+        "today_am_yi": today_am_yi,
+        "estimated_full_day_yi": est_yi,
+    }
+
+
+def run_midday(args: argparse.Namespace) -> None:
+    """午间复盘与午后预案只读采集：开盘啦 HTTP 直连（主源）+ 本地近 20 日中位比例（降级）。"""
+    td_iso = _ymd_to_iso(args.date)
+    at_time = (getattr(args, "at_time", "") or "11:30").strip()
+
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    from providers.kaipanla_http_provider import KaipanlaHttpProvider
+
+    from db.connection import get_readonly_connection
+    with closing(get_readonly_connection(DB_PATH)) as conn:
+        _midday_report(args, td_iso, at_time, conn, KaipanlaHttpProvider)
+
+
+def _midday_report(args, td_iso, at_time, conn, KaipanlaHttpProvider):
+    prev_iso, prev_full_yi = _midday_previous(conn, td_iso)
+    print(f"=== 午间复盘与午后预案只读采集 · 目标日 {td_iso} (切片 {at_time}) | 上一开放日 {prev_iso or '[unknown]'} ===")
+
+    print("\n=== 1. 全天预测量能与情绪快照（主源：开盘啦 HTTP 直连｜备源：本地近 20 日上下午比例） ===")
+    kpl = KaipanlaHttpProvider(timeout=10.0, direct_only=True)
+    cap_hs = kpl.fetch_market_capacity(date=td_iso, market_type=0, at_time=at_time)
+    cap_hsj = kpl.fetch_market_capacity(date=td_iso, market_type=4, at_time=at_time)
+    local_fb = _compute_local_20d_midday_ratio(conn, td_iso, lookback_days=20)
+
+    if cap_hs["ok"] and cap_hs["data"]:
+        d = cap_hs["data"]
+        delta, pct = d.get("delta_vs_prev_same_yi"), d.get("delta_vs_prev_same_pct")
+        change = f"同比 {delta:+.2f}亿 / {pct:+.2f}%" if delta is not None and pct is not None else "同期差异未核验"
+        print(
+            f"  [主源·开盘啦HTTP·{cap_hs['mode']}] {d['market_label']} ({d['date']} {d['as_of_time']}): "
+            f"半日实测={d['actual_yi']}亿 | 昨日同时={d['prev_same_time_yi']}亿 "
+            f"({change})"
+        )
+        print(
+            f"  [服务端预测量能] 全天预估={d['predicted_yi']}亿 | 原文={d['predicted_str']} | "
+            f"昨日全天={d['prev_full_day_yi']}亿 | 近3日均={d['prev_3d_ref_yi']}亿"
+        )
+    else:
+        print(f"  [source_failed] 开盘啦沪深两市量能直连失败: {cap_hs.get('error')}")
+        if local_fb.get("ok") and local_fb.get("estimated_full_day_yi") is not None:
+            est = local_fb["estimated_full_day_yi"]
+            delta_s = f" (较昨全天 {est - prev_full_yi:+.2f}亿)" if prev_full_yi else ""
+            print(
+                f"  [fallback:local_20d_ratio] 降级本地近 {local_fb['sample_days']} 日中位系数 "
+                f"({local_fb['date_range']}, 系数={local_fb['median_ratio']}, 区间 {local_fb['min_ratio']}~{local_fb['max_ratio']}): "
+                f"上午四档累计={local_fb['today_am_yi']}亿 -> 推算全天={est}亿{delta_s}"
+            )
+        else:
+            print(f"  [missing_data] 本地近 20 日降级推算不可用: {local_fb.get('reason')}")
+
+    if cap_hsj["ok"] and cap_hsj["data"]:
+        dj = cap_hsj["data"]
+        print(
+            f"  [辅参·沪深京三市] 半日实测={dj['actual_yi']}亿 | 昨日同时={dj['prev_same_time_yi']}亿 | "
+            f"全天预估={dj['predicted_str'] or dj['predicted_yi']}"
+        )
+
+    if cap_hs["ok"] and local_fb.get("ok"):
+        print(
+            f"  [本地20日校准参考] 样本={local_fb['sample_days']}日({local_fb['date_range']}) "
+            f"全天/上午中位系数={local_fb['median_ratio']} | 今日上午四档累计={local_fb['today_am_yi']}亿 "
+            f"-> 本地线性推算={local_fb['estimated_full_day_yi']}亿"
+        )
+
+    sent = kpl.fetch_sentiment_snapshot(date=td_iso)
+    if sent["ok"] and sent["data"]:
+        sd = sent["data"]
+        lad = sd.get("ladder")
+        lad_str = "/".join(str(x) for x in lad) if isinstance(lad, list) else "NA"
+        print(
+            f"  [开盘啦情绪快照·{sent['mode']}] 日期={sd['date']} | 综合强度={sd['strength']} | "
+            f"涨停={sd['limit_up_count']} | 跌停={sd['limit_down_count']} | 连板高度={sd['highest_board']} | "
+            f"连板天梯(1B/2B/3B/4B/5B+)={lad_str}"
+        )
+        if sd.get("partial_errors"):
+            print(f"    [partial] {'; '.join(sd['partial_errors'])}")
+    else:
+        print(f"  [source_failed] 开盘啦情绪快照拉取失败: {sent.get('error')}")
+
+    broken = kpl.fetch_broken_boards(date=td_iso, limit=30)
+    if broken["ok"] and broken["data"]:
+        bd = broken["data"]
+        zt_cnt = (sent["data"].get("limit_up_count") if sent.get("ok") and sent.get("data") else None)
+        rate_str = (
+            f" (炸板率≈{bd['count'] / (zt_cnt + bd['count']) * 100:.1f}%)"
+            if bd["count"] < 30 and isinstance(zt_cnt, int) and (zt_cnt + bd["count"]) > 0
+            else ""
+        )
+        if bd["count"] >= 30:
+            rate_str = " [partial] 达到单页上限，市场总数及炸板率未核验"
+        print(f"  [开盘啦炸板明细] 本页 {bd['count']} 只{rate_str}")
+        for it in bd["items"][:12]:
+            print(f"    {it['code']} {it['name']} | 现价={it['price']} ({it['pct_chg']}%) | 题材={it['theme']}")
+    else:
+        print(f"  [source_failed] 开盘啦炸板明细拉取失败: {broken.get('error')}")
+
+    print(f"\n=== 2. 上午四档盘中半小时节奏演进 ({td_iso} · 10:00 → 11:30) ===")
+    day_summary_dir = REPO_ROOT / "data" / "reports" / "intraday-summary" / td_iso
+    if not day_summary_dir.exists():
+        print(f"  [missing_data] 未找到 {day_summary_dir}")
+    else:
+        am_sum = 0.0
+        covered = 0
+        for slot in ("1000", "1030", "1100", "1130"):
+            fp = day_summary_dir / f"{slot}.md"
+            if not fp.exists():
+                print(f"  [{slot[:2]}:{slot[2:]}] [missing_data]")
+                continue
+            info = _parse_intraday_slot_summary(fp)
+            if info.get("interval_yi") is not None:
+                am_sum += float(info["interval_yi"])
+                covered += 1
+            print(
+                f"  [{slot[:2]}:{slot[2:]}] 区间额={info.get('interval_yi')}亿 | "
+                f"上涨占比={info.get('interval_up_ratio', 'NA')} | 中位={info.get('interval_median', 'NA')} | "
+                f"{info.get('judgement', '')}"
+            )
+            if info.get("cum_breadth"):
+                print(f"    累计广度: {info['cum_breadth']}")
+            if info.get("indices"):
+                print(f"    宽基指数: {' | '.join(info['indices'])}")
+            if info.get("streaks"):
+                print(f"    连续上榜: {' ; '.join(info['streaks'])}")
+            if info.get("top5"):
+                print(f"    前五行业: {', '.join(info['top5'])}")
+            if info.get("bot5"):
+                print(f"    后五行业: {', '.join(info['bot5'])}")
+        if covered == 4:
+            print(f"  上午四档区间成交额合计: {am_sum:.1f} 亿")
+        else:
+            print(f"  [partial] 上午只核实 {covered}/4 档，不计算合计")
+
+    print(f"\n=== 3. 断板反包早盘复核交付 ({td_iso}) ===")
+    bb_dir = REPO_ROOT / "data" / "reports" / "board-break-intraday" / "delivery"
+    for suffix, label in [("open-review-5m-result.json", "09:35五分钟复核"), ("open-review-result.json", "09:40早盘复核")]:
+        fp = bb_dir / f"{td_iso}-{suffix}"
+        if not fp.exists():
+            print(f"  [{label}] [missing_data] 未找到 {fp.name}")
+            continue
+        try:
+            payload = json.loads(fp.read_text(encoding="utf-8"))
+            cands = _midday_candidates(bb_dir.parent, td_iso, suffix.removesuffix("-result.json"), payload)
+            state = payload.get("status", "unverified")
+            if cands is None:
+                print(f"  [{label}] 送达状态={state} | 候选未核验")
+                continue
+            print(f"  [{label}] 送达状态={state} | 候选={len(cands)}")
+            for c in cands[:6]:
+                if isinstance(c, dict):
+                    code = c.get("ts_code") or c.get("code") or ""
+                    name = c.get("name") or c.get("stock_name") or ""
+                    verdict = c.get("verdict") or c.get("action") or c.get("conclusion") or ""
+                    pct = c.get("pct_chg") or c.get("open_pct") or ""
+                    print(f"    - {code} {name} | {verdict} | {pct}")
+        except Exception as exc:
+            print(f"  [{label}] 解析失败: {exc}")
+
+    def _norm_ts_code(raw: str) -> str:
+        s = (raw or "").strip().upper()
+        if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", s):
+            return s
+        if re.fullmatch(r"\d{6}", s):
+            if s.startswith(("6", "9")):
+                return f"{s}.SH"
+            if s.startswith(("8", "4")):
+                return f"{s}.BJ"
+            return f"{s}.SZ"
+        return ""
+
+    def _print_midday_stock_snapshots(
+        targets: list[tuple[str, str, str]],
+        target_iso: str,
+        prev_day_iso: str,
+        cutoff_hm: str,
+    ) -> None:
+        """用仓库内置 SinaProvider 拉取重点标的指定时刻（默认 11:30）精确切片行情，严防午后未来数据泄露。"""
+        if not targets:
+            return
+        try:
+            from providers.sina_provider import SinaProvider
+
+            sp = SinaProvider()
+            sp.initialize()
+        except Exception as exc:
+            print(f"  [source_failed] SinaProvider 初始化失败: {exc}")
+            return
+
+        sh_sz_codes = [c for c, _, _ in targets if c.endswith((".SH", ".SZ"))]
+        rt_map: dict[str, dict[str, Any]] = {}
+        if sh_sz_codes:
+            rt_res = sp.get_realtime_quotes(sh_sz_codes)
+            if rt_res.success and rt_res.data:
+                for q in rt_res.data:
+                    qc = q.get("ts_code") or q.get("code")
+                    if qc:
+                        rt_map[str(qc)] = q
+
+        cutoff_ts = f"{target_iso} {cutoff_hm}:00"
+        cutoff_rt_max = f"{cutoff_hm}:59"
+
+        for ts_code, role, hint_name in targets:
+            rt_q = rt_map.get(ts_code, {})
+            name = str(rt_q.get("name") or hint_name or "")
+            if not ts_code.endswith((".SH", ".SZ")):
+                print(f"  [{role}] {ts_code} {name} | [unsupported] 仅支持沪深 A 股分钟切片")
+                continue
+
+            pre_close: float | None = None
+            if rt_q and str(rt_q.get("quote_date") or "") == target_iso and rt_q.get("pre_close"):
+                try:
+                    pre_close = float(rt_q["pre_close"])
+                except (TypeError, ValueError):
+                    pre_close = None
+
+            min_res = sp.get_stock_minutes(ts_code, target_iso)
+            am_bars = (
+                [b for b in min_res.data if str(b.get("trade_time") or "") <= cutoff_ts]
+                if (min_res.success and min_res.data)
+                else []
+            )
+
+            if am_bars:
+                if pre_close is None and prev_day_iso:
+                    prev_res = sp.get_stock_minutes(ts_code, prev_day_iso)
+                    if prev_res.success and prev_res.data:
+                        pre_close = float(prev_res.data[-1]["close"])
+                last_b = am_bars[-1]
+                price = float(last_b["close"])
+                open_p = float(am_bars[0]["open"])
+                high_p = max(float(b["high"]) for b in am_bars)
+                low_p = min(float(b["low"]) for b in am_bars)
+                am_amt_yi = sum(float(b.get("amount") or 0.0) for b in am_bars) / 1e8
+                t_hm = str(last_b["trade_time"])[11:16]
+                pct_s = f"{(price / pre_close - 1.0) * 100.0:+.2f}%" if pre_close else "NA"
+                open_s = f"{(open_p / pre_close - 1.0) * 100.0:+.2f}%" if pre_close else "NA"
+                pre_s = f"{pre_close:.2f}" if pre_close else "NA"
+                print(
+                    f"  [{role}] {ts_code} {name:6s} | {t_hm} 现价={price:.2f} ({pct_s}) | "
+                    f"昨收={pre_s} 开={open_p:.2f}({open_s}) 高={high_p:.2f} 低={low_p:.2f} | "
+                    f"半日额={am_amt_yi:.2f}亿 [sina_1min]"
+                )
+            elif (
+                rt_q
+                and str(rt_q.get("quote_date") or "") == target_iso
+                and str(rt_q.get("quote_time") or "") <= cutoff_rt_max
+                and float(rt_q.get("volume") or 0.0) > 0
+            ):
+                price = float(rt_q["price"])
+                pct_v = rt_q.get("pct_chg")
+                pct_s = f"{float(pct_v):+.2f}%" if pct_v is not None else "NA"
+                pre_s = f"{pre_close:.2f}" if pre_close else "NA"
+                amt_yi = float(rt_q.get("amount") or 0.0) / 1e8
+                print(
+                    f"  [{role}] {ts_code} {name:6s} | {str(rt_q.get('quote_time'))[:5]} 现价={price:.2f} ({pct_s}) | "
+                    f"昨收={pre_s} 半日额={amt_yi:.2f}亿 [sina_rt]"
+                )
+            elif rt_q and (float(rt_q.get("volume") or 0.0) == 0.0 or float(rt_q.get("price") or 0.0) == 0.0):
+                print(f"  [{role}] {ts_code} {name:6s} | [停牌/无成交] (参考价={rt_q.get('pre_close') or rt_q.get('price')})")
+            else:
+                err_s = min_res.error if not min_res.success else f"{target_iso} <= {cutoff_hm} 无分钟成交"
+                print(f"  [{role}] {ts_code} {name:6s} | [missing_data] {err_s}")
+
+    print(f"\n=== 4. 上一开放日 ({prev_iso or 'NA'}) 跨日情绪核心 / 当日最票 / 在持思路 {at_time} 精确快照与异动监控 ===")
+    prev_l1: list[str] = []
+    prev_l2: list[str] = []
+    if prev_iso:
+        prev_l1, prev_l2 = _parse_codes_from_handwritten(prev_iso)
+        print(f"  昨日跨日情绪核心 ({len(prev_l1)}): {', '.join(prev_l1) or '无'}")
+        print(f"  昨日当日最票 ({len(prev_l2)}): {', '.join(prev_l2) or '无'}")
+    else:
+        print("  [missing_data] 未定位上一开放日")
+
+    theses = conn.execute(
+        "SELECT id, stock_code, stock_name, status, opened_at, closed_at, trade_mode, mode_note, entry_reason, failure_condition, stop_loss "
+        "FROM trade_thesis WHERE opened_at <= ? AND (closed_at IS NULL OR closed_at >= ?) ORDER BY id DESC",
+        (td_iso, td_iso),
+    ).fetchall()
+
+    # 聚合 昨日跨日情绪核心 + 昨日当日最票 + 在持交易思路，去重拉取精确时刻快照
+    merged_roles: dict[str, list[str]] = {}
+    hint_names: dict[str, str] = {}
+    for c in prev_l1:
+        nc = _norm_ts_code(c)
+        if nc:
+            merged_roles.setdefault(nc, []).append("跨日情绪核心")
+    for c in prev_l2:
+        nc = _norm_ts_code(c)
+        if nc:
+            merged_roles.setdefault(nc, []).append("昨日最票")
+    for th in theses:
+        nc = _norm_ts_code(str(th["stock_code"] or ""))
+        if nc:
+            merged_roles.setdefault(nc, []).append(f"在持#{th['id']}")
+            hint_names[nc] = str(th["stock_name"] or "")
+
+    snap_targets = [(c, "/".join(dict.fromkeys(roles)), hint_names.get(c, "")) for c, roles in merged_roles.items()]
+    print(f"\n--- 重点标的 {td_iso} {at_time} 精确分时快照 ({len(snap_targets)} 只 · 防午后数据泄露) ---")
+    _print_midday_stock_snapshots(snap_targets, td_iso, prev_iso, at_time)
+
+    if prev_iso:
+        _print_kaipanla_etf_and_alerts(prev_iso)
+
+    print(f"\n=== 5. 在持交易思路 (trade_thesis) 与当日 ({td_iso}) 重要日历事件 ===")
+    print(f"  在持或当日关闭思路 ({len(theses)} 条):")
+    for th in theses:
+        print(
+            f"    #{th['id']} [{th['status']}] {th['stock_code']} {th['stock_name']} ({th['mode_note'] or th['trade_mode']}) | "
+            f"失效锚={th['failure_condition']} (SL={th['stop_loss']})"
+        )
+
+    evs = conn.execute(
+        "SELECT date, time, country, impact, event, prior, expected FROM calendar_events WHERE date=? ORDER BY time",
+        (td_iso,),
+    ).fetchall()
+    hi_evs = [e for e in evs if str(e["impact"]).lower() in ("高", "high", "3", "中", "medium", "2")]
+    print(f"  当日中高重要度事件 ({len(hi_evs)} 条):")
+    for e in hi_evs:
+        print(f"    {e['date']} {e['time']} [{e['country']}|{e['impact']}] {e['event']} (prior={e['prior']}, exp={e['expected']})")
+
+    if prev_iso:
+        print(f"\n=== 6. 已录入交易认知纪律锚 (截至 {prev_iso} · 防未来数据截断) ===")
+        ctx_parts = [str(th["entry_reason"] or "") + " " + str(th["failure_condition"] or "") for th in theses]
+        extra_kws = [x.strip() for x in getattr(args, "cog_keywords", "").split(",") if x.strip()]
+        _print_recorded_cognitions(conn, prev_iso, context_text=" ".join(ctx_parts), extra_keywords=extra_kws)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="短线复盘与盘前预案只读采集助手（支持指定任意交易日）")
+    parser = argparse.ArgumentParser(description="短线复盘、盘前预案与午间复盘只读采集助手（支持指定任意交易日）")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_post = sub.add_parser("post", help="采集指定交易日盘后短线复盘全量客观数据（只读）")
@@ -1033,21 +1660,31 @@ def main() -> int:
     p_pre.add_argument("--cog-keywords", default="", help="可选：额外指定交易认知检索关键词，逗号分隔")
     p_pre.add_argument("--out", default="", help="可选：将完整输出写入指定文本文件")
 
+    p_mid = sub.add_parser("midday", help="采集指定交易日午间复盘与午后预案数据（主源开盘啦 HTTP 直连 + 本地 20 日降级，只读）")
+    p_mid.add_argument("--date", required=True, help="目标交易日 YYYY-MM-DD（或 YYYYMMDD）")
+    p_mid.add_argument("--at-time", default="11:30", help="分时量能切片时刻，默认 11:30")
+    p_mid.add_argument("--cog-keywords", default="", help="可选：额外指定交易认知检索关键词，逗号分隔")
+    p_mid.add_argument("--out", default="", help="可选：将完整输出写入指定文本文件")
+
     args = parser.parse_args()
     buf = io.StringIO()
     if args.out:
         with redirect_stdout(buf):
             if args.cmd == "post":
                 run_post(args)
-            else:
+            elif args.cmd == "pre":
                 run_pre(args)
+            else:
+                run_midday(args)
         Path(args.out).write_text(buf.getvalue(), encoding="utf-8")
         print(f"已写出只读采集结果至 {args.out} ({len(buf.getvalue())} chars)")
     else:
         if args.cmd == "post":
             run_post(args)
-        else:
+        elif args.cmd == "pre":
             run_pre(args)
+        else:
+            run_midday(args)
     return 0
 
 
