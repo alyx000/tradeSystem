@@ -134,10 +134,23 @@ def waves(root, day, previous):
     return group([status, old_status], rows, [digest, old_digest], unknown)
 
 
+class _RangeGap(ValueError):
+    """仅保留白名单诊断，不包含上游异常原文。"""
+
+
+def _range_receipt(run):
+    receipt = read_receipt(run)
+    if receipt.get("status") == "source_failed":
+        if receipt.get("error") == "duplicate_or_missing_ts_code_pagination_rejected":
+            raise _RangeGap("宽幅震荡分页代码重复或缺失")
+        raise _RangeGap("宽幅震荡上游采集失败")
+    return receipt
+
+
 def ranges(root, day, previous):
     folder = root / "tgb-wide-range"
     run = wide.run_archive(folder, day)
-    receipt = read_receipt(run)
+    receipt = _range_receipt(run)
     require(
         receipt["run_date"] == receipt["market_date"] == day
         and receipt["comparison_baseline_market"] == previous
@@ -154,7 +167,7 @@ def ranges(root, day, previous):
         and ".." not in archive.parts
         and base.is_relative_to(runs / base_day)
     )
-    old = read_receipt(base)
+    old = _range_receipt(base)
     require(old["run_date"] == base_day and old["market_date"] == previous)
     require(receipt["screen_rules"] == old["screen_rules"] == "ma30_v1")
     current = wide.read_candidates(run, require_ma30=True)
@@ -368,6 +381,8 @@ def collect(root, dates, conn=None):
     for key, reader in readers.items():
         try:
             groups[key] = reader()
+        except _RangeGap as exc:
+            results[key] = {"status": "source_failed", "reason": str(exc)}
         except FileNotFoundError:
             results[key] = {"status": "missing_data", "reason": "缺所需开放日归档"}
         except (

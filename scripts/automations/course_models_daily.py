@@ -129,6 +129,21 @@ def save_parent(report, actor):
     )
 
 
+def coverage_details(reports, parent, *, needs_parent):
+    """按模型区分当前样本缺口和继承的前日状态。只记录可证实的计数。"""
+    parts = {}
+    for model, report in reports.items():
+        counts = {key: len(report[key]) for key in
+                  ("stale_or_missing", "insufficient", "errors", "source_errors")
+                  if isinstance(report.get(key), list)}
+        summary = report.get("summary") or {}
+        for key in ("candidate_count", "evaluated_count"):
+            if type(summary.get(key)) is int:
+                counts[key] = summary[key]
+        parts[model] = {"status": report["status"], **counts}
+    return {"models": parts, "parent": (parent or {}).get("status", "missing") if needs_parent else "not_required"}
+
+
 def run_model(name, fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
@@ -454,17 +469,15 @@ def execute(args, *, astra_network=None):
         incomplete |= any(r["status"] == "partial" for r in reviews.values())
         missing_breakout = breakout_gap(reports.get("yin-break", {}))
         incomplete |= missing_breakout
-        if (
-            (not sample or args.all_models or args.non_tail)
-            and slot != "2015"
-            and (not parent or parent["status"] == "partial")
-        ):
+        needs_parent = (not sample or args.all_models or args.non_tail) and slot != "2015"
+        if needs_parent and (not parent or parent["status"] == "partial"):
             incomplete = True
         result = {
             "status": "partial" if incomplete else "complete",
             "day": day,
             "slot": key,
             "models": statuses,
+            "coverage": coverage_details(reports, parent, needs_parent=needs_parent),
             "shape_reviews": reviews,
             "input_by": args.input_by,
             "card": card,

@@ -14,6 +14,7 @@
 scripts/project-python scripts/main.py emotion-leader daily --date YYYY-MM-DD --no-push --max-rows 12 --input-by codex_automation
 ```
 
+- 原自动化仅在当日增量模式下，遇到此前 SSE 开放日明确失败且无股票记录的涨跌停来源时，核验本机 `data/reports/emotion-height-history` 中目标日前已取得的同日同类回执。核对哈希、来源、分页和股票身份后只读使用，来源记入 `recovered_sources`。不替代目标日，不补采、不改库、不重写旧报告。启动日改变时重新计算对应指标。
 - **发现与晋级**：只读 `daily_market.raw_data` 逐日涨停事实，剔除 ST；二连板进入候选，三连板或当日非 ST 连板高度前二自动晋级。允许停牌造成日期间隔，但连板高度必须逐级递增；回看窗截断时只能按已覆盖开放日保守推断启动日。复盘第 5 步已确认且仍活跃的「连板核心/前排活跃/弹性前排」从 `leader_tracking` 合并为人工核心，不反向写库。
 - **打开高度与节点联动**：固定比较目标日非 ST 二板及以上的最高连板数与此前 **20 个开放日**的最高连板数；只有目标日严格创新高才记 `height_breakthrough.status=triggered`，并输出该高度全部核心及其生命周期 `launch_date`。高度对比是 `[事实]`，将这些启动日列为「情绪节点日候选」是 `[判断]`；它不替代事件日历或市场/板块结构确认。20 日窗口、目标日涨停事实或启动日对账任一不完整时必须为 `missing_data`，不得写成未触发。
 - **生命周期统计**：启动日为本轮连板第一板，基准为启动日前一交易日收盘；区间 OHLC 全部使用 `utils.qfq.apply_qfq(keys=OHLC_PRICE_KEYS)` 前复权，输出最大涨幅、区间涨幅、距峰值、峰值日、最高连板数和当日状态。因子缺失、错位或目标日行情陈旧时单票 fail-closed 为 `partial`，不退回未复权硬算。

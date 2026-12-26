@@ -79,9 +79,11 @@ def _handle_propose(args: argparse.Namespace) -> None:
     if wait and not args.push:
         raise SystemExit("--wait-ready 必须与 --push 一起使用")
 
+    pending = None
+
     def attempt():
-        # A fresh connection/prefill/registry per attempt observes late arrivals;
-        # do not hold a transaction or reuse failed provider caches while waiting.
+        nonlocal pending
+        # Always reopen the DB and registry. Never retain an exception, connection or prefill.
         conn = get_connection()
         try:
             if args.push and not is_open_day(conn, date):
@@ -91,8 +93,12 @@ def _handle_propose(args: argparse.Namespace) -> None:
             input_by = getattr(args, "input_by", "USER")
             repaired = set()
             while True:
-                prefill = build_daily_leaders_prefill(conn, date)
                 try:
+                    if pending is not None:
+                        from services.daily_leaders.readiness import recheck_blocked_source
+                        previous, pending = pending, None
+                        recheck_blocked_source(conn, date, previous)
+                    prefill = build_daily_leaders_prefill(conn, date)
                     return service.propose(
                         conn, date, prefill, no_llm=args.no_llm,
                         registry=registry, max_candidates=args.max_candidates,
@@ -106,6 +112,7 @@ def _handle_propose(args: argparse.Namespace) -> None:
 
                     try:
                         if not recover_source(conn, date, exc, registry, input_by=input_by):
+                            pending = (exc.key, exc.generated_at, exc.block)
                             raise
                         repaired.add(exc.key)
                         check_window(date)

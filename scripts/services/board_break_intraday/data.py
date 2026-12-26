@@ -106,9 +106,15 @@ def limit_rows(raw, expected_day=None, key='limit_up'):
 def baseline(raw, day):
     block = raw.get('consecutive_pool', {})
     recomputed = calculate(day, block.get('evidence', {}))
-    if (block.get('trade_date') != day or recomputed['status'] != 'complete'
-            or recomputed['count'] != block.get('count') or recomputed['rows'] != block.get('rows')):
-        raise EvidenceError('连板基线重算不一致或不完整')
+    if block.get('trade_date') != day:
+        raise EvidenceError('连板基线交易日错位')
+    if recomputed['status'] != 'complete':
+        count, covered = recomputed.get('count'), recomputed.get('amount_count')
+        if type(count) is int and type(covered) is int and covered < count:
+            raise EvidenceError(f'连板基线不完整，成交额覆盖 {covered}/{count}')
+        raise EvidenceError('连板基线重算证据不完整')
+    if recomputed['count'] != block.get('count') or recomputed['rows'] != block.get('rows'):
+        raise EvidenceError('连板基线重算与归档不一致')
     lookup = {r['code']: r for r in limit_rows(raw, day)}
     selected = []
     for r in recomputed['rows']:

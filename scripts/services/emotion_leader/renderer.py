@@ -44,6 +44,9 @@ def render_daily(result: dict, *, max_rows: int = C.DEFAULT_MAX_ROWS) -> str:
     lines.append(
         f"- 历史覆盖：{coverage.get('loaded_limit_days', 0)}/{coverage.get('expected_open_days', 0)} 个开放日"
     )
+    if recovered := result.get("recovered_sources"):
+        dates = sorted({r["date"] for r in recovered})
+        lines.append(f"- 已核验原始回执 {len(recovered)} 份，涉及 {'、'.join(dates)}。原库和旧报告保持不变。")
     refresh = result.get("refresh") or {}
     if refresh:
         mode_label = {

@@ -81,6 +81,7 @@ def plan_incremental_refresh(
             code in previous_active
             or code not in known_codes
             or code in current_limit_up_codes
+            or item.get("launch_date") != previous_archived.get(code, {}).get("launch_date")
             or item.get("tracking_group") == "current"
             or item.get("manual_priority_active")
             or (item.get("manual_confirmed") and "manual_priority_status" not in item)

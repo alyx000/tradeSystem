@@ -62,10 +62,7 @@ def _verified_empty(conn, key, date):
         return False
 
 
-def check_post_market(conn, date, prefill):
-    """Require a dated persisted snapshot and verify the actual consumed blocks."""
-    if not is_open_day(conn, date):
-        raise DataNotReady('非开放日，不发布候选稿')
+def _post_snapshot(conn, date):
     try:
         row = Q.get_daily_market(conn, date)
         env = json.loads(row['raw_data']) if isinstance(row['raw_data'], str) else row['raw_data']
@@ -78,6 +75,30 @@ def check_post_market(conn, date, prefill):
             raise ValueError('snapshot date or generation time mismatch')
     except (sqlite3.Error, KeyError, TypeError, ValueError) as exc:
         raise DataNotReady('当日收盘后的盘后归档尚未完整入库') from exc
+    return env
+
+
+def recheck_blocked_source(conn, date, pending):
+    """只在同一版本、同一缺块仍失败时走轻量重试。成功必须回到完整检查。"""
+    key, version, failed_block = pending
+    env = _post_snapshot(conn, date)
+    block = env['raw_data'].get(key)
+    if env['generated_at'] != version or block != failed_block:
+        return
+    if key in EMPTY_ALLOWED and block is None and _verified_empty(conn, key, date):
+        return
+    try:
+        validate_source_block(conn, date, key, block)
+    except DataNotReady as exc:
+        raise SourceNotReady(str(exc), key, block, version) from exc
+
+
+def check_post_market(conn, date, prefill):
+    """Require a dated persisted snapshot and verify the actual consumed blocks."""
+    if not is_open_day(conn, date):
+        raise DataNotReady('非开放日，不发布候选稿')
+    env = _post_snapshot(conn, date)
+    raw = env['raw_data']
     if prefill.get('is_trading_day') is not True:
         raise DataNotReady('复盘预填未确认当日为开放日')
     market = prefill.get('market')

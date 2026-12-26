@@ -6,6 +6,8 @@ import datetime
 import json
 import logging
 import sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from db.connection import get_readonly_connection
 from services.emotion_leader import constants as C
@@ -69,6 +71,9 @@ def _run_daily(config: dict, args: argparse.Namespace) -> int:
         with without_standard_http_proxy():
             registry = setup_providers(config)
             registry.initialize_all()
+            scheduled = (getattr(args, "input_by", None) == "codex_automation"
+                         and args.no_push and not args.dry_run and not args.json and not args.full_refresh
+                         and target_date == datetime.datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat())
             result = service.run_daily(
                 conn,
                 registry,
@@ -76,6 +81,8 @@ def _run_daily(config: dict, args: argparse.Namespace) -> int:
                 lookback_days=args.lookback_days,
                 previous_report=previous_report,
                 full_refresh=args.full_refresh,
+                prior_evidence_dir=(Path(__file__).resolve().parents[2] / C.REPORT_DIR).with_name(
+                    "emotion-height-history") if scheduled else None,
             )
     finally:
         conn.close()

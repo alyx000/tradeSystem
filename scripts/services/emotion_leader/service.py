@@ -81,9 +81,10 @@ def run_daily(
     previous_report: dict | None = None,
     full_refresh: bool = False,
     history_recovery_dir=None,
+    prior_evidence_dir=None,
 ) -> dict:
     history = load_history(conn, target_date, lookback_days=lookback_days,
-                           recovery_dir=history_recovery_dir)
+                           recovery_dir=history_recovery_dir, prior_evidence_dir=prior_evidence_dir)
     current_height = load_current_height(conn, target_date)
     if history_recovery_dir is not None and current_height["source_status"] != "complete":
         try:
@@ -107,6 +108,8 @@ def run_daily(
         "definition": "非ST二连板自动发现；三板或当日连板高度前二自动晋级；复盘第5步人工核心合并",
         "fact_source": "sqlite:daily_market.raw_data + provider:get_stock_daily_range/get_stock_adj_factor_range",
     }
+    if history.get("recovered_sources"):
+        base["fact_source"] += " + local:limit_list_d (verified archive)"
     if not history["target_ok"]:
         return {
             **base,

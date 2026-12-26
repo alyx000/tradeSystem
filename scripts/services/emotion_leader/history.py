@@ -6,7 +6,8 @@ import math
 import re
 import sqlite3
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any
 
 from services.emotion_leader import constants as C
@@ -62,7 +63,7 @@ def _extract_raw(payload_text: str) -> dict | None:
     return raw if isinstance(raw, dict) else None
 
 
-def _clean_limit_rows(section: Any, trade_date: str) -> tuple[list[dict], list[str]]:
+def _clean_limit_rows(section: Any, trade_date: str, *, raw_amount=False) -> tuple[list[dict], list[str]]:
     if not isinstance(section, dict):
         return [], [f"{trade_date}:缺少涨停事实"]
     if section.get("error"):
@@ -80,7 +81,10 @@ def _clean_limit_rows(section: Any, trade_date: str) -> tuple[list[dict], list[s
         code = normalize_code(raw.get("code") or raw.get("ts_code"))
         name = str(raw.get("name") or "").strip()
         height = _positive_int(raw.get("limit_times", raw.get("nums")))
-        if not code or not name or height is None:
+        # Raw limit_list_d and the normalised post-market snapshot have different units.
+        # Only compare amounts within the same daily list, never across these sources.
+        amount = _finite_float(raw.get("amount" if raw_amount else "amount_billion"))
+        if not code or not name or height is None or (raw_amount and (amount is None or amount <= 0)):
             dirty += 1
             continue
         output.append({
@@ -89,7 +93,8 @@ def _clean_limit_rows(section: Any, trade_date: str) -> tuple[list[dict], list[s
             "name": name,
             "height": height,
             "industry": str(raw.get("industry") or "").strip(),
-            "amount_billion": _finite_float(raw.get("amount_billion")) or 0.0,
+            "amount_billion": None if raw_amount else amount,
+            "ranking_amount": amount,
             "pct_chg": _finite_float(raw.get("pct_chg", raw.get("change_pct"))),
             "is_st": is_st_stock(name),
         })
@@ -120,6 +125,7 @@ def load_history(
     *,
     lookback_days: int = C.DEFAULT_LOOKBACK_DAYS,
     recovery_dir=None,
+    prior_evidence_dir=None,
 ) -> dict:
     """从 ``daily_market.raw_data`` 只读加载逐日涨跌停事实与覆盖收据。"""
     start = (date.fromisoformat(target_date) - timedelta(days=lookback_days)).isoformat()
@@ -139,15 +145,30 @@ def load_history(
             continue
         limit_rows, limit_errors = _clean_limit_rows(raw.get("limit_up"), trade_date)
         down_codes, down_errors = _clean_down_codes(raw.get("limit_down"), trade_date)
-        if recovery_dir is not None:
+        # Scheduled reads only consult signed-off local evidence for failed *prior* SSE days.
+        # Explicit retrospective reconstruction keeps its separate contract.
+        prior = recovery_dir is None and prior_evidence_dir is not None and trade_date < target_date
+        if prior:
+            prior = raw.get("date") == trade_date and bool(conn.execute(
+                "SELECT 1 FROM trade_calendar WHERE date=? AND exchange='SSE' AND is_open=1", (trade_date,)
+            ).fetchone())
+        if recovery_dir is not None or prior:
             for kind, original_errors in (("U", limit_errors), ("D", down_errors)):
                 if not original_errors:
                     continue
                 try:
-                    proof = read_recovered_limits(recovery_dir, trade_date, kind)
+                    if prior:
+                        failed = raw.get("limit_up" if kind == "U" else "limit_down")
+                        if not isinstance(failed, dict) or not failed.get("error") or failed.get("stocks"):
+                            continue
+                    proof = read_recovered_limits(prior_evidence_dir if prior else recovery_dir, trade_date, kind)
+                    if prior:
+                        obtained = datetime.fromisoformat(proof["retrieved_at"]).astimezone(ZoneInfo("Asia/Shanghai"))
+                        if not proof["rows"] or not trade_date <= obtained.date().isoformat() < target_date:
+                            continue
                     section = {"stocks": proof["rows"]}
                     if kind == "U":
-                        recovered, recovery_errors = _clean_limit_rows(section, trade_date)
+                        recovered, recovery_errors = _clean_limit_rows(section, trade_date, raw_amount=prior)
                     else:
                         recovered, recovery_errors = _clean_down_codes(section, trade_date)
                     if recovery_errors:
@@ -156,13 +177,13 @@ def load_history(
                         "date": trade_date, "limit_type": kind,
                         "retrieved_at": proof["retrieved_at"], "source": proof["source"],
                         "source_sha256": proof["source_sha256"],
-                        "original_errors": list(original_errors),
+                        "original_errors": ["原始来源失败"] if prior else list(original_errors),
                     })
                     if kind == "U":
                         limit_rows, limit_errors = recovered, []
                     else:
                         down_codes, down_errors = recovered, []
-                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
                     pass  # 原失败事实及缺口保留，不将坏补采降级为成功。
         errors.extend(limit_errors)
         errors.extend(down_errors)
@@ -206,7 +227,11 @@ def load_history(
 
 def _front_codes(rows: list[dict]) -> set[str]:
     eligible = [row for row in rows if not row["is_st"] and row["height"] >= 2]
-    eligible.sort(key=lambda row: (-row["height"], -row["amount_billion"], row["code"]))
+    def ranking(row):
+        amount = row.get("ranking_amount", row.get("amount_billion"))
+        return -row["height"], amount is None, -amount if amount is not None else 0, row["code"]
+
+    eligible.sort(key=ranking)
     return {row["code"] for row in eligible[:2]}
 
 
