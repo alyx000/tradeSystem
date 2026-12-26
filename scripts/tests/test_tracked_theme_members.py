@@ -244,3 +244,21 @@ def test_vendor_exception_isolated_to_new_block(setup, monkeypatch):
     monkeypatch.setattr(t, "_catalog_rows", lambda *_: (_ for _ in ()).throw(RuntimeError("模拟目录接口出错")))
     block, _ = run()
     assert block["status"] == "source_failed" and "RuntimeError" in str(block["gaps"])
+
+
+def test_mixed_membership_sources_survive_roundtrip(setup):
+    run, data, raw, local, _ = setup
+    official = "hithink:ths_member:snapshot"
+    raw["theme_launch"]["evidence"]["membership_source"] = official
+    block, _ = run()
+    assert block["membership_sources"] == {THEME: official, NEXT: t.SOURCE}
+    assert block["membership_source"] == "mixed"
+    saved = {t.KEY: block}
+    assert t._stored(saved, THEME, DAY, True)[0]["source"] == official
+    assert t._stored(saved, NEXT, DAY, True)[0]["source"] == t.SOURCE
+    save(local, DAY, saved)
+    raw.pop("theme_launch")
+    again, calls = run(registry=False, now=datetime.fromisoformat("2026-11-03T18:00:00+08:00"))
+    assert not calls and again["membership_sources"] == block["membership_sources"]
+    del block["membership_sources"][THEME]
+    assert t._stored(saved, THEME, DAY) == (None, None)

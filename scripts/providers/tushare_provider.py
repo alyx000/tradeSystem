@@ -789,45 +789,67 @@ class TushareProvider(DataProvider):
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
+    def _factor_pages(self, day, limit, deadline, *, retry=False):
+        """保留同一轮全部证据，绝不拿另一轮覆盖冲突。"""
+        unique, offset = {}, 0
+        for _ in range(20):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"adj_factor {day} 分页超时")
+            page = self._query_records(
+                "adj_factor", trade_date=day, limit=limit, offset=offset,
+                _request_timeout=min(remaining, self._market_page_timeout()),
+            )
+            if monotonic() >= deadline:
+                raise TimeoutError(f"adj_factor {day} 分页超时")
+            if not page:
+                return unique, offset
+            if len(page) > limit:
+                raise ValueError("adj_factor page overflow")
+            before = len(unique)
+            for row in page:
+                code = row.get("ts_code")
+                if not isinstance(code, str) or not code.strip() or row.get("code", code) != code:
+                    raise ValueError("adj_factor missing ts_code")
+                if str(row.get("trade_date", "")).replace("-", "") != day:
+                    raise ValueError("adj_factor trade_date mismatch")
+                positive_factor(row.get("adj_factor"))
+                if code in unique and (retry or unique[code] != row):
+                    raise ValueError("adj_factor duplicate or conflicting record")
+                unique[code] = row
+            if len(unique) == before:
+                raise ValueError("adj_factor 重复页无进展")
+            offset += len(page)
+        raise ValueError("adj_factor pagination exceeded 20 pages without empty page")
+
     def get_adj_factor(self, date: str, *, deadline: float | None = None) -> DataResult:
-        """获取全市场复权因子快照。"""
+        """重复行只触发独立复查。复查结果须逐股吻合当日上市名单（含停牌）。"""
         try:
             d = self._date_fmt(date)
             err = self._ensure_pro("get_adj_factor")
             if err:
                 return err
-            # 镜像默认6000行回包会在市场尾部循环补入重复行；显式分页取到空页。
-            # 不去重掩盖上游冲突/offset失效，始终保留唯一性硬门。
-            records = []
-            seen = set()
-            offset = 0
-            for _ in range(20):
-                options = {}
-                if deadline is not None:
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(f"adj_factor {d} 分页超时")
-                    options["_request_timeout"] = min(remaining, self._market_page_timeout())
-                page = self._query_records(
-                    "adj_factor", trade_date=d, limit=5000, offset=offset, **options,
-                )
-                if deadline is not None and monotonic() >= deadline:
-                    raise TimeoutError(f"adj_factor {d} 分页超时")
-                if not page:
-                    return DataResult(data=records, source="tushare:adj_factor")
-                for row in page:
-                    code = row.get("ts_code")
-                    factor = row.get("adj_factor")
-                    if not code or code in seen:
-                        raise ValueError("adj_factor duplicate/missing ts_code; pagination rejected")
-                    if str(row.get("trade_date", "")).replace("-", "") != d:
-                        raise ValueError("adj_factor trade_date mismatch")
-                    if factor is None or not math.isfinite(float(factor)) or float(factor) <= 0:
-                        raise ValueError("adj_factor invalid factor")
-                    seen.add(code)
-                records.extend(page)
-                offset += len(page)
-            raise ValueError("adj_factor pagination exceeded 20 pages without empty page")
+            if deadline is None:
+                deadline = monotonic() + self._market_page_timeout()
+            rows, count = self._factor_pages(d, 5000, deadline)
+            note = ""
+            if count != len(rows):
+                from utils.market_coverage import check_exchanges
+
+                fresh, _ = self._factor_pages(d, 4000, deadline, retry=True)
+                if not fresh or any(fresh.get(k) != v for k, v in rows.items()):
+                    raise ValueError("adj_factor 两批数据不一致")
+                check_exchanges(d, set(fresh))
+                roster = self.get_stock_universe_as_of(d, exact_day=True, deadline=deadline)
+                if not roster.success or not roster.data or monotonic() >= deadline:
+                    raise ValueError("adj_factor 缺同日上市名单或复查超时")
+                active = {r["ts_code"] for r in roster.data
+                          if not r.get("delist_date") or str(r["delist_date"]).replace("-", "") > d}
+                if fresh.keys() != active or any(not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", c) for c in fresh):
+                    raise ValueError("adj_factor 复查证券范围不符")
+                note = f"复权因子首批重复 {count - len(rows)} 行，重新分页并核验上市名单 {len(fresh)} 只"
+                rows = fresh
+            return DataResult(data=list(rows.values()), source="tushare:adj_factor", note=note)
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
@@ -1088,6 +1110,9 @@ class TushareProvider(DataProvider):
                 # 不回显上游异常中的账户地址或凭据，失败类型与分页收据足以定位。
                 result["themes"][code] = dict(status="source_failed", rows=[], pages=pages,
                                                error=f"成员分页或身份核验失败:{type(exc).__name__}")
+        # 全部失败时返回失败状态，允许注册中心继续尝试已配置的同日来源。
+        if not any(block["status"] == "complete" for block in result["themes"].values()):
+            return DataResult(data=result, source=source, error="全部题材成员未核实")
         return DataResult(data=result, source=source)
 
     # ---- 市场宽度 ----

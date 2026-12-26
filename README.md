@@ -86,6 +86,9 @@ make today-close # 跑今天的收盘后主流程
 - **盘后六组形态复核**：[盘后形态复核](docs/shape-pilot.md)覆盖二波、宽幅震荡、堆量与缩量、串阳首阴、断板反包观察与均线突破后首次回踩（工作日 22:45 匿名量价复核，仅落本机 `data/reports/shape-pilot/index.html`、不推送，月预算上限 40 美元；只读查费用与覆盖用 `scripts/project-python -B scripts/tools/shape_pilot.py summary`）。
 - **选股风险过滤**：[本机过滤依据](data/reports/selection-risk/index.html)按可核公告长期过滤立案/证券监管调查/严重违规、退市风险提示、ST 与开盘啦「避雷啦」已核名单，不回写历史信号、持仓、关注池或计划（详见 [范围、时点和缺口](docs/selection-risk.md)）。
 - **课程扫描与大阴线突破**：
+  - 复权因子整表首次分页遇到完全相同的重复行时，改用每页 4,000 行从头读取一次。新批次须读到空页、证券唯一、覆盖首批全部记录，且与当日上市名单（含停牌）一致。冲突行、无进展的重复页和超时仍报缺口。大阴线扫描在 `history_audit.factor_rechecks` 记录成功复查的日期。
+  - 本机盘中定时任务通过 `fetch_slot_quotes` 保留首批有效报价。首批成功但部分股票缺行、时间缺失或仍停留在更早分钟时，在目标分钟第 18 秒起只对这些股票补查一次。距下一分钟不足 12 秒不再发起。整批失败直接报缺口，跨分钟返回、未来报价和同码冲突不计入有效样本。
+  - 同花顺成分快照若整批核验失败，注册中心继续尝试已启用的同花顺开放平台。0823 当日扫描只对缺少有效快照的板块尝试该备源，逐板保留来源。历史日仍仅认同日归档。
   - 涨停次日放量大阴线突破（1～3 板涨停次日放量 ≥2 倍阴线实体跌 ≥3%、总市值 ≤200 亿，40 交易日内首次收盘突破大阴线复权最高价且收阳涨 >5%）由 `scripts/project-python scripts/tools/course_models.py yin-break --date YYYY-MM-DD`（盘中 `--mode live`）及 `backtest yin-break --days 5 --end-date YYYY-MM-DD` 核验（显式 `--save --input-by USER` 才写本地报告，缓存复用 `data/reports/course-models/.cache/yin-day-v1/` 并隔离停牌 `-100%` 占位行，口径见 [突破提醒](docs/shape-review.md)）。
   - [过大阴突破跨日跟踪](docs/yin-break-tracker.md)纯本地跟踪课程模式三标准突破与一字板次日反包变体的五条前复权关键位（阴高、阴实、突低、MA5、MA10）与阶段流转，不推送、不写业务库。看板位于 `data/reports/course-models/yin-break-tracker/index.html`，查询用 `scripts/project-python -B scripts/tools/yin_break_tracker.py status`。
   - 0811 梯量与二波、0823 平台首破本地只读回放：`scripts/project-python -B scripts/tools/course_0811.py --date YYYY-MM-DD --no-push` 与 `scripts/project-python -B scripts/tools/course_0823.py --date YYYY-MM-DD`（仅在长窗缺末日时校验末根并记录 `close_source`，退出码 2 查覆盖与缺口）。

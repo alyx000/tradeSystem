@@ -259,7 +259,7 @@ def _manual_leaders(conn, prior, cutoff, by_code):
 def _theme_groups(raw, prior, cutoff):
     block = raw['theme_launch']
     evidence = block['evidence']
-    if (block['trade_date'] != prior or evidence['membership_source'] != theme_launch.SOURCE
+    if (block['trade_date'] != prior or evidence['membership_source'] not in theme_launch.MEMBER_SOURCES
             or block['membership_date'] != prior):
         raise ValueError('题材成员来源或日期不匹配')
     snapshot = evidence['membership']
@@ -277,7 +277,7 @@ def _theme_groups(raw, prior, cutoff):
             groups.append((theme, members))
         else:
             broad.append(theme['code'])
-    return groups, dict(date=prior, fetched_at=snapshot['fetched_at'], sha256=digest(snapshot),
+    return groups, dict(date=prior, source=evidence['membership_source'], fetched_at=snapshot['fetched_at'], sha256=digest(snapshot),
                         excluded_broad_count=len(broad)), gaps
 
 

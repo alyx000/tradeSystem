@@ -7,10 +7,11 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from statistics import mean
 from time import monotonic
 
-from analyzers.theme_launch import MEMBER_SOURCES, _integer, _members, _number
+from analyzers.theme_launch import HITHINK_SOURCE, MEMBER_SOURCES, _integer, _members, _number
 from analyzers.tracked_theme_members import _stored
 from db.connection import get_readonly_connection
 from services import course_0823_astra as astra
@@ -62,6 +63,21 @@ def top_three(rows, day, minimum):
     return ordered[:3], [r for r in ordered[3:] if r["pct"] == ordered[2]["pct"]]
 
 
+def _backup_members(day, codes):
+    """仅取当日同花顺官方成分。开关与主项目一致。"""
+    import yaml
+    from providers.hithink_provider import HithinkProvider
+
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] / "config.yaml").read_text())
+    options = config.get("providers", {}).get("hithink", {})
+    if not options.get("enabled", True):
+        return None
+    provider = HithinkProvider(options)
+    if provider.initialize():
+        return provider.get_theme_member_snapshot(day, codes)
+    return None
+
+
 def collect_boards(tp, day, raw, live):
     """两个榜独立校验，第三名并列时按代码升序截取，保留边界证据。"""
     groups, gaps, universe = [], [], {}
@@ -98,26 +114,34 @@ def collect_boards(tp, day, raw, live):
     pending = {}
     for group in groups:
         code = group["code"]
-        snap, members = _stored(raw, code, day)
+        snap, members = _stored(raw, code, day, True)
         if members:
-            group.update(members=members, captured=snap["fetched_at"], origin="同日归档")
+            group.update(members=members, captured=snap["fetched_at"], origin="同日归档",
+                         membership_source=snap.get("source"))
         elif live:
             pending[code] = group
-    if pending:
+    for backup in (False, True):
+        if not pending:
+            break
+        if backup and day != shanghai_now().date().isoformat():
+            break
         try:
-            res = tp.get_theme_member_snapshot(day, list(pending))
-            if res.success and res.source in MEMBER_SOURCES:
-                for code, group in pending.items():
+            fetch = _backup_members if backup else tp.get_theme_member_snapshot
+            res = fetch(day, list(pending))
+            if res and res.success and res.source in MEMBER_SOURCES:
+                for code, group in list(pending.items()):
                     try:
                         group.update(
                             members=_members(res.data, code, day),
                             captured=res.data["fetched_at"],
-                            origin=res.source,
+                            origin=res.source, membership_source=res.source,
                         )
+                        del pending[code]
                     except (KeyError, TypeError, ValueError, AttributeError):
                         continue
-        except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError) as exc:
-            gaps.append("板块成分采集异常 " + type(exc).__name__)
+        except Exception:
+            # 未核实的板块逐项列入缺口，不能用旧名单替代。
+            continue
     for group in groups:
         members = group.get("members")
         if not members:
@@ -322,6 +346,7 @@ def scan_close(tp, day, cal, *, live, astra_network=None, before_review=None, ex
         "records": records,
         "hits": hits,
         "source": "Tushare 同花顺资金流榜、同日成分快照、stock_basic、stk_factor_pro 前复权"
+        + ("，含同花顺开放平台成分" if any(g.get("membership_source") == HITHINK_SOURCE for g in groups) else "")
         + (f"，{supplemented} 只末日由同日 daily 与 adj_factor 核实" if supplemented else ""),
         "rules": RULES,
         "expected": len(pool),

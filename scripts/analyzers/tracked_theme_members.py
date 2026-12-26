@@ -247,12 +247,16 @@ def _resolve(term, catalog):
     return matches[0] if len(matches) == 1 else None
 
 
-def _stored(raw, code, day):
+def _stored(raw, code, day, include_source=False):
     """仅回用可重新由完整分页收据还原的名单，含前十既有块。"""
     tracked = raw.get(KEY) or {}
     candidates = []
     if tracked.get("schema") == SCHEMA and tracked.get("trade_date") == day:
-        candidates.append((tracked.get("membership_source"), (tracked.get("snapshots") or {}).get(code)))
+        sources = tracked.get("membership_sources")
+        source = tracked.get("membership_source")
+        if "membership_sources" in tracked:
+            source = sources.get(code) if isinstance(sources, dict) else None
+        candidates.append((source, (tracked.get("snapshots") or {}).get(code)))
     launch = raw.get("theme_launch") or {}
     if launch.get("trade_date") == day:
         ev = launch.get("evidence") or {}
@@ -261,7 +265,10 @@ def _stored(raw, code, day):
         if source in MEMBER_SOURCES:
             try:
                 members = _members(snap, code, day)
-                return {k: snap[k] for k in ("date", "fetched_at")} | {"themes": {code: snap["themes"][code]}}, members
+                receipt = {k: snap[k] for k in ("date", "fetched_at")} | {"themes": {code: snap["themes"][code]}}
+                if include_source:
+                    receipt["source"] = source
+                return receipt, members
             except (ValueError, TypeError, KeyError, AttributeError):
                 continue
     return None, None
@@ -292,7 +299,7 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, archive_root=DEFAULT
     """registry=None 时只读取事实日已有证据，可独立复核；不会写归档或回填历史。"""
     result = dict(schema=SCHEMA, trade_date=day, previous_date=None, status="source_failed",
                   selection=None, membership_source=SOURCE, catalog_source=CATALOG,
-                  catalog=None, snapshots={}, rows=[], gaps=[])
+                  catalog=None, snapshots={}, membership_sources={}, rows=[], gaps=[])
     saved_tracked = {}
     try:
         stamp = now or datetime.now(SHANGHAI)
@@ -368,24 +375,27 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, archive_root=DEFAULT
         prior_raw = _archive(daily_dir, prev) if by_code else {}
         missing = []
         for code in by_code:
-            snap, _ = _stored(raw, code, day)
+            snap, _ = _stored(raw, code, day, True)
             if snap is None:
-                snap, _ = _stored(saved, code, day)
+                snap, _ = _stored(saved, code, day, True)
             if snap is None:
                 missing.append(code)
             else:
+                result["membership_sources"][code] = snap.pop("source")
                 result["snapshots"][code] = snap
         if live:
             for offset in range(0, len(missing), 10):
                 batch = missing[offset:offset + 10]
                 response = registry.call("get_theme_member_snapshot", day, batch)
                 if response.success and response.source in MEMBER_SOURCES and isinstance(response.data, dict):
-                    if not result["snapshots"]:
-                        result["membership_source"] = response.source
                     for code in batch:
                         snap = response.data
+                        result["membership_sources"][code] = response.source
                         result["snapshots"][code] = dict(date=snap.get("date"), fetched_at=snap.get("fetched_at"),
                                                        themes={code: (snap.get("themes") or {}).get(code)})
+        sources = set(result["membership_sources"].values())
+        if sources:
+            result["membership_source"] = next(iter(sources)) if len(sources) == 1 else "mixed"
         for code, name in by_code.items():
             row = dict(code=code, name=name, status="source_failed", count=None, added=None, removed=None,
                        top10_rank=top.get(code) if top is not None else None,

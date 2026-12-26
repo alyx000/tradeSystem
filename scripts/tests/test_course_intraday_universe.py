@@ -113,6 +113,13 @@ def test_membership_source_and_bounds(monkeypatch):
                         {'a': '甲'} if code == 'one' else {i: str(i) for i in range(301)})
     groups, ref, gaps = universe._theme_groups({'theme_launch': snapshot(PRIOR)}, PRIOR, CUTOFF)
     assert [g['code'] for g, _ in groups] == ['one'] and not gaps
+    alternate = snapshot(PRIOR)
+    alternate['evidence']['membership_source'] = universe.theme_launch.HITHINK_SOURCE
+    _, source, _ = universe._theme_groups({'theme_launch': alternate}, PRIOR, CUTOFF)
+    assert source['source'] == universe.theme_launch.HITHINK_SOURCE
+    alternate['evidence']['membership_source'] = 'unverified'
+    with pytest.raises(ValueError):
+        universe._theme_groups({'theme_launch': alternate}, PRIOR, CUTOFF)
     with pytest.raises(ValueError):
         universe._theme_groups({'theme_launch': snapshot(DAY)}, PRIOR, CUTOFF)
 

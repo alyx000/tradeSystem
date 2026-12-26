@@ -96,7 +96,7 @@ class YinHistory:
         self.actor = actor
         self.loaded = {}
         self.audit = {"reused": [], "saved": [], "snapshots": {}, "failures": [], "retries": [], "cache_errors": [],
-                      "suspended_board": [], "close_conflicts": []}
+                      "suspended_board": [], "close_conflicts": [], "factor_rechecks": []}
         self.retry_budget = 12
 
     def path(self, day):
@@ -171,6 +171,8 @@ class YinHistory:
         if not result.success or not result.data or result.source != "tushare:" + key:
             self.audit["failures"].append([day, key, source_failure_kind(result.error)])
             return DataResult(None, "tushare:" + key, error="同日行情缺失或来源不符")
+        if key == "adj_factor" and str(result.note).startswith("复权因子首批重复"):
+            self.audit["factor_rechecks"].append(day)
         return result
 
     def _verify_board(self, day, data, bars):
