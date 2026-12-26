@@ -1138,7 +1138,7 @@ class TushareProvider(DataProvider):
                 "total": total,
                 "advance_ratio": ratio,
             }
-            return DataResult(data=data, source="tushare:daily")
+            return DataResult(data=data, source="tushare:daily", fetched_at=result.fetched_at)
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
@@ -1182,7 +1182,7 @@ class TushareProvider(DataProvider):
                     "amount_billion": round(float(row["amount"]) / 1e5, 2),
                     "change_pct": round(float(row["pct_chg"]), 2),
                 })
-            return DataResult(data=stocks, source=result.source, note=result.note)
+            return DataResult(data=stocks, source=result.source, note=result.note, fetched_at=result.fetched_at)
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
@@ -2815,14 +2815,21 @@ class TushareProvider(DataProvider):
         """分页核验全市场个股当日 OHLC、量额和昨收。"""
         try:
             d = self._date_fmt(date)
-            result = self._market_day_records(
-                "daily", d,
-                fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount,name",
-            )
-            for item in result.data:
-                item.setdefault("code", item.get("ts_code"))
-            logger.info("[market_daily_quotes] %s", result.note)
-            return result
+            fields = "ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount,name"
+
+            def fresh():
+                result = self._market_day_records("daily", d, fields=fields)
+                for item in result.data:
+                    item.setdefault("code", item.get("ts_code"))
+                logger.info("[market_daily_quotes] %s", result.note)
+                return result
+
+            if os.environ.get("TRADE_POST_QUOTES_JOB") and not hasattr(self, "_window_listing_pages"):
+                from .tushare_transport import TushareMirrorClient
+                if type(self.pro) is TushareMirrorClient:
+                    from .post_close_quotes import load_or_fetch
+                    return load_or_fetch(d, fields, fresh)
+            return fresh()
         except Exception as e:
             return DataResult(data=None, source=self.name, error=str(e))
 
@@ -2832,7 +2839,8 @@ class TushareProvider(DataProvider):
         if not result.success:
             return result
         return DataResult([{k: row[k] for k in ("ts_code", "code", "name", "pct_chg") if k in row}
-                           for row in result.data], source=result.source, note=result.note)
+                           for row in result.data], source=result.source, note=result.note,
+                          fetched_at=result.fetched_at)
 
     def get_stock_daily_range(
         self, stock_code: str, start_date: str, end_date: str

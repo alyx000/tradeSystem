@@ -35,4 +35,5 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') earnings-digest start ====="
 # 5. 凭据存在性诊断（${VAR:+set} 只判存在不打值，禁止 echo 真凭据进 /tmp/*.log）
 echo "[env] TUSHARE_TOKEN=${TUSHARE_TOKEN:+set} DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHOOK_SECRET=${DINGTALK_WEBHOOK_SECRET:+set}"
 
+if [ "$#" -eq 0 ]; then export TRADE_POST_QUOTES_JOB=earnings-digest; fi
 exec ./scripts/project-python scripts/main.py earnings-digest daily "$@"

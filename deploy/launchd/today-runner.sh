@@ -56,7 +56,7 @@ run_post_step() {
     fi
 }
 
-run_post_step market scripts/main.py post --date "$trade_date"
+TRADE_POST_QUOTES_JOB=today-post run_post_step market scripts/main.py post --date "$trade_date"
 run_post_step core_minutes scripts/tools/course_core_minutes.py --date "$trade_date" --input-by launchd --retry-previous
 run_post_step opening_auction scripts/tools/course_opening_auction.py --date "$trade_date" --input-by launchd
 run_post_step board_events scripts/tools/course_board_events.py --date "$trade_date" --input-by launchd
