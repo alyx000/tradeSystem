@@ -15,7 +15,7 @@ import type {
 type MarketSelectorSource = Partial<MarketFullData>
 type MarketHistoryAmountRow = Pick<MarketFullData, 'date' | 'total_amount'>
 
-function fmtSignedYi(v: number | null | undefined) {
+export function fmtSignedYi(v: number | null | undefined) {
   if (v == null) return '-'
   const sign = v >= 0 ? '+' : ''
   return `${sign}${v.toFixed(2)}亿`
