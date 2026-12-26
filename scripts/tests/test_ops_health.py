@@ -253,3 +253,52 @@ def test_interleaved_running_batch_cannot_overwrite(service, monkeypatch):
     assert result["attempts"][0]["status"] == "failed"
     with closing(get_readonly_connection(service.db_path)) as c:
         assert not c.execute("SELECT 1 FROM raw_interface_payloads").fetchall()
+
+
+@pytest.mark.parametrize("name", ["adj_factor", "regulatory_suspend"])
+@pytest.mark.parametrize("bad", [
+    {"trade_date": "20261210"}, {"trade_date": None}, {"ts_code": None}, {"ts_code": "invalid"},
+])
+def test_health_rejects_unverified_market_rows_without_repair(service, name, bad):
+    registry = Registry()
+    row = dict(ts_code="600000.SH", trade_date=DAY)
+    if name == "adj_factor":
+        row.update(adj_factor=1)
+    else:
+        row.update(suspend_type="S", suspend_timing=None)
+    registry.rows = [row, {**row, "ts_code": "000001.SZ", **bad}]
+    normal = IngestService(service.db_path, registry)
+    run = normal.execute_interface(name, DAY, triggered_by="system", input_by="test")
+    assert run["status"] == "success"  # 外层回执、条数和哈希都一致。
+    health = normal.health_summary(end_date=DAY, days=1, interface_name=name)["coverage"]
+    assert health["verified"] == 0
+    assert health["issues"][0]["reason"] == "原始回包校验失败"
+    view = ops.overview(DAY, service.db_path)
+    issue = next(i for i in view["coverage"]["issues"] if i["interface"] == name)
+    assert issue["reason"] == "原始回包校验失败" and issue["hold"]
+    assert not ops.verify_attempt(service.db_path, DAY, run["run"])
+    if name == "adj_factor":
+        assert not ops.repair(DAY, "test", service)["attempts"]
+        assert not service.registry.calls
+
+
+@pytest.mark.parametrize("latest_id, expected", [(1, 0), (2, 1)])
+def test_health_uses_last_write_before_payload_id(service, latest_id, expected):
+    # 不同去重键可共存。同键更新保留原 ID，只刷新写入时间。
+    registry = Registry()
+    normal = IngestService(service.db_path, registry)
+    normal.execute_interface("adj_factor", DAY, triggered_by="system", input_by="test")
+    with get_db(service.db_path) as c:
+        c.execute("""INSERT INTO raw_interface_payloads
+            (interface_name,provider,stage,biz_date,target_date,raw_table,dedupe_key,
+             payload_json,payload_hash,row_count,status,params_json,inserted_at)
+            SELECT interface_name,provider,stage,biz_date,target_date,raw_table,'another',
+             payload_json,payload_hash,row_count,status,params_json,'2026-12-11 12:00:00'
+            FROM raw_interface_payloads WHERE interface_name='adj_factor'""")
+        c.execute("""UPDATE raw_interface_payloads SET payload_hash='corrupt',inserted_at=?
+            WHERE interface_name='adj_factor' AND dedupe_key!='another'""",
+                  ("2026-12-11 12:01:00" if latest_id == 1 else "2026-12-11 12:00:00",))
+    coverage = normal.health_summary(end_date=DAY, days=1, interface_name="adj_factor")["coverage"]
+    assert coverage["verified"] == expected
+    if expected == 0:
+        assert coverage["issues"][0]["reason"] == "原始回包校验失败"
