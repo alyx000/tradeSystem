@@ -136,6 +136,38 @@ def test_historical_receipt_hash_duplicates_and_event_dates(tmp_path):
         svc.archive_batch(tmp_path / 'other', DAY, {}, now)
 
 
+def test_archive_batch_consumes_current_macro_flash_without_sending(tmp_path, monkeypatch):
+    from services.macro_flash import service
+
+    monkeypatch.setattr(service, '_now_iso', lambda: dt('20:00:25').isoformat())
+    out = service.run(
+        {'macro_flash': {'keywords': {'货币政策': ['央行']}}}, date_str=DAY,
+        base_dir=tmp_path / 'data/runs/macro-flash', no_push=True,
+        collect_fn=lambda *_: svc.jin10.CollectResult(
+            status='complete', items=[item('PCB芯片订单增长')], raw_count=2, pages=1),
+        push_fn=lambda *_: pytest.fail('归档场景不发送'))
+    assert out.manifest['schema_version'] == 2 and out.manifest['matched_count'] == 0
+    assert out.manifest['push_status'] == 'skipped'
+    receipt, rows = svc.archive_batch(tmp_path, DAY, svc.patterns(TERM), dt('20:05:00'))
+    assert receipt['window_items'] == 1 and len(rows) == 1
+    assert rows[0][0]['raw_item'] == item('PCB芯片订单增长')
+    assert rows[0][1] == dt('20:00:25').isoformat()
+
+
+@pytest.mark.parametrize('versions', [(1, 2), (2, 1), (3, 3), (True, 1), (2.0, 2)])
+def test_archive_batch_rejects_mixed_or_unknown_versions(tmp_path, versions):
+    folder = archive(tmp_path, [item()])
+    raw = json.loads((folder / 'flash_raw.json').read_bytes())
+    m = json.loads((folder / 'manifest.json').read_bytes())
+    m['schema_version'], raw['schema_version'] = versions
+    encoded = json.dumps(raw).encode()
+    m['files']['flash_raw']['sha256'] = svc.sha256(encoded).hexdigest()
+    (folder / 'flash_raw.json').write_bytes(encoded)
+    (folder / 'manifest.json').write_text(json.dumps(m))
+    with pytest.raises(ValueError):
+        svc.archive_batch(tmp_path, DAY, {}, dt('20:05:00'))
+
+
 def test_authoritative_page_metadata_not_media_clock():
     class Response:
         headers = {'Content-Type': 'text/html'}

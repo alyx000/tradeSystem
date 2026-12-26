@@ -19,6 +19,7 @@ import sys
 
 from ._validators import iso_date_regex as _iso_date
 from services.macro_flash import collector, service
+from services.macro_flash.archive import read_verified_raw
 
 
 def _positive_int(value: str) -> int:
@@ -85,6 +86,13 @@ def _show(args: argparse.Namespace) -> None:
     if manifest is None:
         print(f"{date_str} 无 macro-flash 归档。", file=sys.stderr)
         sys.exit(1)
+    if (manifest.get("source_status") == collector.STATUS_COMPLETE
+            and manifest.get("schema_version", 1) != 1):
+        try:
+            read_verified_raw(service.BASE_DIR / date_str, manifest)
+        except (OSError, KeyError, TypeError, ValueError):
+            print("快讯原文与清单无法核对，不展示完整归档。", file=sys.stderr)
+            sys.exit(service.EXIT_CODES["archive_corrupt"])
     if args.json:
         print(json.dumps(manifest, ensure_ascii=False, indent=2))
         return

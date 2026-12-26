@@ -19,8 +19,9 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from services.macro_flash import collector, formatter
+from services.macro_flash import collector, formatter, summary
 from services.macro_flash import filter as flash_filter
+from services.macro_flash.archive import SCHEMA_VERSION, read_verified_file, read_verified_raw
 from utils.post_archive import atomic_text
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,6 @@ logger = logging.getLogger(__name__)
 TZ = ZoneInfo("Asia/Shanghai")
 DEFAULT_LOOKBACK_HOURS = 24
 WINDOW_END_TIME = time(20, 0)  # --date 补跑时窗口终点(工作日盘后档);周日档补跑用 --lookback-hours 调整
-SCHEMA_VERSION = 1
 CANDIDATE_TEXT_LIMIT = 120
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BASE_DIR = REPO_ROOT / "data" / "runs" / "macro-flash"
@@ -107,7 +107,7 @@ def doctor() -> dict:
     try:
         page = collector._fetch_page(requests.Session(), "")
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": formatter.safe_error(exc)}
     sample = page[0] if page else {}
     data = sample.get("data") or {}
     return {
@@ -138,23 +138,22 @@ def run(config: dict, *, date_str: Optional[str] = None,
     digest_path = day_dir / "digest.md"
     title = f"宏观快讯速读 · {run_date}"
 
-    keywords = flash_filter.load_keyword_config(config)
+    if no_push and repush:
+        raise ValueError("--no-push 与 --repush 互斥")
+    if not repush or dry_run:
+        keywords = flash_filter.load_keyword_config(config)
 
     if dry_run:
         # dry-run 是纯预览:必须先于 repush/幂等跳过逻辑返回,不受既有归档影响,
         # 兑现"--dry-run 不写不推,仅打印速读"契约(即使当日已有 complete 归档)。
         result = collect(window_start, window_end)
         candidates = flash_filter.filter_items(result.items, keywords)
-        digest_md = formatter.build_digest_markdown(
-            candidates, window_start=window_start, window_end=window_end,
-            source_status=result.status, raw_count=result.raw_count,
-            topic_order=list(keywords))
+        digest_md, _, _, _ = _render_archive(
+            result, candidates, window_start, window_end, list(keywords), digest_path)
         print(digest_md)
         return RunOutcome(status=result.status,
                           exit_code=EXIT_CODES.get(result.status, 1),
                           digest_md=digest_md)
-
-    existing = read_manifest(run_date, base)
 
     if repush:
         # repush 也是 manifest.json 的写入者,必须与调度 run 互斥同一把 .lock。
@@ -166,7 +165,12 @@ def run(config: dict, *, date_str: Optional[str] = None,
         try:
             with _locked(day_dir):
                 # 持锁后重读最新落地的 manifest 与 digest,避免用锁外旧快照覆盖
-                latest = read_manifest(run_date, base)
+                try:
+                    latest = read_manifest(run_date, base)
+                    if latest is not None and not isinstance(latest, dict):
+                        raise ValueError("无效的快讯归档清单")
+                except (OSError, ValueError):
+                    return RunOutcome(status="archive_corrupt", exit_code=EXIT_CODES["archive_corrupt"])
                 if not latest or not digest_path.exists():
                     print(f"{run_date} 无既有归档,无法 --repush", file=sys.stderr)
                     return RunOutcome(status="repush_missing",
@@ -177,43 +181,16 @@ def run(config: dict, *, date_str: Optional[str] = None,
                           file=sys.stderr)
                     return RunOutcome(status="repush_not_complete",
                                       exit_code=EXIT_CODES["repush_not_complete"], manifest=latest)
-                if not _archive_intact(latest, day_dir):
-                    print(f"{run_date} 归档 sha 校验失败(疑似撕裂写),拒绝 --repush;"
-                          f"请 --force-refresh 重采修复。", file=sys.stderr)
+                try:
+                    raw = _verified_archive(latest, day_dir)
+                    push_md = _archived_push(latest, raw, digest_path)
+                except (OSError, KeyError, TypeError, ValueError):
+                    print(f"{run_date} 归档或推送文本校验失败，拒绝 --repush。", file=sys.stderr)
                     return RunOutcome(status="archive_corrupt",
                                       exit_code=EXIT_CODES["archive_corrupt"], manifest=latest)
-                # 重推与首推同一精选口径(important 每主题限量),且用「归档代」的选择语义:
-                # 主题取 manifest candidates 快照(生成时定格,不用当前词表重筛——词表改过后
-                # 重筛会产出与归档不一致的内容,违反"重推既有"契约);原文按 id 回联 flash_raw
-                # (上方 _archive_intact 已保证与 manifest 同代)。
-                raw_payload = json.loads(
-                    (day_dir / "flash_raw.json").read_text(encoding="utf-8"))
-                raw_by_id = {i.get("id"): i for i in raw_payload.get("items") or []
-                             if isinstance(i, dict)}
-                cands = [flash_filter.FlashCandidate(
-                             item=raw_by_id.get(c.get("id"))
-                                  or {"id": c.get("id"), "time": c.get("time"),
-                                      "important": c.get("important"),
-                                      "data": {"content": c.get("text") or ""}},
-                             topic=c.get("topic"))
-                         for c in latest.get("candidates") or []]
-                push_md = formatter.build_push_digest(
-                    cands,
-                    window_start=datetime.fromisoformat(latest["window_start"]),
-                    window_end=datetime.fromisoformat(latest["window_end"]),
-                    source_status=latest.get("source_status"),
-                    raw_count=latest.get("raw_count", 0),
-                    # 主题顺序优先归档快照;旧 manifest 无该键时从 candidates 按出现序推导
-                    # (不得退回当前词表:主题改名/删除后会静默丢归档主题,codex 门2 第3轮)
-                    topic_order=(latest.get("topic_order")
-                                 or list(dict.fromkeys(
-                                     c.get("topic") for c in latest.get("candidates") or []))),
-                    archive_hint=_rel(digest_path))
-                ok = push(title, push_md)
-                latest["push_status"] = "success" if ok else "failed"
-                latest["pushed_at"] = _now_iso()
+                latest["push_status"], latest["pushed_at"] = _send(push, title, push_md)
                 # 持久化退出码:成功清除可能残留的旧 push_failed=8,失败置 8 让调用方感知
-                latest["exit_code"] = 0 if ok else EXIT_CODES["push_failed"]
+                latest["exit_code"] = 0 if latest["push_status"] == "success" else EXIT_CODES["push_failed"]
                 _atomic_write(manifest_path, _dumps(latest))
                 return RunOutcome(status="repushed", exit_code=latest["exit_code"],
                                   manifest=latest, push_md=push_md)
@@ -222,29 +199,31 @@ def run(config: dict, *, date_str: Optional[str] = None,
                   file=sys.stderr)
             return RunOutcome(status="lock_contention", exit_code=EXIT_CODES["lock_contention"])
 
-    if (existing and existing.get("source_status") == collector.STATUS_COMPLETE
-            and not force_refresh):
-        if _archive_intact(existing, day_dir):
-            print(f"{run_date} 已有 complete 归档,幂等跳过(--force-refresh 重采 / --repush 重推)。")
-            return RunOutcome(status="skipped_existing", exit_code=0, manifest=existing)
-        logger.warning("[macro-flash] %s complete manifest 与归档 sha 不符(疑似撕裂写),重新采集修复",
-                       run_date)
-        # 不 return,继续向下走正式采集重采修复
-
     day_dir.mkdir(parents=True, exist_ok=True)
     try:
         with _locked(day_dir):
+            # 持锁后才做幂等判断，避免另一进程在判断后、取锁前完成归档。
+            if not force_refresh:
+                try:
+                    existing = read_manifest(run_date, base)
+                    if isinstance(existing, dict) and existing.get("source_status") == collector.STATUS_COMPLETE:
+                        _verified_archive(existing, day_dir)
+                        print(f"{run_date} 已有 complete 归档,幂等跳过(--force-refresh 重采 / --repush 重推)。")
+                        return RunOutcome(status="skipped_existing", exit_code=0, manifest=existing)
+                except (OSError, KeyError, TypeError, ValueError):
+                    logger.warning("[macro-flash] %s 归档校验失败，重新采集修复", run_date)
+            push_status, pushed_at = "skipped", None
             try:
                 result = collect(window_start, window_end)
                 candidates = flash_filter.filter_items(result.items, keywords)
-                digest_md = formatter.build_digest_markdown(
-                    candidates, window_start=window_start, window_end=window_end,
-                    source_status=result.status, raw_count=result.raw_count,
-                    topic_order=list(keywords))
+                digest_md, planned_push, coverage, archive_summary = _render_archive(
+                    result, candidates, window_start, window_end, list(keywords), digest_path)
                 raw_payload = _dumps({
                     "schema_version": SCHEMA_VERSION,
+                    "source_status": result.status,
                     "window_start": str(window_start), "window_end": str(window_end),
                     "items": result.items,
+                    "push_digest": planned_push,
                 })
                 manifest = {
                     "schema_version": SCHEMA_VERSION,
@@ -253,10 +232,15 @@ def run(config: dict, *, date_str: Optional[str] = None,
                     "window_end": str(window_end),
                     "lookback_hours": lookback_hours,
                     "source_status": result.status,
-                    "error": result.error,
+                    "error": archive_summary["error"],
                     "raw_count": result.raw_count,
                     "dropped_count": result.dropped_count,
                     "matched_count": len(candidates),
+                    "window_count": len(result.items),
+                    "selected_count": coverage["selected_count"],
+                    "omitted_count": coverage["omitted_count"],
+                    "coverage": coverage,
+                    "summary": archive_summary,
                     "pages": result.pages,
                     "files": {
                         "flash_raw": {"path": "flash_raw.json", "sha256": _sha256(raw_payload)},
@@ -265,27 +249,17 @@ def run(config: dict, *, date_str: Optional[str] = None,
                     "candidates": [_candidate_row(c) for c in candidates],
                     # 生成时定格主题顺序:repush 用归档代语义重建推送,不受后续词表调整影响
                     "topic_order": list(keywords),
-                    "push_status": "skipped",
-                    "pushed_at": None,
                     "generated_at": _now_iso(),
                 }
                 push_md = None
-                if not no_push:
-                    # 推送体用 important 精选(归档 digest.md 恒全量);源失败推降级提示
-                    push_md = (formatter.build_status_push(
-                                   result.status, window_start=window_start,
-                                   window_end=window_end, error=result.error)
-                               if result.status == collector.STATUS_FAILED
-                               else formatter.build_push_digest(
-                                   candidates, window_start=window_start,
-                                   window_end=window_end, source_status=result.status,
-                                   raw_count=result.raw_count, topic_order=list(keywords),
-                                   archive_hint=_rel(digest_path),
-                                   full_digest_md=digest_md))
-                    manifest["push_status"] = "success" if push(title, push_md) else "failed"
-                    manifest["pushed_at"] = _now_iso()
+                if not no_push and planned_push is None:
+                    push_status = "failed"
+                elif not no_push:
+                    push_md = planned_push
+                    push_status, pushed_at = _send(push, title, push_md)
+                manifest.update(push_status=push_status, pushed_at=pushed_at)
                 exit_code = EXIT_CODES.get(result.status, 1)
-                if exit_code == 0 and manifest["push_status"] == "failed":
+                if exit_code == 0 and push_status in ("failed", "unknown"):
                     exit_code = EXIT_CODES["push_failed"]  # 归档成功推送失败:不静默,同日补推走 --repush
                 manifest["exit_code"] = exit_code
                 # 提交点:所有慢速工作(采集+推送)完成后,三个最终文件连续 os.replace 落地
@@ -297,13 +271,18 @@ def run(config: dict, *, date_str: Optional[str] = None,
                 return RunOutcome(status=result.status, exit_code=exit_code,
                                   manifest=manifest, digest_md=digest_md, push_md=push_md)
             except Exception as exc:  # noqa: BLE001 — 编排层意外异常也落 manifest,兑现"唯一 run receipt"
-                logger.exception("[macro-flash] run 意外异常")
+                error = formatter.safe_error(exc)
+                logger.error("[macro-flash] run 异常 %s", type(exc).__name__)
                 err_manifest = {
                     "schema_version": SCHEMA_VERSION, "run_date": run_date,
                     "window_start": str(window_start), "window_end": str(window_end),
                     "lookback_hours": lookback_hours,
-                    "source_status": "run_error", "error": str(exc),
-                    "push_status": "skipped", "pushed_at": None,
+                    "source_status": "run_error", "error": error,
+                    "raw_count": None, "window_count": None, "matched_count": None,
+                    "selected_count": None, "omitted_count": None,
+                    "coverage": {"source_status": "run_error", "error": error,
+                                 "topics": None},
+                    "push_status": push_status, "pushed_at": pushed_at,
                     "exit_code": EXIT_CODES["run_error"], "generated_at": _now_iso(),
                 }
                 _atomic_write(manifest_path, _dumps(err_manifest))
@@ -315,12 +294,45 @@ def run(config: dict, *, date_str: Optional[str] = None,
         return RunOutcome(status="lock_contention", exit_code=EXIT_CODES["lock_contention"])
 
 
+def _render_archive(result, candidates, window_start, window_end, topic_order, digest_path):
+    # 与即将原子归档的 flash_raw.json.items 使用同一个完整快照，绝不传精选列表。
+    archive_summary = summary.build_summary(
+        result.items, source_status=result.status, error=result.error)
+    try:
+        push_md, coverage = formatter.build_push_plan(
+            candidates, window_start=window_start, window_end=window_end,
+            source_status=result.status, raw_count=result.raw_count, window_count=len(result.items),
+            topic_order=topic_order, archive_hint=_rel(digest_path), error=result.error,
+            summary_md=summary.render_summary(archive_summary, compact=True))
+    except formatter.PushBudgetExceeded as exc:
+        # 归档仍然有效。没有生成计划时不能把未计算的数量写成 0。
+        push_md = None
+        coverage = {"raw_count": result.raw_count, "window_count": len(result.items),
+                    "matched_count": len(candidates), "selected_count": None, "omitted_count": None,
+                    "topics": None, "source_status": result.status, "error": archive_summary["error"],
+                    "plan_error": str(exc)}
+    digest_md = formatter.build_digest_markdown(
+        candidates, window_start=window_start, window_end=window_end,
+        source_status=result.status, raw_count=result.raw_count, topic_order=topic_order)
+    digest_md += "\n" + summary.render_summary(archive_summary)
+    return digest_md, push_md, coverage, archive_summary
+
+
 def _candidate_row(cand) -> dict:
     data = cand.item.get("data") or {}
     text = (data.get("title") or data.get("content") or "")[:CANDIDATE_TEXT_LIMIT]
     return {"id": cand.item.get("id"), "time": cand.item.get("time"),
             "topic": cand.topic, "important": bool(cand.item.get("important")),
             "text": text}
+
+
+def _send(push, title, body):
+    try:
+        status = "success" if push(title, body) else "failed"
+    except Exception as exc:
+        logger.error("[macro-flash] 发送未取得回执 %s", type(exc).__name__)
+        status = "unknown"
+    return status, _now_iso()
 
 
 def _push_dingtalk(title: str, content: str) -> bool:
@@ -347,17 +359,38 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _archive_intact(manifest: Optional[dict], day_dir: Path) -> bool:
-    """校验归档文件 sha256 与 manifest 记录一致(检出撕裂写:manifest 与内容文件不属同一代)。"""
-    files = (manifest or {}).get("files") or {}
-    for key, default_name in (("flash_raw", "flash_raw.json"), ("digest", "digest.md")):
-        rec = files.get(key) or {}
-        path = day_dir / rec.get("path", default_name)
-        if not path.exists():
-            return False
-        if _sha256(path.read_text(encoding="utf-8")) != rec.get("sha256"):
-            return False
-    return True
+def _verified_archive(manifest: dict, day_dir: Path) -> dict:
+    read_verified_file(day_dir, manifest, "digest", "digest.md")
+    return read_verified_raw(day_dir, manifest)
+
+
+def _archived_push(manifest: dict, raw: dict, digest_path: Path) -> str:
+    """v2 只重放校验过的同代文本，只有 v1 使用归档主题重建。"""
+    if raw["schema_version"] == 2:
+        text = raw["push_digest"]
+        if (not isinstance(text, str) or not text.strip()
+                or len(text.encode("utf-8")) > formatter.PUSH_BODY_MAX_BYTES):
+            raise ValueError("推送快照无效或超限")
+        return text
+
+    items = raw["items"]
+    raw_by_id = {row["id"]: row for row in items}
+    candidates = [flash_filter.FlashCandidate(item=raw_by_id[c["id"]], topic=c["topic"])
+                  for c in manifest["candidates"]]
+    if len(candidates) != manifest["matched_count"]:
+        raise ValueError("旧版归档候选数不符")
+    archived_summary = summary.build_summary(
+        items, source_status=manifest["source_status"], error=manifest.get("error"))
+    push_md, coverage = formatter.build_push_plan(
+        candidates, window_start=datetime.fromisoformat(manifest["window_start"]),
+        window_end=datetime.fromisoformat(manifest["window_end"]),
+        source_status=manifest["source_status"], raw_count=manifest["raw_count"],
+        window_count=len(items), topic_order=manifest.get("topic_order") or [],
+        archive_hint=_rel(digest_path), error=manifest.get("error"),
+        summary_md=summary.render_summary(archived_summary, compact=True))
+    manifest.update(coverage=coverage, summary=archived_summary, window_count=len(items),
+                    selected_count=coverage["selected_count"], omitted_count=coverage["omitted_count"])
+    return push_md
 
 
 def _rel(path: Path) -> str:

@@ -22,6 +22,8 @@ make today-close # 跑今天的收盘后主流程
 
 完整 Agent 协作约束、自动化时窗与写入护栏见 [AGENTS.md](AGENTS.md) 与 [Skills 依赖索引](.agents/skills/INDEX.md)。
 
+[宏观快讯](.agents/skills/market-tasks/references/ingestion-and-feeds.md#宏观快讯速读macro-flash)只做本地归档。归档分别记录采集、命中和计划展示数量，保留窗口内全部已取得快讯的分类证据。实际发送状态单独见 `push_status`。
+
 ## 按角色上手
 
 ### 开发者

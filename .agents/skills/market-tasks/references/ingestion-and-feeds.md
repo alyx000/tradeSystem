@@ -62,9 +62,13 @@ scripts/project-python scripts/main.py macro-flash run --date YYYY-MM-DD --no-pu
 
 可选 `--lookback-hours` 控制回看，`--dry-run` 预览。`--repush` 需要明确发送授权。
 
-调度：独立 launchd `com.alyx.tradesystem.macro-flash`（交易日盘后 20:00 回溯 24h + 周日 22:00 回溯 54h 覆盖周末，供进周日复盘），不进 `main.py schedule`；节假日照常归档，无交易日门禁。窗口时间语义 Asia/Shanghai。
+独立 launchd `com.alyx.tradesystem.macro-flash` 按上海时间周一至周五 20:00 回溯 24 小时，周日 22:00 回溯 54 小时。节假日照常归档，未接入 `main.py schedule`。工作日后续的题材催化任务从同一天通过校验的 `flash_raw.json.items` 读取原文。
 
-失败语义：`source_failed`（源不可达）/ `partial_window_truncated`（推送预算截断）/ `pagination_stalled`（翻页停滞）/ `schema_drift`（字段漂移）/ `push_failed`（归档成功但推送失败，`--repush` 补推）/ `run_error`（编排层意外异常）各有独立退出码；同日已 `complete` 归档默认幂等跳过（`--force-refresh` 覆盖重采）；`show` 仅在归档状态为 `complete` 且 `digest.md` sha256 与 manifest 记录一致时展示正文，否则只给状态与错误提示。
+v2 清单的 `coverage` 区分翻页返回总数、窗口内去重数、命中数与各主题预算裁剪后的计划展示数和省略数。`important` 每主题最多 8 条，其他要闻最多 3 条，无重要条目时回退全量，再按 18,000 字节整主题截断。即使禁推也保留计划，`selected_count` 不含归纳引用。计划无法生成时数量为 `null`，保留本地归档。实际发送看 `push_status`。获准重推时 v2 仅用同代校验通过的封存文本，v1 根据当时的主题和原文重建。
+
+`summary` 扫描本次窗口内取得的所有去重原文，记录宏观、产业和明确标注证券代码的来源证据。分类可重叠，不能据此认定产业趋势或核心地位。没有命中证据标 `missing-data`，未接入的研报和趋势来源标 `not_collected`。采集不完整时保留原状态。
+
+`source_failed` 表示源不可达，`partial_window_truncated` 表示采集预算耗尽时尚未覆盖完整窗口，`pagination_stalled` 表示翻页停滞，`schema_drift` 表示字段漂移。`push_failed` 和 `run_error` 分别表示发送失败和编排异常。未取得发送回执时 `push_status` 为 `unknown`，不得自动重发。同日完整归档通过校验后默认跳过。`show` 仅在状态为 `complete` 且正文哈希与清单记录一致时展示正文。v2 声明完整时还要核对原文、采集状态和覆盖统计，校验失败时两种展示方式都返回退出码 9。
 
 ## 盘前早报（morning-brief）
 

@@ -18,6 +18,7 @@ from services.board_break_intraday.data import TZ, calendar, digest
 from services.handwritten_review import load_entry_before
 from services.intraday_summary.state import atomic_write_text
 from services.macro_flash import collector as jin10
+from services.macro_flash.archive import read_verified_raw
 
 SCHEMA = 'theme-catalysts-v1'
 SLOTS = tuple(range(572, 683, 10)) + tuple(range(782, 893, 10))
@@ -226,31 +227,19 @@ def archive_batch(root, day, terms, now):
     relative = 'data/runs/macro-flash/' + day
     directory = root / relative
     manifest = json.loads((directory / 'manifest.json').read_bytes())
-    encoded = (directory / 'flash_raw.json').read_bytes()
-    sha = sha256(encoded).hexdigest()
-    source = manifest['files']['flash_raw']
-    raw = json.loads(encoded)
-    if (manifest['run_date'] != day or manifest['schema_version'] != 1 or raw['schema_version'] != 1
-            or source != {'path': 'flash_raw.json', 'sha256': sha}
-            or any(manifest[k] != raw[k] for k in ('window_start', 'window_end'))):
-        raise ValueError('宏观快讯归档哈希、窗口或事实日不符')
+    raw = read_verified_raw(directory, manifest)
+    sha = manifest['files']['flash_raw']['sha256']
     known = stamp(manifest['generated_at'])
     start, end = [datetime.fromisoformat(raw[k]).replace(tzinfo=TZ) for k in ('window_start', 'window_end')]
-    if not (start < end and end.date().isoformat() == day and end <= known <= now
-            and isinstance(raw['items'], list)):
-        raise ValueError('宏观快讯窗口、留存时间或条目列表不符')
+    if not end <= known <= now:
+        raise ValueError('宏观快讯窗口或留存时间不符')
     receipt = dict(kind='archive', source=relative+'/flash_raw.json', raw_sha256=sha,
                    manifest=relative+'/manifest.json', archive_generated_at=known.isoformat(),
                    source_status=manifest['source_status'], window_start=start.isoformat(), window_end=end.isoformat(),
                    pages=manifest['pages'], raw_count=manifest['raw_count'], dropped_count=manifest['dropped_count'],
                    window_items=len(raw['items']))
     rows = []
-    ids = set()
     for item in raw['items']:
-        ts = jin10._parse_item(item)
-        if (ts is None or str(item['id']) in ids or not start <= ts.replace(tzinfo=TZ) <= end):
-            raise ValueError('宏观快讯归档存在非法、重复或窗口外条目')
-        ids.add(str(item['id']))
         version = match_item(item, terms, day)
         if version:
             rows.append((version, known.isoformat()))
