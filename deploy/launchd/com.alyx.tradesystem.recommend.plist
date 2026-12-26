@@ -2,16 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key>
-    <string>com.alyx.tradesystem.recommend-daily</string>
-
+    <key>Label</key><string>com.alyx.tradesystem.recommend</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/alyx/tradeSystem/deploy/launchd/recommend-runner.sh</string>
-        <string>daily</string>
+        <string>/Users/alyx/tradeSystem/scripts/project-python</string>
+        <string>-I</string>
+        <string>-B</string>
+        <string>/Users/alyx/tradeSystem/deploy/launchd/report_slot.py</string>
+        <string>recommend</string>
     </array>
-
-    <!-- 工作日 07:10（Weekday: 1=周一, ..., 5=周五） -->
+    <!-- 本机日历按上海时区部署。唤醒迟到超过窗口不补发。 -->
     <key>StartCalendarInterval</key>
     <array>
         <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>7</integer><key>Minute</key><integer>10</integer></dict>
@@ -19,14 +19,11 @@
         <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>7</integer><key>Minute</key><integer>10</integer></dict>
         <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>7</integer><key>Minute</key><integer>10</integer></dict>
         <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>7</integer><key>Minute</key><integer>10</integer></dict>
+        <dict><key>Weekday</key><integer>0</integer><key>Hour</key><integer>20</integer><key>Minute</key><integer>0</integer></dict>
     </array>
-
-    <key>StandardOutPath</key>
-    <string>/tmp/tradesystem-recommend-daily.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/tradesystem-recommend-daily.log</string>
-
-    <key>RunAtLoad</key>
-    <false/>
+    <key>StandardOutPath</key><string>/tmp/tradesystem-recommend.log</string>
+    <key>StandardErrorPath</key><string>/tmp/tradesystem-recommend.log</string>
+    <key>RunAtLoad</key><false/>
+    <key>KeepAlive</key><false/>
 </dict>
 </plist>

@@ -80,12 +80,16 @@ class TestPlist:
             data["Label"]
             == "com.alyx.tradesystem.monthly-pattern-monitor"
         )
-        assert data["ProgramArguments"] == [str(PRODUCTION_RUNNER)]
+        assert data["ProgramArguments"][-2:] == [
+            str(PRODUCTION_RUNNER.with_name("report_slot.py")), "monthly-pattern-monitor"
+        ]
 
-    def test_timezone_independent_tick(self):
+    def test_one_weekday_slot(self):
         data = self._load()
-        assert data["StartInterval"] == 900
-        assert "StartCalendarInterval" not in data
+        assert "StartInterval" not in data
+        assert data["StartCalendarInterval"] == [
+            {"Weekday": weekday, "Hour": 19, "Minute": 10} for weekday in range(1, 6)
+        ]
 
     def test_no_run_at_load_or_keep_alive(self):
         data = self._load()

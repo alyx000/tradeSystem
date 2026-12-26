@@ -1,6 +1,6 @@
 #!/bin/bash
 # 交易认知沉淀定时汇总入口（launchd 调用）。window 作为 $1 传入（recent3d|weekly|monthly）。
-# 由 com.alyx.tradesystem.cognition-digest-{recent3d,weekly,monthly}.plist 触发。
+# 由 cognition-digest 服务经 report_slot.py 选择周期。
 # 跑 main.py cognition-digest <window>：只读认知三表 → 热度+共识+新增 → Antigravity 建议 → 推钉钉。
 set -e
 

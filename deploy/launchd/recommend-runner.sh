@@ -2,7 +2,7 @@
 # 行业推荐定时入口（launchd 调用）
 # 用法：recommend-runner.sh daily|weekly
 #
-# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.recommend-*.plist 触发。
+# 由 recommend 服务经 report_slot.py 选择日报或周报。
 # 加载 ~/.config/tradeSystem.env 取钉钉 webhook 凭据，调 main.py recommend。
 
 set -e
