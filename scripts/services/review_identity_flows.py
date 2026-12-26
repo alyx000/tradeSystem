@@ -188,7 +188,6 @@ def sector_limit_counts(raw, manifest, report_date, *, classification_date=None)
         previous = manifest['prev_as_of']
         if manifest.get('trade_dates', [])[-2:] != [previous, report_date]:
             raise ValueError('板块统计日期非相邻开放日')
-        day = report_date.replace('-', '')
         classification_date = classification_date or report_date
         classification_day = classification_date.replace('-', '')
         _identity_names(raw, classification_day, classification_date)

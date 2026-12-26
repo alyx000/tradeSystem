@@ -5,8 +5,7 @@
 1. 只读访问本地 SQLite（`mode=ro`），绝不写业务库、不触及 TZZB 实盘流水与持仓明细。
 2. 所有输出单元格严格通过隐私敏感词门禁；写入前强制核验云端表格 `shared=false` 且未在回收站。
 3. 缺失值保持空字符串 `""`，绝不补零；批量写入采用 `--value-input RAW`，保留股票代码前导零并防公式注入。
-4. 行业拥挤度历史分位严格截至当行日期计算，杜绝未来函数。
-5. 专为 Google Sheets + Looker Studio 跨端可视化设计，支持 `--dry-run` 本地演练与 CSV 导出预览。
+4. 专为 Google Sheets + Looker Studio 跨端可视化设计，支持 `--dry-run` 本地演练与 CSV 导出预览。
 
 运行示例（仓库根目录）：
   # 本地演练（零云端写入）
@@ -21,7 +20,6 @@
 from __future__ import annotations
 
 import argparse
-import bisect
 import csv
 import hashlib
 import json
@@ -47,7 +45,6 @@ TZ_SHANGHAI = timezone(timedelta(hours=8))
 
 TAB_DASHBOARD = "06_可视化总览"
 TAB_MARKET = "01_大盘情绪日度"
-TAB_CROWDING = "02_行业拥挤度_L1"
 TAB_NEW_HIGH = "03_新高行业分布"
 TAB_CHART_DATA = "07_图表源数据"
 
@@ -383,141 +380,6 @@ def _build_market_tab(conn: sqlite3.Connection, *, limit_days: int) -> TabPayloa
         rows = rows[:limit_days]
 
     return TabPayload(name=TAB_MARKET, headers=headers, rows=rows)
-
-
-def _extract_share_pct(item: dict[str, Any], market_total_billion: Any) -> float | None:
-    raw_share = item.get("share_pct")
-    if raw_share is not None and raw_share != "":
-        try:
-            val = float(raw_share)
-            if val == val:
-                return val
-        except (TypeError, ValueError):
-            pass
-    amt = item.get("amount_billion")
-    if amt is not None and market_total_billion is not None:
-        try:
-            amt_f = float(amt)
-            mkt_f = float(market_total_billion)
-            if mkt_f > 0 and amt_f >= 0:
-                return amt_f / mkt_f * 100.0
-        except (TypeError, ValueError):
-            pass
-    return None
-
-
-def _crowding_regime(pct_rank: float | None) -> str:
-    if pct_rank is None:
-        return ""
-    if pct_rank >= 90.0:
-        return "过热(≥90%)"
-    if pct_rank >= 75.0:
-        return "偏高(75-90%)"
-    if pct_rank <= 25.0:
-        return "低拥挤(≤25%)"
-    return "正常区间"
-
-
-def _build_crowding_tab(conn: sqlite3.Connection, *, sector_days: int) -> TabPayload:
-    headers = [
-        "日期",
-        "行业代码",
-        "行业名称",
-        "成交额(亿)",
-        "全市场占比(%)",
-        "历史拥挤度分位(%)",
-        "5日占比变化(pp)",
-        "拥挤状态",
-        "历史样本天数",
-    ]
-    if not _table_exists(conn, "sector_crowding_daily"):
-        return TabPayload(name=TAB_CROWDING, headers=headers, rows=[])
-
-    # 按日期升序全量扫描，确保每行历史分位严格截至当行日期（零未来函数）。
-    all_rows = conn.execute(
-        "SELECT date, market_total_billion, sectors_json FROM sector_crowding_daily ORDER BY date ASC"
-    ).fetchall()
-    if not all_rows:
-        return TabPayload(name=TAB_CROWDING, headers=headers, rows=[])
-
-    all_dates = [str(r["date"]) for r in all_rows if r["date"]]
-    if sector_days > 0 and len(all_dates) > sector_days:
-        target_dates = set(all_dates[-sector_days:])
-    else:
-        target_dates = set(all_dates)
-
-    sorted_shares: dict[str, list[float]] = defaultdict(list)
-    recent_shares: dict[str, list[float]] = defaultdict(list)
-    output_rows: list[list[Any]] = []
-
-    for r in all_rows:
-        d = _str_or_blank(r["date"])
-        if not d:
-            continue
-        mkt_total = r["market_total_billion"]
-        sectors = _parse_json_safe(r["sectors_json"])
-        if not isinstance(sectors, list):
-            continue
-
-        day_records: list[list[Any]] = []
-        for item in sectors:
-            if not isinstance(item, dict) or item.get("level") != "L1":
-                continue
-            code = _str_or_blank(item.get("code"))
-            name = _str_or_blank(item.get("name"))
-            if not code or not name:
-                continue
-
-            share = _extract_share_pct(item, mkt_total)
-            hist_sorted = sorted_shares[code]
-            hist_recent = recent_shares[code]
-
-            pct_rank: float | None = None
-            delta_5d: Any = ""
-            sample_count = len(hist_sorted)
-
-            if share is not None:
-                bisect.insort(hist_sorted, share)
-                sample_count = len(hist_sorted)
-                # 百分位 = 截至当日（含当日）<= 当日占比的样本比例
-                le_count = bisect.bisect_right(hist_sorted, share)
-                pct_rank = round(le_count / sample_count * 100.0, 2)
-
-                if len(hist_recent) >= 5:
-                    delta_5d = round(share - hist_recent[-5], 2)
-                hist_recent.append(share)
-                if len(hist_recent) > 10:
-                    del hist_recent[:-10]
-
-            if d in target_dates:
-                day_records.append(
-                    [
-                        d,
-                        code,
-                        name,
-                        _num_or_blank(item.get("amount_billion"), digits=2),
-                        round(share, 2) if share is not None else "",
-                        pct_rank if pct_rank is not None else "",
-                        delta_5d,
-                        _crowding_regime(pct_rank),
-                        sample_count if sample_count > 0 else "",
-                    ]
-                )
-
-        if day_records:
-            # 当日按全市场占比降序排列
-            day_records.sort(
-                key=lambda row: float(row[4]) if row[4] != "" else -1.0,
-                reverse=True,
-            )
-            output_rows.extend(day_records)
-
-    # 最终按日期降序，同日保持占比降序
-    output_rows.sort(
-        key=lambda row: (row[0], float(row[4]) if row[4] != "" else -1.0),
-        reverse=True,
-    )
-    return TabPayload(name=TAB_CROWDING, headers=headers, rows=output_rows)
 
 
 def _build_new_high_tab(conn: sqlite3.Connection, *, sector_days: int) -> TabPayload:

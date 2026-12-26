@@ -3438,7 +3438,6 @@ class TestEnrichMarketRow:
         from api.routes.review import (
             _build_review_signals,
             _build_sector_projection_candidates,
-            _take_core_projection_candidates,
         )
 
         rhythm_rows = [
@@ -3458,18 +3457,21 @@ class TestEnrichMarketRow:
                 sector_signals=_build_review_signals(market).get("sectors"),
             )
 
+        def take_core(rows):
+            return [item["sector_key"] for item in rows if item.get("candidate_tier") == "core"][:6]
+
         forward = build(rhythm_rows)
         reverse = build(list(reversed(rhythm_rows)))
         expected = [f"industry:板块{index}" for index in range(6)]
 
-        assert [item["sector_key"] for item in _take_core_projection_candidates(forward)] == expected
-        assert [item["sector_key"] for item in _take_core_projection_candidates(reverse)] == expected
+        assert take_core(forward) == expected
+        assert take_core(reverse) == expected
 
         mixed = build([
             {"name": "唯一核心", "phase": "启动", "confidence": "高", "change_today": 1.0},
             {"name": "观察项", "phase": "观察", "confidence": "低", "change_today": 0.5},
         ])
-        assert [item["sector_key"] for item in _take_core_projection_candidates(mixed)] == [
+        assert take_core(mixed) == [
             "industry:唯一核心",
         ]
 

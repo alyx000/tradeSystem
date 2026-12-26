@@ -35,7 +35,6 @@ def main() -> int:
         print("未设置 TUSHARE_TOKEN，无法探测。请配置 scripts/.env")
         return 1
 
-    import pandas as pd
     import tushare as ts
     import tushare.pro.client as client
 

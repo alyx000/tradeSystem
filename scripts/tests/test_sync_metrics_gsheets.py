@@ -287,11 +287,10 @@ def test_build_all_tabs_structure_and_missing_not_zero(tmp_path: Path) -> None:
     # 极简晴雨表模式：仅输出 06_可视化总览 + 07_图表源数据 两个受控分页
     assert list(by_name.keys()) == [mod.TAB_DASHBOARD, mod.TAB_CHART_DATA]
 
-    # 直接核验底层大盘与拥挤度提取器（缺失值不补零、无未来函数）
+    # 直接核验底层大盘提取器（缺失值不补零）
     conn = mod._open_readonly_db(db_path)
     try:
         mkt = mod._build_market_tab(conn, limit_days=0)
-        crowd = mod._build_crowding_tab(conn, sector_days=60)
     finally:
         conn.close()
 
@@ -308,14 +307,6 @@ def test_build_all_tabs_structure_and_missing_not_zero(tmp_path: Path) -> None:
     assert row_18[26] == 2.45
     assert row_17[15] == ""  # premium_30cm 为 None -> ""
     assert row_17[23] == 6.0
-
-    # 行业拥挤度：只取 L1，历史分位严格截至当行日期（防未来函数），支持 share_pct=None 回退
-    assert len(crowd.rows) == 3
-    crowd_by_date = {r[0]: r for r in crowd.rows}
-    assert crowd_by_date["2026-12-16"][4] == 10.0
-    assert crowd_by_date["2026-12-16"][5] == 100.0
-    assert crowd_by_date["2026-12-17"][5] == 50.0
-    assert crowd_by_date["2026-12-18"][7] == "过热(≥90%)"
 
     # 图表源数据（23 列 A..W 紧凑排布）：时间升序（左旧→右新），含连板/跌停与880005涨跌家数区块
     cd = by_name[mod.TAB_CHART_DATA]

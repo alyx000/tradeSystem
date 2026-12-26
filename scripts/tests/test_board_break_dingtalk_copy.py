@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from services.board_break_intraday import copy_check, dingtalk_copy, final_copy
+from services.board_break_intraday import copy_check, final_copy
+from services.board_break_intraday.data import digest
 
 
 FACTS = {
@@ -76,10 +77,10 @@ def test_generation_passes_facts_and_uses_unmodified_markdown(monkeypatch):
         return BODY
 
     monkeypatch.setattr(final_copy.astra_api, 'generate', generate)
-    pages, audit = dingtalk_copy.generate(dict(date=FACTS['日期']), 30)
-    assert pages == ['### 断板反包 PK · 2026-12-10 · 14:50 尾盘\n\n' + BODY]
+    pages, audit = final_copy.generate(dict(date=FACTS['日期']), 30)
+    assert pages == [BODY]
     assert audit['status'] == 'complete'
-    assert audit['body_sha256'] == dingtalk_copy.digest(pages)
+    assert audit['body_sha256'] == digest(pages)
 
 
 @pytest.mark.parametrize('draft', [

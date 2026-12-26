@@ -1211,17 +1211,6 @@ def _build_sector_projection_candidates(
     return rows
 
 
-def _take_core_projection_candidates(
-    candidates: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """取确定性排序后的 core 候选，供后续评分层直接消费。"""
-    return [
-        candidate
-        for candidate in candidates
-        if candidate.get("candidate_tier") == "core"
-    ][:6]
-
-
 @router.get("/{date}")
 def get_review(date: str, conn: sqlite3.Connection = Depends(get_db_conn)):
     date = _validate_date(date)

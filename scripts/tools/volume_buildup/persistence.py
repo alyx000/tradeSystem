@@ -185,7 +185,7 @@ def relocate_links(text, original_dir, new_dir):
 
 
 def prepare(run, r, input_by):
-    from .enrich import sha, dump, atomic
+    from .enrich import sha, atomic
     source=run/'cache/daily.pkl'
     assert r['source_sha256'][str(source)]==sha(source)
     daily=pd.read_pickle(source)
