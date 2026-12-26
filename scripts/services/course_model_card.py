@@ -111,154 +111,253 @@ def _yin_close_reference(row):
     return f"{_yin_reference(row)}  \n  {price}｜{volume}  \n  {amount_text}｜{mv_text}"
 
 
+SLOT_NAMES = {"0935": "早盘复核", "1400": "午后复核", "1450": "尾盘扫描", "2015": "盘后扫描"}
+MODEL_NAMES = {
+    "macd-cyq": "MACD＋筹码涨停",
+    "macd-cyq-intraday": "前日涨停池 · 盘中状态",
+    "yin-break": "涨停次日放量大阴线突破",
+    "amp-20cm": "20cm 高振幅",
+}
+
+
+def _coverage(report):
+    summary = report.get("summary", {})
+    total = summary.get("candidate_count")
+    done = summary.get("evaluated_count")
+    return f"核验 {done}/{total}" if total and done is not None else ""
+
+
+def _prior_coverage(parent, prev):
+    if parent and parent.get("trade_date") == prev and (coverage := _coverage(parent)):
+        return f"{prev} {coverage}"
+    return f"基准日 {prev}"
+
+
+def _headline(reports):
+    """按已确认的结果计数。缺口、空名单与取数失败分开。"""
+    facts = []
+    for key, r in reports.items():
+        if r["status"] == "source_failed":
+            continue
+        if key == "yin-break":
+            if r.get("breakouts"):
+                label = "收盘突破" if r.get("mode") == "post" else "盘中突破"
+                facts.append(f"{label} {len(r['breakouts'])} 只")
+            if r.get("variants"):
+                facts.append(f"反包 {len(r['variants'])} 只")
+            watch = sum(bool(x.get("prev_was_one_word")) for x in r.get("new_entries", []))
+            if watch:
+                facts.append(f"反包观察 {watch} 只")
+        elif key == "macd-cyq-intraday":
+            if r.get("items"):
+                facts.append(f"前日池复核 {len(r['items'])} 只")
+        elif key == "macd-cyq" and r.get("hits"):
+            label = "MACD 双突破" if r.get("params", {}).get("first_wave") else "MACD＋筹码"
+            facts.append(f"{label} {len(r['hits'])} 只")
+    return " · ".join(facts)
+
+
+def _row_text(row, detail, reference):
+    heading = "**" + stock(row) + "**"
+    if "cyq" in row and row.get("close") is not None:
+        heading += f" · 收盘 {row['close']:.2f} 元"
+    elif (reference is _yin_reference or "bucket_label" in row) and row.get("price") is not None:
+        heading += f" · 现价 {row['price']:.2f} 元"
+    parts = [heading]
+    if detail:
+        parts.append(detail(row))
+    if row.get("comparison_gap"):
+        parts.append("前日涨停价与今日行情昨收不可比")
+    if reference:
+        parts.append(reference(row).replace("  \n  ", "  \n"))
+    # 先列事实，再单独一行给出已归档的模型意见。
+    facts = shape_review.detail({k: v for k, v in row.items() if k != "review"}, compact=True)
+    if facts:
+        if "prior_high_cross_count" in row:
+            facts = facts.split("｜", 1)[0]
+            if row["prior_high_cross_count"]:
+                facts += f"｜此前 {row['prior_high_cross_count']} 日盘中越线、收盘未过"
+        parts.append(facts)
+    if opinion := shape_review.label(row):
+        parts.append(opinion)
+    return "  \n".join(parts)
+
+
+def _gap_notes(report):
+    s = report.get("summary", {})
+    notes = []
+    for key, label in (("insufficient", "样本不足"), ("errors", "取数异常"), ("stale_or_missing", "行情缺失或过期")):
+        rows = report.get(key) or []
+        if not rows:
+            continue
+        names = []
+        for row in rows[:3]:
+            if not isinstance(row, dict) or not re.fullmatch(r"[0-9]{6}\.(SZ|SH|BJ)", str(row.get("ts_code", ""))):
+                continue
+            name = stock(row).strip()
+            if key == "insufficient" and row.get("missing_open_dates"):
+                name += f" 缺 {len(row['missing_open_dates'])} 根日线"
+            names.append(name)
+        count = f"共 {len(rows)} 只" if len(rows) > len(names) else ""
+        notes.append(" · ".join(x for x in (label, "、".join(names), count) if x))
+    if s.get("stale_or_missing_count") and not report.get("stale_or_missing"):
+        notes.append(f"行情缺失或过期 {s['stale_or_missing_count']} 只")
+    if s.get("source_error_count"):
+        if any(isinstance(item, (list, tuple)) and len(item) >= 2 and item[0] == report.get("trade_date")
+               and item[1] == "adj_factor" for item in (report.get("history_audit") or {}).get("failures", [])):
+            notes.append("当日复权因子未核实，无法确认突破和回踩")
+        notes.append(f"来源缺口 {s['source_error_count']} 项")
+    return notes
+
+
 def render(day, slot, reports, parent=None, *, sample=False, replay_section=False):
-    title = (
-        "【历史回放】" if sample else ""
-    ) + f"涨停形态扫描 · {day} {slot[:2]}:{slot[2:]}"
+    clock = f"{slot[:2]}:{slot[2:]}"
+    title = ("【历史回放】" if sample else "") + f"涨停形态扫描 · {day} {clock}"
     lines = ["### " + title]
     if replay_section:
-        lines = [f"### {slot[:2]}:{slot[2:]} · 历史回放"]
+        lines = [f"### {clock} · 历史回放"]
     elif sample:
         lines.append("历史样卡 · 截至 14:50，每只核验 230 根分钟线。本次仅回放 20cm 高振幅。")
-    elif slot != "2015":
-        lines.append("盘中快照 · 未收盘")
+    else:
+        lines = [f"### {clock} {SLOT_NAMES[slot]}", f"{day} · 涨停形态扫描" + (" · 未收盘" if slot != "2015" else "")]
     if parent and parent.get("origin") == "initial_rebuild":
-        lines.append(
-            f"首次启用 · {parent['trade_date']} 基准按原始口径重算，"
-            f"核验 {parent['summary']['evaluated_count']}/{parent['summary']['candidate_count']}"
-        )
+        lines.append(f"首次启用 · {parent['trade_date']} 基准按原始口径重算，{_coverage(parent)}")
     combos = combinations(reports, parent)
+    for key, report in reports.items():
+        if report["status"] != "source_failed":
+            continue
+        reason = "行情或基础数据缺失"
+        if report.get("gap") == "历史池或行情超时":
+            reason = "历史池或行情超时"
+        elif key == "macd-cyq-intraday":
+            reason = "前日候选池或当日行情未核实"
+        lines.append(f"**{MODEL_NAMES[key]} · 未核实**  \n{reason}，本次无法判断。")
+    if headline := _headline(reports):
+        lines.append(f"**{headline}**")
 
-    def group(label, rows, detail=None, *, incomplete=False, reference=None):
+    def group(label, rows, detail=None, reference=None):
         if not rows:
-            lines.append(f"- {label} · " + ("未核全" if incomplete else "无"))
             return
-        lines.append(f"**{label} · {len(rows)} 只**")
-        for r in rows[:6]:
-            lines.append("- " + stock(r) + ("  " + detail(r) if detail else ""))
-            if reference:
-                lines[-1] += "  \n  " + reference(r)
-            if evidence := shape_review.detail(r, compact=True):
-                lines[-1] += ("  \n  " if reference else "｜") + evidence
+        if label:
+            lines.append("**" + label + "**")
+        lines.extend(_row_text(r, detail, reference) for r in rows[:6])
         if len(rows) > 6:
-            lines.append(f"- 另 {len(rows) - 6} 只见本地报告")
+            lines.append(f"另 {len(rows) - 6} 只见本地报告")
 
     for model, report in reports.items():
-        name = {
-            "macd-cyq": "MACD＋筹码涨停",
-            "macd-cyq-intraday": "前日涨停池复核",
-            "yin-break": "涨停次日放量大阴线突破",
-            "amp-20cm": "20cm 高振幅",
-        }[model]
-        status, summary = report["status"], report.get("summary", {})
-        if status == "source_failed":
-            lines.append(
-                f"**{name} · 未核实**  " + report.get("gap", "行情或基础数据缺失")
-            )
+        if report["status"] == "source_failed":
             continue
-        partial = status == "partial"
-        header = f"#### [事实] {name}"
-        if "evaluated_count" in summary:
-            header += (
-                f" · 核验 {summary['evaluated_count']}/{summary['candidate_count']}"
-            )
+        partial = report["status"] == "partial"
+        summary = report.get("summary", {})
+        header = [MODEL_NAMES[model]]
+        if model == "amp-20cm" and report["hits"]:
+            header.append(f"命中 {len(report['hits'])} 只")
+        if coverage := _coverage(report):
+            header.append(coverage)
         if partial:
-            header += " · 部分覆盖"
-        lines.append(header)
-        if report.get("astra"):
-            lines.append(shape_review.summary(report))
+            header.append("未核全")
+        lines.append("#### " + " · ".join(header))
+        notes = _gap_notes(report)
         if model == "amp-20cm":
-            lines.append(
-                f"{report['prev_trade_date']} 非一字涨停，次日振幅大于 8%，涨跌幅高于 −5% 且不超过 +3%。"
-            )
-            if not sample:
-                if "①" in combos:
-                    group(
-                        "组合① 前日符合 MACD＋筹码涨停且今日涨跌幅在 ±3% 内",
-                        combos["①"],
-                        incomplete=partial or parent["status"] == "partial",
-                    )
-                    if parent["status"] == "partial":
-                        lines.append("前日 MACD＋筹码涨停仅部分覆盖")
+            def amp_line(r):
+                line = f"{r['pct_chg']:+.2f}%｜{r['price']:.2f} 元｜振幅 {r['amplitude_pct']:.2f}%"
+                if sample:
+                    line += f"  \n昨收 {r['pre_close']:.2f}，区间 {r['low']:.2f}–{r['high']:.2f}"
+                return line
+
+            group("", report["hits"], amp_line)
+            if not report["hits"]:
+                excluded = len((report.get("selection_risk") or {}).get("excluded") or {})
+                if partial:
+                    lines.append("高振幅筛选未核全")
+                elif not summary.get("candidate_count") and excluded:
+                    lines.append(f"风险过滤 {excluded} 只，筛选后无候选。")
+                elif not summary.get("candidate_count"):
+                    lines.append("筛选后无候选。")
                 else:
-                    lines.append("组合① 未计算，缺可用的前日 MACD＋筹码涨停归档")
-            group(
-                "符合条件",
-                report["hits"],
-                lambda r: (
-                    f"{r['price']:.2f} 元  {r['pct_chg']:+.2f}%  振幅 {r['amplitude_pct']:.2f}%"
-                    + (
-                        f"  ｜  昨收 {r['pre_close']:.2f}，区间 {r['low']:.2f}–{r['high']:.2f}"
-                        if sample
-                        else ""
-                    )
-                ),
-                incomplete=partial,
-            )
+                    lines.append("已核验，暂无符合条件的股票。")
+            prev = report["prev_trade_date"]
+            if not sample:
+                if "①" not in combos:
+                    notes.append("组合① 未计算，缺可用的前日 MACD＋筹码涨停归档")
+                else:
+                    uncertain = partial or parent["status"] == "partial"
+                    names = "、".join(stock(r) for r in combos["①"][:6])
+                    if len(combos["①"]) > 6:
+                        names += f" 等 {len(combos['①'])} 只"
+                    outcome = names or ("未核全" if uncertain else "无")
+                    lines.append(f"**组合① · {outcome}**  \n条件为前日 MACD＋筹码达标，今日涨跌幅在 ±3% 内。")
+                    if parent["status"] == "partial":
+                        notes.append(f"前日池仅覆盖部分股票 · {_prior_coverage(parent, prev)}")
+            notes.append(f"{prev} 非一字涨停，今日振幅 >8%，涨跌幅 >−5% 且 ≤+3%。")
         elif model == "macd-cyq":
-            wave = report.get("params", {}).get("first_wave")
-            if wave:
-                lines.append("收盘价突破前 60 日最高价，DIF 零上创 60 日新高。前 20 根日 K 两项均未突破。")
-            group(
-                "双突破、均线和筹码均符合" if wave else "三项同时满足",
-                report["hits"],
-                lambda r: (
-                    f"{board_count(r.get('limit_times'))}  筹码获利 {r['cyq']['profit_ratio_pct']:.1f}%"
-                ),
-                incomplete=partial,
-            )
+            group("", report["hits"], lambda r: (
+                f"{board_count(r.get('limit_times'))}｜筹码获利 {r['cyq']['profit_ratio_pct']:.1f}%"
+            ))
+            if not report["hits"]:
+                lines.append("已核验样本无命中，仍有缺口。" if partial and summary.get("evaluated_count")
+                             else "名单未核全" if partial else "暂无符合条件的股票。")
+            if report.get("params", {}).get("first_wave"):
+                notes.append("收盘突破前 60 日最高价，DIF 零上创 60 日新高。前 20 根日 K 两项均未突破。")
         elif model == "macd-cyq-intraday":
-            lines.append(
-                "基准日 "
-                + report["prev_trade_date"]
-                + (" · 前日池未核全" if summary.get("prev_pool_partial") else "")
-            )
-            group(
-                "盘中状态",
-                report["items"],
-                lambda r: f"前日 {board_count(r.get('prev_limit_times'))}  {r['pct_chg']:+.2f}%  {r['bucket_label']}",
-                incomplete=partial,
-            )
+            prev = report["prev_trade_date"]
+            excluded = len((report.get("selection_risk") or {}).get("excluded") or {})
+            group("", report["items"], lambda r: (
+                f"前日 {board_count(r.get('prev_limit_times'))}｜{r['pct_chg']:+.2f}%｜{r['bucket_label']}"
+            ))
+            if excluded:
+                notes.append(f"今日风险过滤 {excluded} 只")
+            if not report["items"]:
+                if summary.get("candidate_count"):
+                    lines.append("跟踪标的未取得有效行情。")
+                elif excluded:
+                    lines.append("今日过滤后没有可跟踪标的。")
+                elif summary.get("prev_pool_partial"):
+                    lines.append("前日已核验的股票中，没有可跟踪标的。")
+                elif not partial:
+                    lines.append("本次没有可跟踪标的。")
+            gaps = sum(bool(r.get("comparison_gap")) for r in report["items"])
+            if gaps and len(report["items"]) > 6:
+                notes.append(f"共 {gaps} 只昨收不可比")
+            coverage = _prior_coverage(parent, prev)
+            if summary.get("prev_pool_partial") and report["items"]:
+                coverage += " · 前日池未核全"
+            notes.append(coverage)
         else:
+            post = report.get("mode") == "post"
+            group(breakout_label(report), report["breakouts"],
+                  lambda row: _breakout_headline(row, report), _yin_close_reference if post else _yin_reference)
+            group("一字板后反包形态", report["variants"], lambda r: f"{r['pct_chg']:+.2f}%")
             if "②" in combos:
-                unknown = breakout_gap(report)
-                group(
-                    "组合② 缩量涨停突破后回踩十字星",
-                    combos["②"],
-                    lambda r: "突破日 " + r["breakout_date"],
-                    incomplete=partial or unknown,
-                )
-                if unknown:
-                    lines.append("部分突破日量能或涨停状态待核")
-                group(
-                    "前日一字涨停，今天收大阴线，明天看能否反包",
-                    [r for r in report["new_entries"] if r["prev_was_one_word"]],
-                    lambda r: f"今日大阴线高点 {r['yin_high']:.2f} 元",
-                    incomplete=partial,
-                )
-            group(
-                breakout_label(report),
-                report["breakouts"],
-                lambda r, source=report: _breakout_headline(r, source),
-                incomplete=partial,
-                reference=_yin_close_reference if report.get("mode") == "post" else _yin_reference,
-            )
-            group(
-                "一字板后反包形态",
-                report["variants"],
-                lambda r: f"{r['pct_chg']:+.2f}%",
-                incomplete=partial,
-            )
-            if partial:
-                lines.append(
-                    f"来源缺口 {summary['source_error_count']} 项，缺失或过期行情 {summary['stale_or_missing_count']} 只"
-                )
+                group("组合② · 缩量涨停突破后回踩十字星", combos["②"], lambda r: "突破日 " + r["breakout_date"])
+                if not combos["②"]:
+                    notes.append("组合② 回踩十字星 · " + ("未核全" if partial or breakout_gap(report) else "无"))
+                elif breakout_gap(report):
+                    notes.append("组合② 未核全，部分突破日量能或涨停状态待核")
+                group("次日反包观察 · 前日一字涨停，今日收大阴线",
+                      [r for r in report["new_entries"] if r["prev_was_one_word"]],
+                      lambda r: f"今日大阴线高点 {r['yin_high']:.2f} 元")
+            if not report["breakouts"] and not report["variants"]:
+                if not partial:
+                    lines.append("未发现符合条件的突破或反包。")
+                elif not notes:
+                    lines.append("数据不足，无法判断突破或反包。")
+            if post and "active_pool_count" in summary and "new_entry_count" in summary:
+                pool, added = summary["active_pool_count"], summary["new_entry_count"]
+                pool_text = "观察池待核" if partial and not pool else f"观察池 {pool} 只"
+                added_text = "今日新增待核" if partial and not added else f"今日新增 {added} 只"
+                prefix = "仅列已核实部分 · " if partial and (pool or added) else ""
+                notes.append(f"{prefix}{pool_text} · {added_text}")
+        review = report.get("astra") or {}
+        if review.get("candidates"):
+            if review["confirmed"] == review["candidates"] == review["completed"]:
+                notes.append(f"[判断] GPT-6.3 Astra 复核通过 {review['confirmed']}/{review['candidates']} 只")
+            else:
+                notes.append(shape_review.summary(report))
+        if notes:
+            lines.append("> " + "  \n> ".join(notes))
     if not replay_section:
-        lines.append(
-            "> 数据源 · Tushare"
-            + ("、新浪" if slot != "2015" else "")
-            + " ｜ 仅作形态记录"
-        )
+        lines.append("> 数据源 · Tushare" + ("、新浪" if slot != "2015" else "") + " ｜ 仅作形态记录")
     return title, "\n\n".join(lines)
 
 
