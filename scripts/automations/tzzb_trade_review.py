@@ -8,7 +8,6 @@ from datetime import date, datetime, timedelta
 from html import escape
 import json
 import math
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -27,9 +26,7 @@ from automations._tzzb_mcp import (  # noqa: E402
     DESKTOP_CODEX,
     QUERY_TIMEOUT,
     account_arguments as _account_arguments,
-    codex_rpc as _codex_rpc,
     connect_tzzb_mcp,
-    parse_tool_payload as _payload,
 )
 BEGIN = "<!-- tzzb-trade-review:start -->"
 END = "<!-- tzzb-trade-review:end -->"
