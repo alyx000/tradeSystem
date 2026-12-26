@@ -19,6 +19,7 @@ from services.monthly_pattern import (
 )
 from services.monthly_pattern.models import MonthlyBar
 from services.volume_concentration import repo as concentration_repo
+from utils.realtime_quote import shanghai_now
 
 
 STRATEGIES = (
@@ -552,7 +553,7 @@ def _financial_views(
 
 
 def _is_historical_scan(scan_date: str) -> bool:
-    return date_type.fromisoformat(scan_date) < date_type.today()
+    return date_type.fromisoformat(scan_date) < shanghai_now().date()
 
 
 def _industry_context(

@@ -5,7 +5,8 @@ import hashlib
 import json
 import math
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo
 
 
 def _dump(value) -> str:
@@ -866,33 +867,33 @@ def save_financial_snapshots(
 
     上游修订可能沿用原公告日。若来源没有独立修订公开日，修订版只能从本机
     首次观测日开始用于 as-of，不能覆盖或回灌到更早的历史日期。
+    观测日按上海时间划分。仅给日期时取当日最后一微秒，入库统一存 UTC。
     """
     if not rows:
         return
-    observation_time = observed_at
-    if observation_time is None:
-        observation_time = (
-            f"{observed_date}T23:59:59.999999"
-            if observed_date
-            else datetime.now().astimezone().isoformat(timespec="microseconds")
-        )
+    shanghai = ZoneInfo("Asia/Shanghai")
     try:
-        parsed_observation = datetime.fromisoformat(
-            observation_time.replace("Z", "+00:00")
-        )
-    except (TypeError, ValueError) as exc:
-        raise ValueError("observed_at 必须为 ISO-8601 datetime") from exc
-    observation_day = observed_date or parsed_observation.date().isoformat()
-    try:
-        parsed_day = date.fromisoformat(observation_day)
+        parsed_day = date.fromisoformat(observed_date) if observed_date is not None else None
     except (TypeError, ValueError) as exc:
         raise ValueError("observed_date 必须为 YYYY-MM-DD") from exc
-    if observed_date and parsed_observation.date() != parsed_day:
+    if observed_at is None:
+        parsed_observation = (datetime.combine(parsed_day, time.max, shanghai)
+                              if parsed_day else datetime.now(shanghai))
+    else:
+        try:
+            day_only = date.fromisoformat(observed_at)
+        except (TypeError, ValueError):
+            try:
+                stamp = datetime.fromisoformat(observed_at)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("observed_at 必须为 ISO-8601 datetime") from exc
+            parsed_observation = (stamp.astimezone(shanghai) if stamp.tzinfo
+                                  else stamp.replace(tzinfo=shanghai))
+        else:
+            parsed_observation = datetime.combine(day_only, time.max, shanghai)
+    if parsed_day and parsed_observation.date() != parsed_day:
         raise ValueError("observed_at 与 observed_date 日期不一致")
-    if parsed_observation.tzinfo is None:
-        parsed_observation = parsed_observation.replace(
-            tzinfo=datetime.now().astimezone().tzinfo
-        )
+    observation_day = parsed_observation.date().isoformat()
     observation_time = (
         parsed_observation.astimezone(timezone.utc)
         .isoformat(timespec="microseconds")

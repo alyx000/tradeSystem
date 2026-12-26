@@ -112,6 +112,7 @@ def test_save_derived_facts_alias_forwards_keyword_only_first_run_id(monkeypatch
         "scripts.cli.research_digest",
         "scripts.services.monthly_pattern.financials",
         "scripts.services.monthly_pattern.market",
+        "scripts.services.monthly_pattern.repository",
         "scripts.services.monthly_pattern.valuation",
     ),
 )

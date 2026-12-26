@@ -429,6 +429,42 @@ def test_financial_snapshot_keeps_distinct_announcement_revisions() -> None:
     assert loaded[-1]["fina_indicator"]["roe_waa"] == 18.0
 
 
+@pytest.mark.parametrize(
+    "observed_date,observed_at,stored",
+    [
+        ("2026-05-10", None, "2026-05-10T15:59:59.999999Z"),
+        (None, "2026-05-10", "2026-05-10T15:59:59.999999Z"),
+        ("2026-05-10", "2026-05-10T00:00:00", "2026-05-09T16:00:00.000000Z"),
+        ("2026-05-10", "2026-05-09T16:00:00Z", "2026-05-09T16:00:00.000000Z"),
+        (None, "2026-05-09T23:00:00+02:00", "2026-05-09T21:00:00.000000Z"),
+    ],
+)
+def test_financial_observation_uses_shanghai_market_day(observed_date, observed_at, stored):
+    conn = _conn()
+    row = {
+        "ts_code": "600000.SH",
+        "report_period": "2025-12-31",
+        "financial_ann_date": "2026-03-28",
+        "fina_indicator": {"roe_waa": 9.0, "update_flag": "1"},
+    }
+    repository.save_financial_snapshots(conn, [row], observed_date=observed_date, observed_at=observed_at)
+    assert not repository.load_financial_snapshots(conn, as_of_date="2026-05-09")
+    result, = repository.load_financial_snapshots(conn, as_of_date="2026-05-10")
+    assert result["version_observed_at"] == stored
+    assert result["version_visible_date"] == "2026-05-10"
+
+
+def test_financial_observation_rejects_previous_market_day_before_writing():
+    conn = _conn()
+    with pytest.raises(ValueError, match="日期不一致"):
+        repository.save_financial_snapshots(
+            conn, [{"ts_code": "600000.SH", "report_period": "2025-12-31",
+                    "financial_ann_date": "2026-03-28"}],
+            observed_date="2026-05-09", observed_at="2026-05-09T16:00:00Z",
+        )
+    assert not repository.load_financial_snapshots(conn, as_of_date="2026-05-10")
+
+
 def test_same_announcement_revision_is_append_only_and_not_visible_before_observed() -> None:
     conn = _conn()
     original = {

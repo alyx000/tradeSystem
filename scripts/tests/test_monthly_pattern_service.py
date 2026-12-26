@@ -4,7 +4,7 @@ import calendar
 import hashlib
 import json
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +12,13 @@ import pytest
 from db.schema import init_schema
 from services.monthly_pattern import pool, repository, service
 from services.volume_concentration import repo as concentration_repo
+
+
+def test_historical_scan_rolls_over_at_shanghai_midnight(monkeypatch):
+    midnight = datetime.fromisoformat("2026-05-10T00:00:00+08:00")
+    monkeypatch.setattr(service, "shanghai_now", lambda: midnight)
+    assert service._is_historical_scan("2026-05-09")
+    assert not service._is_historical_scan("2026-05-10")
 
 
 class _R:
