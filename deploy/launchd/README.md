@@ -37,8 +37,7 @@
 - `recommend-runner.sh` — 包装脚本：cd 仓库根 → source 项目 env → 调 `python3 main.py recommend`
 - `calendar-sync-runner.sh` — 包装脚本：每天预取未来 14 日宏观事件，原子更新 `tracking/calendar_auto.yaml` 并幂等同步 `calendar_events`
 - `com.alyx.tradesystem.calendar-sync.plist` — 每天 06:30 触发，早于 07:00 盘前任务；未来 7 日覆盖不足时非零退出并写 `/tmp/tradesystem-calendar-sync.log`
-- `com.alyx.tradesystem.recommend-daily.plist` — 工作日 07:10 触发（行业日报）
-- `com.alyx.tradesystem.recommend-weekly.plist` — 周日 20:00 触发（行业周报）
+- `com.alyx.tradesystem.recommend.plist` — 工作日 07:10 日报，周日 20:00 周报
 - `volume-watch-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉) → 调 `python3 main.py volume-watch daily --input-by launchd`
 - `com.alyx.tradesystem.volume-watch.plist` — 工作日 21:00 触发（成交额 Top20 板块集中度日报；非交易日无数据自动跳过）
 - `string-yang-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 调 `python3 main.py string-yang daily`
@@ -48,10 +47,7 @@
 - `com.alyx.tradesystem.today-post.plist` — 工作日 20:00 触发（盘后报告，含钉钉推送）
 - `research-digest-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 判断 A 股交易日/交易日前一天 → 调 JS workflow
 - `com.alyx.tradesystem.research-digest.plist` — 每天 22:00 触发（runner 仅在 A 股交易日或 A 股交易日前一天继续执行；研报速读：A股研报评级[巨潮] + 美股 yfinance 评级 → Top3）
-- `cognition-digest-runner.sh` — 包装脚本（参数化，window 作为 `$1` 透传）：cd 仓库根 → source `scripts/.env` + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 调 `python3 main.py cognition-digest <window>`
-- `com.alyx.tradesystem.cognition-digest-recent3d.plist` — 每交易日 18:30 触发（认知沉淀近 3 日汇总；日志 `/tmp/tradesystem-cognition-digest.log`）
-- `com.alyx.tradesystem.cognition-digest-weekly.plist` — 周日 20:00 触发（认知沉淀周汇总；同一日志 `/tmp/tradesystem-cognition-digest.log`）
-- `com.alyx.tradesystem.cognition-digest-monthly.plist` — 每月 1 号 09:00 触发（认知沉淀月汇总；同一日志 `/tmp/tradesystem-cognition-digest.log`）
+- `com.alyx.tradesystem.cognition-digest.plist` — 工作日 18:30 近三日汇总、周日 20:00 周报、每月 1 日 09:00 月报
 - `board-break-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 调 `python3 main.py board-break daily`
 - `com.alyx.tradesystem.board-break.plist` — 工作日 21:20 触发（断板反包盘后扫描：昨日连板≥2 断板→八维度加权打分+LLM两两PK→双排序观察清单；日志 `/tmp/tradesystem-board-break.log`）
 - `sector-crowding-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉,仅手动 `--push` 场景需要) → 调 `python3 main.py sector-crowding daily`
@@ -65,7 +61,7 @@
 - `monthly-pattern-runner.sh` — 包装脚本：设置 PATH、cd 仓库根、source `scripts/.env` + `~/.config/tradeSystem.env`、打印脱敏环境诊断 → 调 `/usr/bin/python3 scripts/main.py monthly-pattern daily --input-by launchd`
 - `com.alyx.tradesystem.monthly-pattern.plist` — 每月 2 日 23:10 单次触发（只使用带 certified 覆盖收据的完成月前复权月线 + 公告日 as-of 财务，维护三策略观察池；休眠错过可接受；日志 `/tmp/tradesystem-monthly-pattern.log`）
 - `monthly-pattern-monitor-runner.sh` — 包装脚本：source 行情/钉钉 env → 调 `/usr/bin/python3 scripts/main.py monthly-pattern monitor-daily`
-- `com.alyx.tradesystem.monthly-pattern-monitor.plist` — 每 15 分钟轻量 tick，runner 仅在上海工作日 19:10（含）至 19:25（不含）执行一次重任务（月线种子日频动态 5 月线 + 日/周 MACD 变化监控；不受 Mac 本机时区切换影响；日志 `/tmp/tradesystem-monthly-pattern-monitor.log`）
+- `com.alyx.tradesystem.monthly-pattern-monitor.plist` — 工作日 19:10 定点唤醒，上海 19:25 前放行，日志见 `/tmp/tradesystem-monthly-pattern-monitor.log`
 - `morning-brief-runner.sh` — 包装脚本：cd 仓库根 → source `~/.config/tradeSystem.env`(钉钉；TUSHARE_TOKEN 由 `scripts/.env` 在 Python 侧加载) → 调 `python3 main.py morning-brief daily`
 - `com.alyx.tradesystem.morning-brief.plist` — 工作日 08:00 触发（盘前早报：隔夜行情+海外/国内要闻[金十]；非交易日 CLI 内守卫跳过；日志 `/tmp/tradesystem-morning-brief.log`；Sleep policy: 错过可接受——可手动 `morning-brief daily` 补跑）
 - 在实际运行目录执行 `python3 scripts/main.py intraday-monitor status` 可读取当前有效期内的阈值规则。每条列出最近成功计算时间和当时采用的行情时间；失败批次不会刷新这两个时间。缺证据显示“未核验”。`--all` 包含配置内已过期和尚未开始的规则，`--json` 提供结构化结果。
@@ -89,41 +85,15 @@ launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.calendar-sync.plist
 launchctl list | grep tradesystem.calendar-sync
 ```
 
-## 安装（一次性）
+## 行业推荐、交易认知与月线日监控的定时入口
 
-```bash
-# 1. 包装脚本可执行
-chmod +x deploy/launchd/recommend-runner.sh
+三个独立服务分别为 `recommend`、`cognition-digest` 和 `monthly-pattern-monitor`，标签前缀为 `com.alyx.tradesystem.`。每个服务的 plist 通过项目解释器调用 `report_slot.py`，再按上海时间调用原 runner。每个时点从计划分钟起放行 15 分钟。月初同时遇到周日或工作日时，早晚两期分别运行。休眠错过窗口不补发。系统日历按本机时区唤醒，启动前核对上海时区。主机时区偏移不一致时退出码为 2，可能漏跑，不能按另一个周期发送。
 
-# 2. 复制 plist 到用户级 LaunchAgents
-cp deploy/launchd/com.alyx.tradesystem.recommend-*.plist ~/Library/LaunchAgents/
+1. 备份运行文件及已安装 plist，确认原服务空闲。先卸载并移出旧的行业日、周报和认知三期共五个 plist，卸载旧月线日监控。保留备份，不并行加载新旧入口。
+2. 同步三个 runner、调度脚本和三个同名 plist。对每个 plist 执行 `plutil -lint` 后复制到 `~/Library/LaunchAgents/`，用 `launchctl bootstrap "gui/$(id -u)" <plist路径>` 加载。比对 `launchctl print` 的参数、全部日历时点，并确认旧标签已卸载。切换失败先卸载新入口，再恢复备份和原加载状态。
+3. 窗口外仅核验跳过。下次正常触发后检查 `/tmp/tradesystem-<服务名>.log`、原业务产物和发送回执。`data/runs/report-slots/<服务名>/` 按上海日期和周期原子登记启动及退出码，不能证明送达。失败也保留记录，不自动重发。
 
-# 3. 加载到 launchd
-launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.recommend-daily.plist
-launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.recommend-weekly.plist
-
-# 4. 验证已加载
-launchctl list | grep tradesystem
-```
-
-## 触发立即测试（不等到 07:10）
-
-```bash
-launchctl start com.alyx.tradesystem.recommend-daily
-launchctl start com.alyx.tradesystem.recommend-weekly
-
-# 看日志
-tail -f /tmp/tradesystem-recommend-daily.log
-tail -f /tmp/tradesystem-recommend-weekly.log
-```
-
-## 卸载
-
-```bash
-launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.recommend-daily.plist
-launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.recommend-weekly.plist
-rm ~/Library/LaunchAgents/com.alyx.tradesystem.recommend-*.plist
-```
+韭研公社、QQ 课程归档仍由原 Codex 任务分别管理，计划每天 20:25、20:35 唤醒，保留原日历和来源边界，不增加 launchd 服务。
 
 ## 今日盘前/盘后定时（工作日 07:00 / 20:00）
 
@@ -158,7 +128,7 @@ launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.today-post.plist
 rm ~/Library/LaunchAgents/com.alyx.tradesystem.today-{pre,post}.plist
 ```
 
-**时段冲突说明**：与 `recommend-daily`（07:10）间隔 10 分钟；与 `recommend-weekly`（周日 20:00）不撞工作日。SQLite 用 WAL，10 分钟通常够 pre 跑完；若观察到 `/tmp/tradesystem-today-pre.log` 出现 `database is locked` / `SQLITE_BUSY`，把 today-pre 改为 06:55（提前 5 分钟）即可。
+**时段冲突说明**：与 `recommend daily`（07:10）间隔 10 分钟；与 `recommend weekly`（周日 20:00）不撞工作日。SQLite 用 WAL，10 分钟通常够 pre 跑完；若观察到 `/tmp/tradesystem-today-pre.log` 出现 `database is locked` / `SQLITE_BUSY`，把 today-pre 改为 06:55（提前 5 分钟）即可。
 
 **盘前不可错过 → 必须配套唤醒**：
 
@@ -178,7 +148,7 @@ sudo pmset repeat cancel
 
 ## 排障
 
-- 日志：`/tmp/tradesystem-recommend-*.log`、`/tmp/tradesystem-today-{pre,post}.log`
+- 日志：`/tmp/tradesystem-recommend.log`、`/tmp/tradesystem-today-{pre,post}.log`
 - 立即重载：`launchctl unload ... && launchctl load ...`
 - 看 launchd 自身是否报错：`log show --predicate 'process == "launchd"' --info --last 1h | grep tradesystem`
 - 钉钉凭据未注入：`today-runner.sh` 在 log 头打 `[env] DINGTALK_WEBHOOK_TOKEN=set DINGTALK_WEBHOOK_SECRET=set`；若任一为空 → 检查 `~/.config/tradeSystem.env` 路径、权限、行尾 CRLF
@@ -400,39 +370,15 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.monthly-pattern.plist
 
 只有同一完成月的两次 `complete` 快照才比较个股状态。`partial/blocked` 只产生运行健康事件且不推进股票基线；健康指纹包含所有导致 partial 的缺口股票身份与原因（含 `insufficient_history`），等量换票也不会静默。首次完整运行只初始化基线，完成月翻页只报 rollover 并重建基线，避免把整批种子变化误报为进出。动态 5 月线收复/失守、日/周 MACD 双线零上与零上运行、日线重回和日周共振等状态变化才进入通知候选。事件先原子写入 pending，钉钉成功后才记 sent；失败保留下次按事件流 at-least-once 重试。显式 `--date` 默认是零写入预览且永不推送；只有同时带 `--no-push` 才保存、推进本地基线并明确抑制本轮新通知；`--dry-run` 同样不写任何文件。
 
-安装与真实验证：
+安装与回滚见上方三个服务的定时入口。先检查项目解释器、`report_slot.py` 和原 runner 的执行权限。仅在窗口外且服务空闲时验证跳过，不强制重启，不用历史写入验证部署。
 
 ```bash
-chmod +x deploy/launchd/monthly-pattern-monitor-runner.sh
 plutil -lint deploy/launchd/com.alyx.tradesystem.monthly-pattern-monitor.plist
 bash -n deploy/launchd/monthly-pattern-monitor-runner.sh
-
-# 历史完整日只建初始基线，不推送
-python3 scripts/main.py monthly-pattern monitor-daily \
-  --date 2026-07-24 --no-push --json
-
-cp deploy/launchd/com.alyx.tradesystem.monthly-pattern-monitor.plist \
-  ~/Library/LaunchAgents/
-launchctl bootstrap "gui/$(id -u)" \
-  ~/Library/LaunchAgents/com.alyx.tradesystem.monthly-pattern-monitor.plist
-
-# 必须真触发；当前不在上海 19:10-19:25 窗口时 runner 应轻量 skip、退出 0
-launchctl kickstart -k \
-  "gui/$(id -u)/com.alyx.tradesystem.monthly-pattern-monitor"
-launchctl print \
-  "gui/$(id -u)/com.alyx.tradesystem.monthly-pattern-monitor"
-tail -100 /tmp/tradesystem-monthly-pattern-monitor.log
+launchctl print "gui/$(id -u)/com.alyx.tradesystem.monthly-pattern-monitor"
 ```
 
-卸载：
-
-```bash
-launchctl bootout \
-  "gui/$(id -u)/com.alyx.tradesystem.monthly-pattern-monitor"
-rm ~/Library/LaunchAgents/com.alyx.tradesystem.monthly-pattern-monitor.plist
-```
-
-**时段**：plist 用 `StartInterval=900` 做无时区 tick，runner 用 `TZ=Asia/Shanghai` 只放行 19:10（含）至 19:25（不含）窗口内的一次调用；因此 Mac 切换本机时区不会把任务漂移到上海次日。该窗口距 18:30 cognition-digest 至少 40 分钟、距 20:00 today-post 至少 35 分钟，避开 21:00 后的密集派生任务。休眠错过可接受；下次完整运行会与最近完整基线比较，未发送 pending 继续重试。该任务不写 SQLite 七表、月线池、关注池、TradeDraft 或 TradePlan，不进 `main.py schedule` / APScheduler。
+**时段**：工作日 19:10 本机日历唤醒，按上述上海时窗去重。该窗口距 18:30 cognition-digest 至少 40 分钟、距 20:00 today-post 至少 35 分钟，避开 21:00 后的密集派生任务。休眠错过可接受；下次完整运行会与最近完整基线比较，未发送 pending 继续重试。该任务不写 SQLite 七表、月线池、关注池、TradeDraft 或 TradePlan，不进 `main.py schedule` / APScheduler。
 
 ## 研报速读（已迁移到 Codex 自动化）
 
@@ -449,40 +395,7 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.research-digest.plist
 
 ## 交易认知沉淀汇总（recent3d 工作日 18:30 / weekly 周日 20:00 / monthly 每月1号 09:00）
 
-参数化 runner（window 作为 `$1` 透传）+ 3 个 plist 各自触发一个窗口。只读认知三表 → 热度 + 共识 +
-新增 → Antigravity 建议 → 推钉钉。三个任务共用同一 runner、同一 `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY)
-与合并日志 `/tmp/tradesystem-cognition-digest.log`；非交易日 / 窗口内无认知数据时任务内自动标注，不报错、不冒充。
-
-```bash
-# 1. 包装脚本可执行
-chmod +x deploy/launchd/cognition-digest-runner.sh
-
-# 2. 复制 plist（3 个一起拷）
-cp deploy/launchd/com.alyx.tradesystem.cognition-digest-*.plist ~/Library/LaunchAgents/
-
-# 3. 加载
-launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.cognition-digest-recent3d.plist
-launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.cognition-digest-weekly.plist
-launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.cognition-digest-monthly.plist
-
-# 4. 验证
-launchctl list | grep tradesystem.cognition-digest
-
-# 5. 真触发立即测试（先 dry-run 验产物再真推；非交易日仅验 launchd 链路 + 凭据注入）
-launchctl start com.alyx.tradesystem.cognition-digest-weekly
-tail -f /tmp/tradesystem-cognition-digest.log   # 看 [env] DINGTALK/ANTIGRAVITY =set + 运行结果
-```
-
-卸载：
-
-```bash
-launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.cognition-digest-recent3d.plist
-launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.cognition-digest-weekly.plist
-launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.cognition-digest-monthly.plist
-rm ~/Library/LaunchAgents/com.alyx.tradesystem.cognition-digest-*.plist
-```
-
-**时段**：recent3d 18:30 在 today-post(20:00) 之前、空档无冲突；weekly 周日 20:00 与 recommend-weekly(周日 20:00) 同点但互不依赖、均短 I/O 任务可接受；monthly 每月 1 号 09:00 为非交易时段无争用。认知沉淀错过可接受(非交易决策),不配 pmset 唤醒。**调度唯一入口=launchd per-task plist**,不进 `main.py schedule`/APScheduler(避免双触发)。
+共用一个日历入口，调用 `cognition-digest-runner.sh`，分别传入 `recent3d`、`weekly` 或 `monthly`。只读认知三表，保留各周期原有的空窗口和发送规则。与周日 20:00 的行业周报相互独立。详见上方安装与回滚步骤，不启用 APScheduler。
 
 ## 盘中实时阈值监控（每 3 分钟）
 
