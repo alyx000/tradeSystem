@@ -78,10 +78,12 @@ def archived(m, day, stage):
     )
     times = [sealed]
     items = []
-    for code, e in stage_c.current(group).items():
+    for code, e in stage_c.current(group, archived=True).items():
         n = e["pullback_bars"]
         require(type(n) is int and 2 <= n <= 5)
         days = open_days(m, day, n + 4)
+        if day >= stage_c.MA5_FROM:
+            require([r["date"] for r in e["ma5_checks"]] == list(days[-2:]))
         quote, limits = m.daily(day, code), m._packet(day, "stk_limit")
         require(
             code.endswith((".SH", ".SZ"))
@@ -99,7 +101,7 @@ def archived(m, day, stage):
         items.append(item(e))
     return path, Archive(
         "archived_final",
-        stage_c.VERSION,
+        group["version"],
         coverage["status"],
         max(times),
         items,

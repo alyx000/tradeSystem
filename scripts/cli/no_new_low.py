@@ -1,4 +1,4 @@
-"""CLI：七天横盘不创新低全市场盘后扫描 + LLM 两两 PK。"""
+"""CLI：七天横盘不创新低全市场盘后扫描与机械排序。"""
 from __future__ import annotations
 
 import argparse
@@ -8,19 +8,20 @@ import sys
 
 from ._validators import strict_iso_date as _iso_date
 from db.connection import get_readonly_connection
-from services.no_new_low import pk, renderer, scanner
+from services.no_new_low import renderer, scanner
 
 logger = logging.getLogger(__name__)
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
-    parser = subparsers.add_parser("no-new-low", help="七天横盘不创新低个股扫描与两两 PK")
+    parser = subparsers.add_parser("no-new-low", help="七天横盘不创新低机械筛选与前 12 名排序")
     commands = parser.add_subparsers(dest="no_new_low_command")
-    daily = commands.add_parser("daily", help="全市场扫描→两两 PK→落报告→推钉钉")
+    daily = commands.add_parser("daily", help="全市场机械筛选，保存完整报告并推送钉钉摘要")
     daily.add_argument("--date", type=_iso_date, default=None, help="目标交易日 YYYY-MM-DD（默认今天）")
     daily.add_argument("--dry-run", action="store_true", help="仅打印，不落盘、不推送")
     daily.add_argument("--no-push", action="store_true", help="落盘但不推送")
-    daily.add_argument("--no-llm", action="store_true", help="跳过 LLM 两两 PK，保留全量事实名单与极窄横盘附表")
+    # 兼容旧调用，所有路径均只执行机械筛选。
+    daily.add_argument("--no-llm", action="store_true", help=argparse.SUPPRESS)
     daily.add_argument("--input-by", default="launchd", help="请求者（手工补跑显式传 USER）")
 
 
@@ -61,34 +62,24 @@ def _run_daily(config: dict, args: argparse.Namespace) -> int:
         print(markdown)
         if not args.dry_run:
             try:
-                renderer.save_artifacts(markdown, result, None, date)
+                renderer.save_artifacts(markdown, result, date)
             except OSError:
                 logger.error("[no-new-low] 失败报告落盘异常，继续尝试告警", exc_info=True)
             if not args.no_push:
-                _push_to_dingtalk(f"⚠️ 七天横盘不创新低·数据失败 · {date}", renderer.render_push(result, None))
+                _push_to_dingtalk(f"⚠️ 七天横盘不创新低·数据失败 · {date}", renderer.render_push(result))
         return 1
 
-    pk_result = None
-    if not args.no_llm:
-        pool = result.get("pk_pool") or []
-        llm_runner = None
-        if len(pool) >= 2:
-            try:
-                llm_runner = pk.build_llm_runner()
-            except Exception:
-                logger.error("[no-new-low] PK runner 初始化失败，将按熔断状态落报告", exc_info=True)
-        pk_result = pk.run_pk(pool, llm_runner)
-    markdown = renderer.render_daily(result, pk_result)
+    markdown = renderer.render_daily(result)
     print(markdown)
     if args.dry_run:
         return 0
 
-    md_path, json_path = renderer.save_artifacts(markdown, result, pk_result, date)
+    md_path, json_path = renderer.save_artifacts(markdown, result, date)
     logger.info("[no-new-low] 报告已落盘 %s；%s", md_path, json_path)
     if args.no_push:
         return 0
     pushed = _push_to_dingtalk(
-        f"七天横盘不创新低·名单摘要 · {date}", renderer.render_push(result, pk_result))
+        f"七天横盘不创新低·名单摘要 · {date}", renderer.render_push(result))
     return 0 if pushed else 2
 
 

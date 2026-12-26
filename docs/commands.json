@@ -394,7 +394,7 @@
         {
           "target": "commands-open",
           "command": "make commands-open",
-          "description": "open commands center in browser"
+          "description": "open the local command index (docs/commands.md)"
         },
         {
           "target": "holdings-refresh",

@@ -73,6 +73,33 @@ def sealed(source, *, change=lambda g: None):
     return path
 
 
+def test_c_replay_is_available_only_on_request(source, monkeypatch):
+    from backtest.registry import catalog, strategies
+    from backtest.scorecard import runner
+    from backtest.strategies import volume_c
+
+    standard = [s.name for s in strategies()]
+    assert LIVE in standard and CALC not in standard
+    assert standard == [s.name for s in catalog() if s.describe()["standard_scorecard"]]
+    assert callable(strategy(CALC).replay)
+
+    calls = []
+    original = volume_c.recompute
+
+    def track(market, day, stage):
+        calls.append((day, stage))
+        return original(market, day, stage)
+
+    monkeypatch.setattr(volume_c, "recompute", track)
+    # 独立旧档目录无信号库，显式选择才会运行原复算器。历史窗口不够时保留缺口。
+    root = source.parent / "offline"
+    result = runner.run(source, root, D, 1, "USER", [CALC], now=local(D, "23:30"))
+    assert calls == [(D, CALC)]
+    assert result["signal_source"] == "legacy_archives" and not result["standard"]
+    assert result["status"] == "source_failed"
+    assert not (root / "signals.sqlite3").exists()
+
+
 def test_independent_sources_and_only_current(source):
     assert CALC in REBUILT and LIVE not in REBUILT
     assert strategy(LIVE).stages == (LIVE,)
@@ -116,6 +143,7 @@ def test_recalculated_uses_visible_data_only(monkeypatch):
     bars = np.array([[[10, 11, 9, 10, 100, 100, 1]] * 2] * 29, dtype=float)
     bars[-6, 0, 3] = 11
     bars[-5:, 0, 4] = [200, 180, 220, 160, 140]
+    bars[-2, 0, 3] = 10.5
     bars[-1, 0, 3] = 9.5
     bars[-1, 1, 3] = np.nan
     monkeypatch.setattr(
@@ -127,6 +155,9 @@ def test_recalculated_uses_visible_data_only(monkeypatch):
     _, batch = vc.recompute(m, D, CALC)
     assert batch.at == local(D, "21:10") and batch.origin == "recomputed"
     assert [x.code for x in batch.items] == [A] and batch.status == "partial"
+    bars[-2, 0, 3] = 10
+    _, batch = vc.recompute(m, D, CALC)
+    assert not batch.items and batch.details["unknown_count"] == 1
     bars[-1, 1, 3] = bars[-1, 0, 3] = 10
     _, batch = vc.recompute(m, D, CALC)
     assert not batch.items and batch.status == "complete"
@@ -157,3 +188,10 @@ def test_no_verifiable_stock_is_not_a_verified_empty_pool(source, unknown):
         assert batch["status"] == "source_failed" and not batch["verified"]
     else:
         assert batch["verified"] and batch["candidates"] == 0
+
+
+def test_preserve_old_archive_without_relabelling(source):
+    sealed(source, change=lambda g: g.update(version=stage_c.LEGACY_VERSION))
+    book = replay(source, LIVE)
+    assert [x.code for x in book.signals] == [A]
+    assert book.batches[0]["rules"] == stage_c.LEGACY_VERSION

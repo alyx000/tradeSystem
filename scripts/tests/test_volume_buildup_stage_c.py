@@ -13,6 +13,7 @@ def sample():
     for d, vol in zip(days[-6:], [130, 200, 180, 220, 160, 140]):
         rows[d]["vol"] = vol
     rows[days[-6]]["close"] = 11
+    rows[days[-2]]["close"] = 10.5
     rows[days[-1]]["close"] = 9.5
     return days, rows, {d: 11 for d in days[-9:]}
 
@@ -53,7 +54,7 @@ def test_failures(index, key, value, reason):
 
 def test_price_adjustment_and_limit_reset():
     days, rows, up = sample()
-    rows[days[-2]].update(low=5, high=6, open=5, close=5, adj_factor=2)
+    rows[days[-2]].update(low=5, high=6, open=5, close=5.25, adj_factor=2)
     assert c.classify(days, rows, up, 9)[0] == "matched"
     assert c.classify(days, rows, up, 9.5)[0] == "limit_down"
     assert c.classify(days, rows, up, None)[0] == "missing_limit"
@@ -65,9 +66,11 @@ def test_price_adjustment_and_limit_reset():
 
 def test_expiry_and_holes():
     days, rows, up = sample()
+    rows[days[-3]]["close"] = 10.8
+    rows[days[-1]]["close"] = 10.7
     for i, vol in enumerate([130, 120, 100, 90]):
         d = (date.fromisoformat(days[-1]) + timedelta(days=1)).isoformat()
-        rows[d] = dict(rows[days[-1]], vol=vol)
+        rows[d] = dict(rows[days[-1]], vol=vol, close=10.7)
         up[d] = 11
         days.append(d)
         state, event = c.classify(days, rows, up, 9)
@@ -143,3 +146,80 @@ def test_day_scan_and_source_integrity(tmp_path):
             {"sources": {}, "days": days[-5:], "verified_dates": days[-5:]},
             {},
         )
+
+
+@pytest.mark.parametrize(
+    "previous, today, expected",
+    [
+        (10, 9.5, "below_ma5_twice"),
+        (10.25, 9.5, "matched"),  # previous close equals its own MA5
+        (10.5, 9.5, "matched"),   # first day below
+        (9.8, 9.95, "matched"),   # today equals its own MA5
+        (9.8, 9.96, "matched"),   # back above
+        (9.8, 9.9499, "below_ma5_twice"),
+    ],
+)
+def test_last_two_closes_vs_each_own_ma5(previous, today, expected):
+    days, rows, up = sample()
+    rows[days[-2]]["close"] = previous
+    rows[days[-1]]["close"] = today
+    state, event = c.classify(days, rows, up, 9)
+    assert state == expected
+    if event:
+        assert [r["date"] for r in event["ma5_checks"]] == days[-2:]
+        assert [r["ma5"] for r in event["ma5_checks"]] == pytest.approx(
+            [(41 + previous) / 5, (30 + previous + today) / 5]
+        )
+    else:
+        assert event is None
+
+
+def test_ma5_uses_adjusted_closes_across_weekend():
+    days, rows, up = sample()
+    fri, mon = "2026-12-11", "2026-12-14"
+    rows[fri] = dict(rows.pop(days[-2]), low=5, open=5, high=6, close=5.125, adj_factor=2)
+    rows[mon] = rows.pop(days[-1])
+    days[-2:] = [fri, mon]
+    up.update({fri: 6, mon: 11})
+    state, event = c.classify(days, rows, up, 9)
+    assert state == "matched" and event["ma5_checks"][0]["below"] is False
+    rows[fri]["close"] = 5
+    assert c.classify(days, rows, up, 9) == ("below_ma5_twice", None)
+    rows[fri]["adj_factor"] = None
+    assert c.classify(days, rows, up, 9) == ("missing_data", None)
+
+
+def test_archived_only_before_ma5_cutover():
+    group = c.summarize(["2026-12-14"], {"2026-12-14": ({"000001.SZ": "no_limit"}, {})})
+    group["version"] = c.LEGACY_VERSION
+    assert c.current(group, archived=True) == {}
+    with pytest.raises(ValueError, match="版本"):
+        c.current(group)
+    group["date"] = "2026-12-15"
+    with pytest.raises(ValueError, match="版本"):
+        c.current(group, archived=True)
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "wrong_day", "twice", "inconsistent", "negative"])
+def test_current_requires_ma5_proof_after_cutover(case):
+    days = ["2026-12-14", "2026-12-15"]
+    event = dict(code="600001.SH", date=days[1], close=9.8,
+                 ma5_checks=[dict(date=days[0], close=10, ma5=10, below=False),
+                             dict(date=days[1], close=9.8, ma5=10, below=True)])
+    checks = event["ma5_checks"]
+    if case == "missing":
+        del event["ma5_checks"]
+    if case == "wrong_day":
+        checks[0]["date"] = "2026-12-11"
+    if case == "twice":
+        checks[0].update(close=9.7, below=True)
+    if case == "inconsistent":
+        checks[1]["below"] = False
+    if case == "negative":
+        checks[0]["ma5"] = -1
+    book = c.summarize(days, {days[1]: ({"600001.SH": "matched"}, {"600001.SH": event})})
+    if case == "valid":
+        assert c.current(book, archived=True)["600001.SH"] == event
+    else:
+        with pytest.raises(ValueError):
+            c.current(book, archived=True)

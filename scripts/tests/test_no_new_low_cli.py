@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from importlib.util import find_spec
 
 import main as main_module
 from cli import no_new_low as cli
@@ -19,13 +20,13 @@ class _Registry:
 
 
 def _args(**over):
-    values = dict(date="2026-08-10", dry_run=False, no_push=False, no_llm=False)
+    values = dict(date="2026-08-10", dry_run=False, no_push=False)
     values.update(over)
     return argparse.Namespace(**values)
 
 
 def _result():
-    return {"status": "ok", "date": "2026-08-10", "pk_pool": [{"code": "600001"}]}
+    return {"status": "ok", "date": "2026-08-10", "top_candidates": [{"code": "600001"}]}
 
 
 def _wire(monkeypatch, *, result=None, calendar_state=True, push_ok=True):
@@ -55,12 +56,9 @@ def _wire(monkeypatch, *, result=None, calendar_state=True, push_ok=True):
     monkeypatch.setattr(cli.renderer, "render_source_failed", lambda *_args: "# failed")
     saves = []
     monkeypatch.setattr(cli.renderer, "save_artifacts", lambda *args, **kwargs: (saves.append(args), ("a", "b"))[1])
-    pk_calls = []
-    monkeypatch.setattr(cli.pk, "build_llm_runner", lambda: object())
-    monkeypatch.setattr(cli.pk, "run_pk", lambda *args: (pk_calls.append(1), {"status": "skipped"})[1])
     pushes = []
     monkeypatch.setattr(cli, "_push_to_dingtalk", lambda *args: (pushes.append(args), push_ok)[1])
-    return {"db": db_calls, "scan": scan_calls, "saves": saves, "pk": pk_calls, "pushes": pushes}
+    return {"db": db_calls, "scan": scan_calls, "saves": saves, "pushes": pushes}
 
 
 def test_dry_run_has_no_write_or_push(monkeypatch):
@@ -90,11 +88,17 @@ def test_push_failure_is_nonzero_after_report_saved(monkeypatch):
     assert len(wired["saves"]) == 1 and len(wired["pushes"]) == 1
 
 
-def test_no_llm_skips_pk_but_still_delivers(monkeypatch):
-    wired = _wire(monkeypatch)
-    assert cli._run_daily({}, _args(no_llm=True)) == 0
-    assert wired["pk"] == [] and len(wired["pushes"]) == 1
-    assert "七天横盘不创新低" in wired["pushes"][0][0]
+def test_default_and_legacy_flag_deliver_the_same_mechanical_list(monkeypatch):
+    assert find_spec("services.no_new_low.pk") is None
+    parser = argparse.ArgumentParser()
+    cli.register_subparser(parser.add_subparsers())
+    for extra in ([], ["--no-llm"]):
+        args = parser.parse_args(["no-new-low", "daily", "--date", "2026-08-10", *extra])
+        wired = _wire(monkeypatch)
+        assert cli.handle_command({}, args) == 0
+        assert wired["saves"] == [("# daily", dict(_result(), input_by="launchd"), args.date)]
+        assert len(wired["pushes"]) == 1
+        assert "七天横盘不创新低" in wired["pushes"][0][0]
 
 
 def test_source_failed_saves_alert_pushes_and_returns_nonzero(monkeypatch):

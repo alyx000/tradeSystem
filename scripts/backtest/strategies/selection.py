@@ -10,7 +10,6 @@ from ..data.calendar import stamp
 RULE = "selection-risk-v1"
 SCREENS = frozenset(
     {
-        "trend-breakout",
         "weekly-dip",
         "course-amp-close",
         "limit-contraction-close",

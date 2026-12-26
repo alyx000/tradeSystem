@@ -484,7 +484,7 @@ ARCHITECTURE_COMMANDS = [
     ["bottom-rebreak", "daily", "--min-pct", "2", "--min-amount", "3"],
     ["bottom-rebreak", "daily", "--dry-run"],
     ["bottom-rebreak", "daily", "--no-push"],
-    # no-new-low (基准K线后连续7根有效K线前复权低点不破;事实卡两两PK)
+    # no-new-low (机械排序前 12 只，兼容历史 --no-llm 参数)
     ["no-new-low", "daily"],
     ["no-new-low", "daily", "--date", "2026-08-04"],
     ["no-new-low", "daily", "--dry-run"],

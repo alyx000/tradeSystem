@@ -359,14 +359,14 @@ def test_historical_preview_names_the_short_card_and_keeps_detailed_list(tmp_pat
     antigravity.assert_not_called()
 
 
-def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("day", ["2026-12-14", "2026-12-15"])
+def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeypatch, capsys, day):
     """Exercise the tracking edition with synthetic trading dates and no network."""
     import datetime
     import sqlite3
     import pandas as pd
-    from tools.volume_buildup import audit_tracking, stage_c
+    from tools.volume_buildup import audit_tracking, stage_c, peer_five
 
-    day = '2026-12-14'
     days = pd.bdate_range(end=day, periods=30).strftime('%Y-%m-%d').tolist()
     run = tmp_path / 'data/reports/volume-buildup/runs' / day
     out = run / 'enhanced-v2'
@@ -374,7 +374,7 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     monkeypatch.setattr(enrich, 'ROOT', tmp_path)
     monkeypatch.setattr(audit_tracking, 'ROOT', tmp_path)
     clock = Mock()
-    clock.datetime.now.return_value = datetime.datetime(2026, 12, 14, 21, 40)
+    clock.datetime.now.return_value = datetime.datetime.fromisoformat(day+"T21:40:00")
     for module in (audit_tracking, enrich):
         monkeypatch.setattr(module, 'dt', clock)
     with sqlite3.connect(tmp_path/'data/trade.db') as db:
@@ -389,6 +389,8 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
         path.write_bytes(raw)
         full = path.with_suffix('.full.md')
         full.write_text(stage_c.report(obj['stage_c']) if 'stage_c' in obj else '测试报告')
+        if 'peer_five' in obj:
+            full.write_text(full.read_text() + '\n' + peer_five.report(obj['peer_five']))
         return path, full, dict(status='passed',date=day,counts=obj['counts'],version=obj['version'],
                                 evidence_sha256=path.stem,full_report_sha256=enrich.sha(full))
 
@@ -403,7 +405,10 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     enrich.dump(source.with_suffix('.validation.json'), check)
     daily = run/'cache/daily.pkl'
     daily.parent.mkdir()
-    pd.DataFrame([dict(trade_date=d,ts_code=OLD,vol=25 if d==day else 10) for d in days]).to_pickle(daily)
+    df = pd.DataFrame([dict(trade_date=d, ts_code=code, vol=25 if d==day else 10, adj_factor=1,
+                             open=10, high=11, low=9, close=10, amount=100)
+                       for d in days for code in (X, Y, OLD)])
+    df.to_pickle(daily)
     data['market_coverage'].update(start=days[0], open_days=len(days))
     data['persistence'].update(days=days, peers=[candidate])
     data['changes'].update(previous_date=None)
@@ -412,6 +417,8 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
                 backtest='not_performed')
     event = dict(code=Y, name='当日丙', date=day, limit_date=days[-6],
                  volume_ratio=2.6, pullback_bars=2, today_ratio=.58)
+    if day >= stage_c.MA5_FROM:
+        event.update(close=10, ma5_checks=[dict(date=d, close=10, ma5=10, below=False) for d in days[-2:]])
     scans = {d: ({Y: 'no_limit'}, {}) for d in days[-5:-1]}
     historical = dict(event, code=Z, name='历史丙', date=days[-3], limit_date=days[-8], close=10)
     scans[days[-3]] = ({Y: 'no_limit', Z: 'matched'}, {Z: historical})
@@ -425,9 +432,17 @@ def test_new_card_from_sealed_data_to_delivery_and_final_audit(tmp_path, monkeyp
     replay = Mock(return_value=group)
     monkeypatch.setattr(stage_c, 'build', replay)
     data.update(stage_c=group, program_sha256={'stage_c.py': enrich.sha(stage_c.__file__)})
+    if day >= stage_c.MA5_FROM:
+        identities = {code: {'name': name} for code, name in ((X,'当日甲'),(Y,'当日丙'))}
+        mapping = {code: {'sw_l2':'测试行业'} for code in identities}
+        monkeypatch.setattr(final_comparison.cohorts,'read_members',lambda *args: (identities,mapping))
+        data['peer_five'] = peer_five.build(days, df, identities, mapping, recent, group)
+        data['program_sha256']['peer_five.py'] = enrich.sha(peer_five.__file__)
     evidence, full, check = seal(out/'final-comparison', data)
     mobile = evidence.with_suffix('.mobile.md')
-    mobile.write_text(stage_c.report(group))
+    mobile.write_bytes(full.read_bytes())
+    if 'peer_five' in data:
+        check['peer_five_sha256'] = peer_five.digest(data['peer_five'])
     check['stage_c'] = group['counts']
     check.update(verified_phone_rows=2, recent_sha256=source.stem, mobile_sha256=enrich.sha(mobile),
                  persistence=dict(status='passed'))

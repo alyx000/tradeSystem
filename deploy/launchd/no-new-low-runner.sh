@@ -1,6 +1,6 @@
 #!/bin/bash
 # 七天不创新低盘后扫描：工作日 23:20 触发，程序内再以交易日历 fail-closed。
-# 全市场最近 8 根有效 K 线机械筛选 → 成交额强池 → LLM 两两 PK → 报告先落盘再推钉钉。
+# 按最近 8 根有效 K 线机械筛选，单列横盘前 12 只，先保存报告再推送钉钉摘要。
 set -e
 
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
@@ -17,7 +17,7 @@ if [[ "$#" == 0 && "$scorecard_service" == "com.alyx.tradesystem.no-new-low" ]];
 fi
 readonly scorecard_slot
 
-# source 的变量需要 export 给 Python/Antigravity 子进程；只打印存在性，不打印凭据值。
+# 将配置导出给扫描进程。启动日志只记录变量是否存在，不打印凭据值。
 set -a
 if [ -f "$REPO_ROOT/scripts/.env" ]; then
     # shellcheck disable=SC1091

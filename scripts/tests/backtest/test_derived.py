@@ -30,35 +30,14 @@ def matrix(n, cols=2):
     return data
 
 
-def test_reference_breakout_and_ex_rights(monkeypatch, source):
-    from backtest.strategies import derived
+def test_only_trend_leader_remains_in_the_trend_catalog():
+    from backtest.scorecard.build import REBUILT
+    from backtest.strategies.selection import SCREENS
 
-    sample = matrix(30)
-    sample[-1, :] = [10, 10.6, 9.9, 10.5, 1.5, 1, 1]
-    sample[-2, 1, 6] = 2
-    monkeypatch.setattr(
-        derived,
-        "window",
-        lambda m, d, n: (
-            m._stock_st(d)[0],
-            days(n - 1) + [d],
-            {A: "甲", B: "乙"},
-            sample,
-        ),
-    )
-    with Market(source, DAYS[-1], DAYS[-1]) as m:
-        write_day(m.base, DAYS[-1], [A, B], 10.5)
-        book = strategy("trend-breakout").replay(m)
-        assert [(s.code, s.origin) for s in book.signals] == [(A, "recomputed")]
-        assert book.batches[0]["evaluated"] == 2
-    with Market(source, DAYS[-1], DAYS[-1]) as m:
-        sample[-5, 0, 6] = np.nan
-        book = strategy("trend-breakout").replay(m)
-        assert (
-            not book.signals
-            and book.batches[0]["status"] == "partial"
-            and book.batches[0]["evaluated"] == 1
-        )
+    assert strategy("trend-leader").stages == ("post-launch",)
+    assert "trend-breakout" not in REBUILT | SCREENS
+    with pytest.raises(ValueError, match="未知策略"):
+        strategy("trend-breakout")
 
 
 def test_no_fallback_on_gap_and_week_close(source):
@@ -71,10 +50,9 @@ def test_no_fallback_on_gap_and_week_close(source):
         assert open_days(m, DAYS[-1], 7) == DAYS
         with pytest.raises(ValueError):
             open_days(m, DAYS[-1], 260)
-        for name in ["weekly-dip", "trend-breakout"]:
-            b = strategy(name).replay(m)
-            assert not b.signals and b.batches
-            assert all(not r["verified"] and r["reason"] for r in b.batches)
+        b = strategy("weekly-dip").replay(m)
+        assert not b.signals and b.batches
+        assert all(not r["verified"] and r["reason"] for r in b.batches)
     with sqlite3.connect(source / "data/trade.db") as db:
         db.execute("update trade_calendar set is_open=0 where date='2026-12-11'")
         db.executemany(
@@ -253,15 +231,15 @@ def test_market_identity_gap_downgraded(monkeypatch, source):
             m._stock_st(d)[0],
             days(n - 1) + [d],
             {A: "甲", B: "乙"},
-            matrix(30),
+            matrix(n),
         ),
     )
     with Market(source, d, d) as m:
         m._packet(d, "daily")[1]["000005.SZ"] = {"ts_code": "000005.SZ"}
-        book = strategy("trend-breakout").replay(m)
-        assert book.batches[0]["status"] == "partial" and "身份" in str(
-            book.batches[0]["source_gaps"]
-        )
+        book = strategy("weekly-dip").replay(m)
+        assert {b["stage"] for b in book.batches} == {"weekly-closed", "weekly-forming"}
+        for batch in book.batches:
+            assert batch["status"] == "partial" and "身份" in str(batch["source_gaps"])
 
 
 @pytest.mark.parametrize(

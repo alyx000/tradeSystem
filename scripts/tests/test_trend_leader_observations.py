@@ -35,6 +35,22 @@ def test_launch_day_is_not_pullback():
     assert analyze(rows)["state"] == "launched"
 
 
+def test_pool_launch_keeps_adjusted_five_day_high_and_volume_threshold():
+    rows = bars()
+    rows[-3:] = [dict(rows[0], trade_date=row["trade_date"]) for row in rows[-3:]]
+    rows[-1].update(close=10.5, high=10.6, vol=150.)
+    factors = [dict(trade_date=r["trade_date"], adj_factor=1.) for r in rows]
+    day = rows[-1]["trade_date"]
+    assert analyze(O.prepare(rows, factors, day))["state"] == "launched"
+    rows[-1]["vol"] = 149.
+    assert analyze(O.prepare(rows, factors, day))["state"] == "no_launch"
+    rows[-1]["vol"] = 150.
+    factors[-6]["adj_factor"] = 2.
+    assert analyze(O.prepare(rows, factors, day))["state"] == "no_launch"
+    factors[-6]["adj_factor"] = None
+    assert O.prepare(rows, factors, day) == []
+
+
 @pytest.mark.parametrize("count", [26, 27, 28, 29, 30])
 def test_full_twenty_bar_window_requires_thirty_bars(count):
     rows = bars()[:count]

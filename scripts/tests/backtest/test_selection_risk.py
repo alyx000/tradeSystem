@@ -1,4 +1,4 @@
-"""八项策略同一时点的风险证据、名单隔离和封存重放。"""
+"""入库策略同一时点的风险证据、名单隔离和封存重放。"""
 
 import json
 
@@ -49,7 +49,6 @@ CLEAR = "关于撤销退市风险警示的公告"
 @pytest.mark.parametrize(
     "name",
     [
-        "trend-breakout",
         "weekly-dip",
         "course-amp-close",
         "limit-contraction-close",

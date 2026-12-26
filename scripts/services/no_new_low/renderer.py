@@ -21,41 +21,6 @@ def _num(value, digits: int = 2, suffix: str = "") -> str:
         return "—"
 
 
-def _ordered_pool(result: dict, pk_result: dict | None) -> list[dict]:
-    pool = result.get("pk_pool") or []
-    by_code = {item.get("code"): item for item in pool}
-    order = pk_result.get("order") if pk_result and pk_result.get("status") == "ok" else None
-    if order:
-        return [by_code[code] for code in order if code in by_code]
-    return pool
-
-
-def _ranking_lines(result: dict, pk_result: dict | None) -> list[str]:
-    pool = _ordered_pool(result, pk_result)
-    if not pool:
-        return ["本次为真实空候选：全市场硬源与覆盖门均通过，但没有股票满足机械条件。"]
-    ranks = pk_result.get("ranks") if pk_result and pk_result.get("status") == "ok" else {}
-    wins = pk_result.get("wins") if pk_result else {}
-    lines = [
-        "| PK名次[判断] | 横盘事实名次[事实] | 股票 | 申万二级[事实] | 基准日 | 8日总振幅 | 最大收盘偏离 | 期末净漂移 | 后7根最低垫高 | 量比 | T日成交额 | PK胜场 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for item in pool:
-        code = item.get("code", "")
-        rank = ranks.get(code, "—")
-        lines.append(
-            f"| {rank} | {item.get('horizontal_rank', '—')} | {_cell(item.get('name'))}（{code}） "
-            f"| {_cell(item.get('industry') or '未分类')} | {item.get('anchor_date', '—')} "
-            f"| {_num(item.get('base_range_pct'), suffix='%')} "
-            f"| {_num(item.get('max_close_deviation_pct'), suffix='%')} "
-            f"| {_num(item.get('window_return_pct'), suffix='%')} "
-            f"| {_num(item.get('low_floor_margin_pct'), suffix='%')} "
-            f"| {_num(item.get('volume_ratio'))} | {_num(item.get('today_amount_yi'), suffix='亿')} "
-            f"| {wins.get(code, '—')} |"
-        )
-    return lines
-
-
 def _sector_groups(result: dict) -> list[tuple[str, list[dict]]]:
     """全量候选按行业、代码排列供查阅，顺序不代表质量或推荐。"""
     groups: dict[str, list[dict]] = {}
@@ -92,8 +57,37 @@ def _candidate_lines(result: dict) -> list[str]:
     return lines
 
 
-def render_daily(result: dict, pk_result: dict | None, *, include_match_reasons: bool = True,
-                 include_candidates: bool = True) -> str:
+_RANKING_HEADERS = [
+    "横盘事实名次[事实]", "股票", "申万二级[事实]", "基准日", "8日总振幅",
+    "最大收盘偏离", "期末净漂移", "后7根最低垫高", "量比", "T日成交额",
+]
+_RANKING_TITLE = f"极窄横盘前 {C.TOP_LIMIT} 只 · 机械排序"
+
+
+def _ranking_values(item: dict) -> list[str]:
+    return [
+        str(item["horizontal_rank"]), f"{item['name']}（{item['code']}）",
+        str(item.get("industry") or "未分类"), str(item.get("anchor_date") or "—"),
+        _num(item.get("base_range_pct"), suffix="%"),
+        _num(item.get("max_close_deviation_pct"), suffix="%"),
+        _num(item.get("window_return_pct"), suffix="%"),
+        _num(item.get("low_floor_margin_pct"), suffix="%"),
+        _num(item.get("volume_ratio")), _num(item.get("today_amount_yi"), suffix="亿"),
+    ]
+
+
+def _ranking_lines(top: list[dict]) -> list[str]:
+    if not top:
+        return ["本次为真实空候选。全市场硬源与覆盖门均通过，没有股票满足机械条件。"]
+    return [
+        "| " + " | ".join(_RANKING_HEADERS) + " |",
+        "| " + " | ".join(["---"] * len(_RANKING_HEADERS)) + " |",
+        *("| " + " | ".join(_cell(v) for v in _ranking_values(item)) + " |" for item in top),
+    ]
+
+
+def render_daily(result: dict, *, include_tables: bool = True) -> str:
+    top = result["top_candidates"]
     date = result.get("date", "")
     industry = result.get("industry") or {}
     industry_status = industry.get("status", "unknown")
@@ -101,7 +95,7 @@ def render_daily(result: dict, pk_result: dict | None, *, include_match_reasons:
     industry_matched = int(industry.get("matched_rows") or 0)
     if industry_status in {"ok", "partial"}:
         industry_line = (
-            f"- 板块标签：申万二级当前成分快照（仅展示，不参与筛选/PK）；"
+            f"- 板块标签：申万二级当前成分快照（仅展示，不参与筛选和排序）；"
             f"状态={industry_status}，候选覆盖 {industry_matched}/{industry_rows} "
             f"({float(industry.get('coverage') or 0):.2%})"
         )
@@ -116,43 +110,21 @@ def render_daily(result: dict, pk_result: dict | None, *, include_match_reasons:
         f"# 七天横盘不创新低观察清单 · {date}",
         "",
         f"> [事实·机械筛选] 每只股票最近 8 根有效 K 线中，第 1 根为基准；后续 7 根前复权最低价均未严格跌破基准，并同时满足总振幅≤{C.MAX_BASE_RANGE_PCT:g}%、收盘最大偏离≤{C.MAX_CLOSE_DEVIATION_PCT:g}%、期末净漂移≤±{C.MAX_ABS_WINDOW_RETURN_PCT:g}%。停牌日不占 K 线。",
-        "> [判断] 两两 PK 只比较横盘收敛、低点守稳与量能平稳，不奖励上涨幅度；不是买卖建议，不预测价格，不写关注池或计划层。",
+        "> 名次仅反映横盘收敛程度，不构成买卖建议，不写关注池或计划层。",
         "",
         "## 运行摘要",
         "",
         f"- 全市场身份：{result.get('universe_count', 0)} 只",
         f"- 机械命中：{result.get('candidate_count', 0)} 只（全量按板块见 Markdown / 可搜索 HTML，原始明细见同名 JSON）",
-        f"- 极窄横盘附表：按横盘收敛事实取前 {result.get('pk_pool_count', 0)} 只，T 日成交额仅作最后破平；其余 {result.get('pk_excluded_count', 0)} 只仍属合格候选",
+        f"- 极窄横盘附表列出 {len(top)} 只，其余 {result['candidate_count'] - len(top)} 只仍属合格候选",
+        "- 排序依次比较总振幅、最大收盘偏离、期末净漂移绝对值和量比与 1 的距离，越小越靠前。"
+        "最后比较 T 日成交额，金额较大者在前。全部相同则并列。",
         industry_line,
-        f"- PK 状态：{pk_result.get('status') if pk_result else '未运行（--no-llm）'}",
-        "",
-        *(_candidate_lines(result) if include_candidates else [
-            "本文为摘要，未列出全量候选。完整名单请查看本地 data/reports/no-new-low/ 同日 .html / .md；可搜索名称、代码和板块。", ""]),
-        "## 附表：极窄横盘前 12 只及两两 PK",
-        "",
-        "附表名次仅衡量横盘收敛，不代表股票综合质量；未进附表不等于未通过筛选。",
-        "",
-        *_ranking_lines(result, pk_result),
         "",
     ]
-    if include_match_reasons:
-        lines.extend(["## PK 对局理由（[判断]）", ""])
-        if pk_result is None:
-            lines.append("PK 未运行；附表仅展示横盘事实排序，全量候选不受影响。")
-        elif pk_result.get("status") == "skipped":
-            lines.append("候选不足 2 只，PK 跳过。")
-        elif pk_result.get("status") == "melted":
-            lines.append(
-                f"PK 熔断：已打 {pk_result.get('attempted', 0)}/{pk_result.get('total', 0)} 场，"
-                f"无效 {pk_result.get('invalid', 0)} 场；不输出伪完整名次。"
-            )
-        else:
-            for match in pk_result.get("matches") or []:
-                if match.get("state") == "valid":
-                    lines.append(
-                        f"- {match['a']} vs {match['b']} → {match['winner']}：{_cell(match.get('reason'))}"
-                    )
-        lines.append("")
+    if include_tables:
+        lines.extend(_candidate_lines(result))
+        lines.extend([f"## 附表：{_RANKING_TITLE}", "", *_ranking_lines(top), ""])
 
     lines.extend(["## 数据完整性", ""])
     target_coverage = (result.get("coverage_by_date") or {}).get(date, {})
@@ -165,11 +137,6 @@ def render_daily(result: dict, pk_result: dict | None, *, include_match_reasons:
     rejects = result.get("rejects") or {}
     if rejects:
         lines.append("- 未纳入统计：" + "；".join(f"{key}={value}" for key, value in rejects.items()))
-    if pk_result is not None:
-        lines.append(
-            f"- PK：状态={pk_result.get('status')}，已打={pk_result.get('attempted', 0)}/"
-            f"{pk_result.get('total', 0)}，有效率={pk_result.get('valid_ratio', 0):.0%}"
-        )
     return "\n".join(lines)
 
 
@@ -184,7 +151,7 @@ def render_source_failed(result: dict) -> str:
     return "\n".join(lines)
 
 
-def render_push(result: dict, pk_result: dict | None) -> str:
+def render_push(result: dict) -> str:
     date = result["date"]
     if result.get("status") == "source_failed":
         sources = "、".join(_cell(source) for source in (result.get("failed_sources") or {}))
@@ -192,38 +159,24 @@ def render_push(result: dict, pk_result: dict | None) -> str:
         return f"# 七天横盘不创新低 · {date}\n\n**数据源失败，未完成筛选**{detail}\n"
 
     lines = [f"# 七天横盘不创新低摘要 · {date}", "", f"**机械筛选命中 {result['candidate_count']} 只**"]
-    pool = _ordered_pool(result, pk_result)
-    status = (pk_result or {}).get("status")
-    ranks = (pk_result or {}).get("ranks") or {}
-    show_pk = status == "ok" and bool(ranks)
-    if not show_pk and pool:
-        pk_status = {
-            "skipped": "候选不足 2 只，PK 跳过",
-            "melted": "PK 未完成，名次待核",
-        }.get(status, "PK 未运行" if pk_result is None else "PK 名次缺失")
-        lines += ["", pk_status]
-
-    if pool:
-        preview = pool[:3]
-        label = "横盘形态 PK [判断]" if show_pk else "极窄横盘 [事实]"
-        scope = f" · 摘录 {len(preview)}/{len(pool)} 只" if len(preview) < len(pool) else ""
-        lines += ["", f"**{label}**{scope}", ""]
-        wins = (pk_result or {}).get("wins") or {}
+    top = result["top_candidates"]
+    if top:
+        preview = top[:3]
+        scope = f" · 摘录 {len(preview)}/{len(top)} 只" if len(preview) < len(top) else ""
+        lines += ["", f"**极窄横盘 [事实]**{scope}", ""]
         for item in preview:
             code = item.get("code", "")
             stock = f"{_cell(item.get('name'))}（{code}）"
             amplitude = (f"{C.REQUIRED_STOCK_BARS} 根 K 线总振幅 "
                          f"{_num(item.get('base_range_pct'), suffix='%')}")
-            rank = f"第 {ranks[code]} · " if show_pk and code in ranks else ""
-            win_count = f" · {wins[code]} 胜" if show_pk and code in wins else ""
-            lines.append(f"- {rank}{stock}{win_count} · {amplitude}")
+            lines.append(f"- 第 {item['horizontal_rank']} · {stock} · {amplitude}")
 
     industry = result.get("industry") or {}
     if industry.get("status") == "source_failed":
         lines += ["", "板块标签缺失"]
     elif industry.get("status") == "partial":
         lines += ["", f"板块标签覆盖 {industry['matched_rows']}/{industry['candidate_rows']} 只"]
-    lines += ["", f"完整名单及 PK 明细见本地 `data/reports/no-new-low/{date}.html`"]
+    lines += ["", f"完整名单及机械排序见本地 `data/reports/no-new-low/{date}.html`"]
     compact = "\n".join(lines) + "\n"
     if len(compact.encode("utf-8")) <= C.PUSH_BODY_MAX_BYTES:
         return compact
@@ -244,17 +197,22 @@ def _atomic_write(path: pathlib.Path, content: str) -> None:
     atomic_text(path, content)
 
 
-def render_html(result: dict, pk_result: dict | None) -> str:
+def render_html(result: dict) -> str:
     """离线可搜索的全量名单；来源失败时不生成合格名单或空池断言。"""
     escape = html.escape
     date = escape(str(result.get("date") or ""))
     failed = result.get("status") == "source_failed"
-    summary = render_source_failed(result) if failed else render_daily(
-        result, pk_result, include_candidates=False)
-    # 摘要留存完整口径、覆盖与 PK 状态；全量表是页面主入口。
-    summary = summary.replace(
-        "本文为摘要，未列出全量候选。完整名单请查看本地 data/reports/no-new-low/ 同日 .html / .md；可搜索名称、代码和板块。",
-        "全量候选见本页上方；下方仅为极窄横盘附表及运行证据。")
+    summary = render_source_failed(result) if failed else render_daily(result, include_tables=False)
+    ranking = ""
+    if not failed and result["top_candidates"]:
+        headers = "".join(f"<th scope=col>{escape(v)}</th>" for v in _RANKING_HEADERS)
+        rows = []
+        for item in result["top_candidates"]:
+            cells = "".join(f"<td>{escape(v)}</td>" for v in _ranking_values(item))
+            rows.append(f"<tr>{cells}</tr>")
+        ranking = (f'<details><summary>{_RANKING_TITLE}</summary>'
+                   f'<div class="table-scroll"><table><thead><tr>{headers}</tr></thead>'
+                   f'<tbody>{"".join(rows)}</tbody></table></div></details>')
     sections = []
     groups = [] if failed else _sector_groups(result)
     for sector, items in groups:
@@ -296,9 +254,10 @@ pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 system-ui,sans-se
 </style></head><body><main><h1>七天横盘不创新低</h1>
 <p class="subtitle">{date} · 全量名单按板块查阅</p>
 <p>最近 8 根有效 K 线中，后 7 根前复权最低价不低于首根基准；总振幅≤{C.MAX_BASE_RANGE_PCT:g}%、最大收盘偏离≤{C.MAX_CLOSE_DEVIATION_PCT:g}%、期末净漂移≤±{C.MAX_ABS_WINDOW_RETURN_PCT:g}%。停牌日不占根数。</p>
-<p>仅为条件筛选观察，不构成买卖建议。极窄横盘前 12 只单列附表。</p>
+<p>仅为条件筛选观察，不构成买卖建议。名次仅反映横盘收敛程度。</p>
+{ranking}
 {controls}{''.join(sections)}
-<details{' open' if failed else ''}><summary>极窄横盘附表、筛选口径与数据完整性（状态：{escape(str(result.get('status') or 'unknown'))}；板块：{escape(str((result.get('industry') or {}).get('status') or 'unknown'))}；PK：{escape(str((pk_result or {}).get('status') or '未运行'))}）</summary><pre>{escape(summary)}</pre></details>
+<details{' open' if failed else ''}><summary>筛选口径与数据完整性（状态：{escape(str(result.get('status') or 'unknown'))}；板块：{escape(str((result.get('industry') or {}).get('status') or 'unknown'))}）</summary><pre>{escape(summary)}</pre></details>
 </main><script>
 const input=document.getElementById('search');
 if(input){{
@@ -319,7 +278,7 @@ if(input){{
 
 
 def save_artifacts(
-    markdown: str, result: dict, pk_result: dict | None, date: str,
+    markdown: str, result: dict, date: str,
     *, out_root: str = "data/reports/no-new-low",
 ) -> tuple[pathlib.Path, pathlib.Path]:
     try:
@@ -331,8 +290,8 @@ def save_artifacts(
     root = pathlib.Path(out_root)
     md_path = root / f"{date}.md"
     json_path = root / f"{date}.json"
-    receipt = {"date": date, "status": result.get("status"), "scan": result, "pk": pk_result}
-    _atomic_write(root / f"{date}.html", render_html(result, pk_result))
+    receipt = {"date": date, "status": result.get("status"), "scan": result}
+    _atomic_write(root / f"{date}.html", render_html(result))
     _atomic_write(md_path, markdown)
     _atomic_write(json_path, json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True))
     return md_path, json_path

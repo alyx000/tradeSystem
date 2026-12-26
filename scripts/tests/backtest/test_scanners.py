@@ -214,8 +214,7 @@ def test_body_top_not_wick_and_day_release(source):
     assert not replay(source, "opening-large-bearish").signals
 
 
-def test_horizontal_threshold_tolerance_matches_production(source):
-    path = source / "data/reports/no-new-low" / (D + ".json")
+def _horizontal_document():
     rule = {
         "logic_version": "horizontal_v2",
         "price_basis": "qfq_low",
@@ -231,10 +230,11 @@ def test_horizontal_threshold_tolerance_matches_production(source):
         "latest_date": D,
         "anchor_date": DAYS[0],
         "base_range_pct": 12.00000000001,
+        "horizontal_rank": 1,
         "abs_window_return_pct": 5.00000000001,
         "max_close_deviation_pct": 8.00000000001,
     }
-    d = {
+    return {
         "date": D,
         "scan": {
             "status": "ok",
@@ -245,11 +245,53 @@ def test_horizontal_threshold_tolerance_matches_production(source):
             "candidate_count": 1,
         },
     }
+
+
+def test_horizontal_threshold_tolerance_matches_production(source):
+    path = source / "data/reports/no-new-low" / (D + ".json")
+    d = _horizontal_document()
     save(path, d)
     assert replay(source, "no-new-low").signals[0].code == A
-    r["base_range_pct"] = 12.001
+    d["scan"]["candidates"][0]["base_range_pct"] = 12.001
     save(path, d)
     assert not replay(source, "no-new-low").signals
+
+
+def test_horizontal_history_keeps_candidates_outside_top_twelve(source):
+    from backtest.signals.build import enrich
+    from .conftest import write_day
+
+    path = source / "data/reports/no-new-low" / (D + ".json")
+    d = _horizontal_document()
+    first = d["scan"]["candidates"][0]
+    pool = [
+        dict(first, code=str(600000 + i), horizontal_rank=i + 1, base_range_pct=5 + i / 2)
+        for i in range(13)
+    ]
+    d["scan"].update(candidates=pool, top_candidates=pool[:12], universe_count=13, candidate_count=13)
+    write_day(source / "data/reports", D, [r["code"] + ".SH" for r in pool])
+    save(path, d)
+    with Market(source, D, D) as market:
+        signals = strategy("no-new-low").replay(market).signals
+        cache = {}
+        rows = [enrich(market, signal, cache) for signal in signals]
+        assert [row["mechanical_rank"] for row in rows] == list(range(1, 14))
+        assert all(row["rank"] is None and row["ai"] is None for row in rows)
+        assert all("score" not in row and "review_status" not in row for row in rows)
+        assert all("PK" not in signal.reason for signal in signals)
+
+
+def test_horizontal_history_preserves_old_incomplete_comparison(source):
+    from backtest.signals.build import enrich
+
+    path = source / "data/reports/no-new-low" / (D + ".json")
+    d = _horizontal_document()
+    save(path, d | {"pk": {"status": "melted"}})
+    with Market(source, D, D) as market:
+        signal = strategy("no-new-low").replay(market).signals[0]
+        assert "未经 PK 截取" in signal.reason
+        row = enrich(market, signal, {})
+        assert row["review_status"] == "unverified" and row["mechanical_rank"] == 1
 
 
 def test_invalid_crossday_candidate_and_duplicate_batch_are_atomic(source):

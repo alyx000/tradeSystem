@@ -184,6 +184,11 @@ def render(recent, data, *, select_wording=None, history=None, tracking=None):
 
     if 'stage_c' in data:
         final_comparison.stage_c.highlight(data['stage_c'], featured)
+    if 'peer_five' in data:
+        for code, block in featured.items():
+            if block[0].endswith(' · C 组'):
+                block[0] += ' · ' + data['peer_five']['rows'][code]['industry']
+            block.append(final_comparison.peer_five.short(data['peer_five'], code))
     paragraphs.extend('  \n'.join(block) for block in featured.values())
     paragraphs.extend(ties)
     if 'history' in data.get('stage_c', {}):
@@ -269,6 +274,18 @@ def prepare(run, full_report, input_by, *, preview=False):
         c_codes = set(final_comparison.stage_c.current(group))
     elif run.name >= '2026-12-14':
         raise ValueError('缺少 C 组核验记录')
+    if 'peer_five' in data:
+        peers = final_comparison.peer_five
+        comparison = data['peer_five']
+        if (checked.get('peer_five_sha256') != peers.digest(comparison)
+                or data['program_sha256']['peer_five.py'] != sha(peers.__file__)
+                or comparison['end'] != run.name
+                or set(comparison['rows']) != (set(current['A']) | set(current['B']) | c_codes)
+                or peers.report(comparison) not in full.read_text()
+                or peers.report(comparison) not in detailed_list.read_text()):
+            raise ValueError('同板块五日涨幅对照或报告核验不通过')
+    elif run.name >= '2026-12-15':
+        raise ValueError('缺少同板块五日涨幅对照')
     a_codes = [p['code'] for p in data['persistence']['candidates']]
     if len(a_codes) != len(current['A']) or set(a_codes) != set(current['A']):
         raise ValueError('持续性样本与当日最终 A 组不一致')
@@ -334,6 +351,11 @@ def prepare(run, full_report, input_by, *, preview=False):
         record['stage_c_history'] = final_comparison.stage_c.checked_history(group)
         if body.count(final_comparison.stage_c.history_card(group)) != 1:
             raise ValueError('C 组历史跟踪短卡与核验记录不符')
+    if 'peer_five' in data:
+        record['peer_five_sha256'] = checked['peer_five_sha256']
+        record['peer_five_featured'] = {c:comparison['rows'][c] for c in featured}
+        if any(peers.short(comparison, c) not in body for c in featured):
+            raise ValueError('点名股缺少板块五日涨幅对照')
     proof = encode(record).encode()
     edition = hashlib.sha256(proof).hexdigest()
     card, receipt = folder / (edition + '.md'), folder / (edition + '.validation.json')

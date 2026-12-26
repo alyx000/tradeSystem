@@ -20,7 +20,7 @@ help:
 	@echo "  make dev-web       - run web dev server only"
 	@echo "  make dashboard-open - open dashboard in browser"
 	@echo "  make search-open   - open search center in browser"
-	@echo "  make commands-open - open commands center in browser"
+	@echo "  make commands-open - open the local command index (docs/commands.md)"
 	@echo "  make plan-open     - open plan workbench in browser"
 	@echo "  make knowledge-open - open knowledge workbench in browser"
 	@echo "  make ingest-open   - open ingest workbench in browser"
@@ -135,7 +135,7 @@ search-open:
 	open "http://localhost:5173/search"
 
 commands-open:
-	open "http://localhost:5173/commands"
+	open "docs/commands.md"
 
 plan-open:
 	open "http://localhost:5173/plans/$${DATE:-$$(date +%F)}"

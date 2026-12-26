@@ -114,7 +114,19 @@ def run(run_dir, input_by, finalize):
     group = data['stage_c']
     assert group['date'] == DAY and group['counts'] == check['stage_c'] == card_check['stage_c']
     assert data['program_sha256']['stage_c.py'] == sha(stage_c.__file__)
-    assert stage_c.build(RUN, calendar(RUN, data['market_coverage']), recent, {}) == group
+    open_days = calendar(RUN, data['market_coverage'])
+    assert stage_c.build(RUN, open_days, recent, {}) == group
+    if DAY >= '2026-12-15' or 'peer_five' in data:
+        import pandas as pd
+        from . import enrich, final_cohorts, peer_five
+        daily_path = RUN / 'cache/daily.pkl'
+        assert sha(daily_path) == data['sources'][str(daily_path)]
+        members, mapping = final_cohorts.read_members(RUN, recent, {})
+        peers = data['peer_five']
+        peer_five.verify(peers, open_days, enrich.valid_daily(pd.read_pickle(daily_path)),
+                         members, mapping, recent, group)
+        assert peer_five.digest(peers) == check['peer_five_sha256'] == card_check['peer_five_sha256']
+        assert card_check['peer_five_featured'] == {code: peers['rows'][code] for code in featured}
     c_history = stage_c.checked_history(group)
     assert c_history == card_check['stage_c_history'] and rebuilt.count(stage_c.history_card(group)) == 1
     assert stage_c.report(group) in full.read_text() and stage_c.report(group) in long_list.read_text()

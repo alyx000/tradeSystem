@@ -10,7 +10,7 @@ from backtest.scorecard import runner, storage
 from backtest.service import Job, inspect
 from backtest.signals import store
 
-from .conftest import DAYS
+from .conftest import A, DAYS
 from .fixture_board import make_tail
 from .test_scanners import volume
 
@@ -45,6 +45,145 @@ def test_main_no_db_not_silently_replayed(target):
     with pytest.raises(ValueError, match="历史库"):
         inspect(source, job())
     assert not (root / store.FILE).exists()
+
+
+@pytest.mark.parametrize("state", ["complete", "unarchived"])
+def test_retired_breakout_stays_queryable_without_new_batches_or_scores(target, state):
+    from backtest.signals import playback, query
+
+    from .test_signal_history import record, write
+
+    source, root = target
+    root.mkdir(parents=True, exist_ok=True)
+    name = "trend-breakout"
+    codes = (A,) if state == "complete" else ()
+    old = record(name, codes, state, "trend-30-launch-1", name)
+    old["origin"] = "recomputed"
+    if state == "unarchived":
+        old["provisional"] = True
+    write(root, [playback.canonical(old)])
+    volume(source, END)
+    result = sync(source, root)
+    assert result["standard"] and result["signals"] == 1
+    meta = storage.load(root, result["score_id"])
+    assert name not in meta["request"]["strategies"]
+    assert "trend-leader" in meta["request"]["strategies"]
+    assert name not in (root / "models.html").read_text()
+    assert name.encode() not in storage.read(root, result["score_id"], "scorecard.json")
+    assert sync(source, root)["signal_history"]["new_batches"] == 0
+    history = query.search(root, strategy=name)
+    assert history["batch_states"] == {state: 1}
+    assert history["signals"] == old["n"]
+    assert [row["day"] for row in history["items"]] == [DAYS[0]] * len(codes)
+    with pytest.raises(ValueError, match="未知策略"):
+        runner.run(source, root, END, 36, "USER", [name], now=local(END, "23:20"))
+
+
+@pytest.mark.parametrize("codes", [(A,), ()])
+@pytest.mark.parametrize("name", ["trend-breakout", "limit-contraction-close"])
+def test_inactive_replays_preserve_verified_display_only_lists(target, codes, name):
+    from backtest.signals import query
+
+    from .test_signal_history import record, write
+
+    source, root = target
+    root.mkdir(parents=True, exist_ok=True)
+    old = record(name, codes, "partial", "old-rule", name)
+    old["origin"] = "recomputed"
+    for row in old["rows"]:
+        row.update(
+            price=10.0, rank=None, industry=None, ai=None, model=None, observed=None
+        )
+    write(root, [old])
+    with closing(store.connect(root, write=True)) as db, db:
+        db.execute("pragma user_version=1")
+    if codes:
+        with closing(store.connect(root, write=True)) as db, db:
+            db.execute("update signals set name='被篡改'")
+        with pytest.raises(ValueError, match="摘要"):
+            sync(source, root)
+        with closing(store.connect(root, write=True)) as db, db:
+            assert db.execute("pragma user_version").fetchone()[0] == 1
+            db.execute("update signals set name='甲'")
+    sync(source, root)
+    assert sync(source, root)["signal_history"]["new_batches"] == 0
+    history = query.search(root, strategy=name)
+    assert history["batch_states"] == {"partial": 1}
+    assert history["signals"] == old["n"]
+    if name == "limit-contraction-close":
+        # v1 存量只有展示字段，不能把它当成有完整回放凭据的名单。
+        with pytest.raises(ValueError, match="回测凭据"):
+            inspect(source, job(name))
+
+
+def test_daily_import_uses_only_final_c_and_keeps_old_replays(target, monkeypatch):
+    from backtest.registry import strategy
+    from backtest.signals import build, playback, query
+    from backtest.strategies import volume_c
+    from backtest.strategies.post_sources import Archive, Item
+
+    from .test_volume_c import CALC, LIVE, sealed
+
+    source, root = target
+    sealed(source)
+    previous = DAYS[-2]
+
+    def historical(market, day, stage):
+        return "old-c", Archive(
+            "recomputed",
+            "old-c",
+            "partial",
+            local(day, "21:30"),
+            [Item(A, "甲", "旧 C 复算", "C/" + A)],
+        )
+
+    monkeypatch.setattr(volume_c, "recompute", historical)
+    model = strategy(CALC)
+    with Market(source, previous, previous) as m:
+        (batch,) = build.project(m, model, model.replay(m), local(previous, "23:20"))
+    assert batch["n"] == 1
+    pending = dict(
+        batch,
+        day=DAYS[0],
+        n=None,
+        rows=[],
+        state="unarchived",
+        batch=None,
+        source_at=None,
+        provisional=True,
+        playback={"batches": [], "matches": [], "minutes": [], "population": []},
+    )
+    root.mkdir(parents=True)
+    store.save(
+        root,
+        score_id="sc-old-c",
+        actor="USER",
+        day=previous,
+        now=local(previous, "23:20"),
+        context={DAYS[0]: {}, previous: {}},
+        batches=[playback.canonical(b) for b in (pending, batch)],
+        outcomes={},
+    )
+    monkeypatch.setattr(volume_c, "recompute", lambda *_: pytest.fail("日更不应复算 C"))
+    old = query.search(root, strategy=CALC)
+    result = sync(source, root)
+    assert result["standard"] and result["signals"] == 1
+    info = storage.load(root, result["score_id"])
+    assert LIVE in info["request"]["strategies"]
+    assert CALC not in info["request"]["strategies"]
+    for file in ("scorecard.json", "sources.json"):
+        assert CALC.encode() not in storage.read(root, result["score_id"], file)
+    assert query.search(root, strategy=LIVE)["signals"] == 1
+    kept = query.search(root, strategy=CALC)
+    assert kept["batch_states"] == old["batch_states"] == {"partial": 1, "unarchived": 1}
+    assert kept["items"][0]["revision"] == old["items"][0]["revision"]
+    assert sync(source, root)["signal_history"]["new_batches"] == 0
+    assert "仅离线复算" in (root / "models.html").read_text()
+    manual = runner.run(source, root, END, 2, "USER", [CALC], now=local(END, "23:20"))
+    assert manual["signals"] == 1 and not manual["standard"]
+    assert manual["signal_source"] == "signals.sqlite3"
+    with pytest.raises(ValueError, match="标准成绩"):
+        runner.run(source, root, END, 36, "USER", [CALC], sync_signals=True)
 
 
 def test_direct_after_removing_reports_keeps_pk_and_minutes(target, monkeypatch):

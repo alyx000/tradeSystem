@@ -47,7 +47,6 @@ SLOT = {
     "yin-variant-1400": "涨停次日放量大阴线突破 · 次日反包 14:00",
     "yin-variant-2015": "涨停次日放量大阴线突破 · 次日反包收盘",
     "yin-doji-2015": "涨停次日放量大阴线突破 · 突破后缩量十字星",
-    "trend-breakout": "趋势突破 · 全市场复算",
     "weekly-closed": "周线回撤 · 金叉周已收",
     "weekly-forming": "周线回撤 · 金叉周未收",
     "course-amp-close": "课程二 · 20cm 收盘复算",

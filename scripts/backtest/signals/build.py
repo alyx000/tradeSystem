@@ -45,8 +45,8 @@ def _source(m, signal, cache):
 
 
 def horizontal_rankings(doc):
-    """只投影原场次能复核的整榜，证据有缺口时不影响机械候选。"""
-    from services.no_new_low import pk
+    """只校验历史归档内的对局和原榜。证据有缺口时仍保留机械候选。"""
+    from services.no_new_low.scanner import competition_ranks, horizontal_v2_key
 
     try:
         d = doc["pk"]
@@ -54,7 +54,7 @@ def horizontal_rankings(doc):
         cards = {r["code"]: r for r in pool}
         if (
             d["status"] != "ok"
-            or not 2 <= len(cards) == len(pool) <= pk.C.PK_POOL_MAX
+            or not 2 <= len(cards) == len(pool) <= 12
             or pool != doc["scan"]["candidates"][: len(pool)]
             or len(pool) != doc["scan"]["pk_pool_count"]
         ):
@@ -75,7 +75,19 @@ def horizontal_rankings(doc):
                 return {}
             wins[match["winner"]] += 1
             pairs.remove(pair)
-        order, ranks = pk._build_order(list(cards), cards, wins, d["matches"])
+        # 旧榜依次按胜场、同胜场组内的直接胜场和原横盘事实破平。
+        direct = dict.fromkeys(cards, 0)
+        for match in d["matches"]:
+            if wins[match["a"]] == wins[match["b"]]:
+                direct[match["winner"]] += 1
+
+        def key(card):
+            code = card["code"]
+            return wins[code], direct[code], horizontal_v2_key(card)
+
+        ordered = sorted(pool, key=key, reverse=True)
+        order = [card["code"] for card in ordered]
+        ranks = competition_ranks(ordered, key)
         if d["wins"] == wins and d["order"] == order and d["ranks"] == ranks:
             return {c: (ranks[c], wins[c]) for c in order}
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
@@ -121,19 +133,20 @@ def enrich(m, s, cache):
             row["industry"] = item.get("industry") or item.get("sector") or s.industry
             if s.strategy == "no-new-low":
                 row["mechanical_rank"] = item.get("horizontal_rank")
-                if "horizontal" not in cache:
-                    cache["horizontal"] = horizontal_rankings(doc)
-                rank = cache["horizontal"].get(s.code[:6])
-                if rank:
-                    row.update(
-                        rank=rank[0],
-                        score=rank[1],
-                        score_kind="原榜胜场",
-                        ai="完成比较",
-                        review_status="complete",
-                    )
-                elif not cache["horizontal"]:
-                    row["review_status"] = "unverified"
+                if "pk" in doc:
+                    if "horizontal" not in cache:
+                        cache["horizontal"] = horizontal_rankings(doc)
+                    rank = cache["horizontal"].get(s.code[:6])
+                    if rank:
+                        row.update(
+                            rank=rank[0],
+                            score=rank[1],
+                            score_kind="原榜胜场",
+                            ai="完成比较",
+                            review_status="complete",
+                        )
+                    elif not cache["horizontal"]:
+                        row["review_status"] = "unverified"
             review = item.get("review")
             if isinstance(review, dict):
                 row.update(

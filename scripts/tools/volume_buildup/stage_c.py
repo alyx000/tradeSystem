@@ -8,7 +8,9 @@ from decimal import Decimal
 import pandas as pd
 from tools.volume_buildup_recent import observation_risk, read, sha
 
-VERSION = "post-limit-contraction-2026-12-13"
+LEGACY_VERSION = "post-limit-contraction-2026-12-13"
+MA5_FROM = "2026-12-15"
+VERSION = "post-limit-contraction-ma5-2026-12-15"
 UNKNOWN = {"missing_data", "missing_limit"}
 FIELDS = ("open", "high", "low", "close", "adj_factor", "vol")
 
@@ -83,9 +85,25 @@ def classify(days, rows, up, floor):
         or price(event[-1], "close") >= max(price(r, "close") for r in event[1:4])
     ):
         return "contraction_failed", None
+    # At least six consecutive open days were validated above, including L.
+    # Compare before rounding. A common positive adjustment divisor cancels.
+    closes = [price(r, "close") for r in event[-6:]]
+    ma5_checks = []
+    for i, session in enumerate(days[-2:]):
+        total_close = sum(closes[i:i + 5])
+        factor = dec(event[i - 2]["adj_factor"])
+        ma5_checks.append({
+            "date": session,
+            "close": event[i - 2]["close"],
+            "ma5": float(total_close / (5 * factor)),
+            "below": 5 * closes[i + 4] < total_close,
+        })
+    if all(row["below"] for row in ma5_checks):
+        return "below_ma5_twice", None
     return "matched", {
         "date": days[-1],
         "limit_date": day,
+        "ma5_checks": ma5_checks,
         "high_dates": window[21:24],
         "close": today,
         "down_limit": floor,
@@ -227,8 +245,9 @@ def summarize(days, scans):
     }
 
 
-def current(group):
-    if group["version"] != VERSION or len(group["rows"]) != group["counts"]["union"]:
+def current(group, *, archived=False):
+    legacy = archived and group["date"] < MA5_FROM and group["version"] == LEGACY_VERSION
+    if (group["version"] != VERSION and not legacy) or len(group["rows"]) != group["counts"]["union"]:
         raise ValueError("C 组版本或名单不符")
     if len({row["code"] for row in group["rows"]}) != len(group["rows"]):
         raise ValueError("C 组股票重复")
@@ -249,6 +268,17 @@ def current(group):
         ] != row["code"]:
             raise ValueError("C 组历史与当日状态不符")
         if row["state"] == "matched":
+            if group["date"] >= MA5_FROM:
+                checks = e.get("ma5_checks")
+                dates = sorted(group.get("coverage", {}))[-2:]
+                if (len(dates) != 2 or dates[-1] != group["date"] or not isinstance(checks, list)
+                        or len(checks) != 2 or not all(isinstance(r, dict) for r in checks)
+                        or [r.get("date") for r in checks] != dates
+                        or any(not positive(r.get("ma5")) or not positive(r.get("close"))
+                               or type(r.get("below")) is not bool
+                               or r["below"] != (r["close"] < r["ma5"]) for r in checks)
+                        or checks[-1]["close"] != e.get("close") or all(r["below"] for r in checks)):
+                    raise ValueError("C 组最近两个开放日的 MA5 证据不符")
             selected[e["code"]] = e
     if len(selected) != group["counts"]["current"]:
         raise ValueError("C 组当日数量不符")
@@ -294,6 +324,7 @@ def report(group):
             "C 组单独统计，与 A/B 可重叠。最近收盘涨停后 3 日均量至少为板前 20 日的 2 倍，"
             "每天至少达到基准，较前一高量日降幅不超过 20%。随后连续缩量 2 至 5 日，"
             "末日量不超过高量期均量的 70%，收盘低于高量期最高收盘，全程守住涨停日低点。"
+            "最近两个开放日若收盘都严格低于各自的 5 日均线则剔除，收盘等于均线不算跌破。"
             "以成交量衡量换手活跃程度，研究阈值未做样本外验证。"
         ),
         "",
@@ -308,6 +339,10 @@ def report(group):
             f"|{label}|{e['name']} {e['code']}|{dates}|{e['limit_date'][5:]}|"
             f"{e['volume_ratio']:.2f}|{e['pullback_bars']}日|{e['today_ratio']:.1%}|"
         )
+    screened = group["coverage"][group["date"]]
+    if screened.get("status") in ("complete", "partial"):
+        rejected = screened["reasons"].get("below_ma5_twice", 0)
+        lines.extend(["", f"当日通过原量价条件后，连续两日收盘低于 MA5 排除 {rejected} 只。"])
     lines.extend(["", "各行指标取最近一次命中日。每日可判定数 / 沪深样本数如下。", ""])
     for day, block in group["coverage"].items():
         if block["status"] == "source_failed":
@@ -317,6 +352,7 @@ def report(group):
             lines.append(f"{day[5:]}　{total - len(block['unknown'])}/{total} 只。  ")
     for key, label in [
         ("pending", "历史出现，今日待核"),
+
     ]:
         if group[key]:
             lines.append(label + "　" + "、".join(r["code"] for r in group[key]))

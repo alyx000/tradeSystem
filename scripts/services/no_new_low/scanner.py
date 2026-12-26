@@ -6,7 +6,7 @@
 偏离和期末净漂移三道硬门确认横盘，排除台阶式上涨。停牌日没有 K 线，不占天数。
 
 扫描只读取行情、复权因子、证券身份与当前申万二级成分快照，不写业务库、关注池
-或计划层。申万二级只作展示，不参与筛选、预截断或 PK；板块源失败会单独降级，
+或计划层。申万二级只作展示，不参与筛选和排序。板块源失败会单独降级，
 不影响已经由行情硬门确认的扫描状态。全市场硬源或覆盖门失败时返回
 ``source_failed``，不能把未完成扫描写成空候选。
 """
@@ -219,7 +219,7 @@ def _universe_map(rows: list[dict], date: str, min_market_rows: int) -> tuple[di
     return mapped, None
 
 
-def _competition_ranks(items: list[dict], key_fn) -> dict[str, int]:
+def competition_ranks(items: list[dict], key_fn) -> dict[str, int]:
     ranks: dict[str, int] = {}
     previous = object()
     rank = 0
@@ -232,8 +232,8 @@ def _competition_ranks(items: list[dict], key_fn) -> dict[str, int]:
     return ranks
 
 
-def _pool_business_key(item: dict) -> tuple:
-    """PK 强池按横盘质量排序；成交额只作最后破平，代码不参与业务名次。"""
+def horizontal_v2_key(item: dict) -> tuple:
+    """新旧归档共用的横盘排序依据。成交额仅用于最后破平，代码不参与名次。"""
     volume_ratio = _number(item.get("volume_ratio"))
     volume_stability = -abs(volume_ratio - 1.0) if volume_ratio is not None else float("-inf")
     return (
@@ -413,7 +413,7 @@ def run_daily(
             rejects["st_or_delist"] += 1
             continue
         # 历史停牌不占 8 根有效 K 线，但目标日必须有行情+复权联合事实；否则旧日
-        # amount 会被误标为 T 日成交额，也不属于本交易日可做横截面 PK 的候选。
+        # amount 会被误标为 T 日成交额，影响当日排序。
         if not bars_by_code[code] or bars_by_code[code][-1].get("trade_date") != date:
             rejects["target_day_no_joint_bar"] += 1
             continue
@@ -426,12 +426,11 @@ def run_daily(
     # 代码只保证序列化稳定；业务 rank 由不含代码的事实 key 计算，完全同值为并列。
     risk = SelectionRisk(date)
     candidates = risk.keep(candidates)
-    candidates.sort(key=lambda item: (_pool_business_key(item), item["code"]), reverse=True)
-    horizontal_ranks = _competition_ranks(candidates, _pool_business_key)
+    candidates.sort(key=lambda item: (horizontal_v2_key(item), item["code"]), reverse=True)
+    horizontal_ranks = competition_ranks(candidates, horizontal_v2_key)
     for item in candidates:
         item["horizontal_rank"] = horizontal_ranks[item["code"]]
     industry = _enrich_industries(registry, candidates)
-    pk_pool = candidates[: C.PK_POOL_MAX]
 
     return {
         "status": "ok", "date": date,
@@ -450,9 +449,7 @@ def run_daily(
         "universe_count": len(universe),
         "candidate_count": len(candidates),
         "candidates": candidates, "selection_risk": risk.audit,
-        "pk_pool": pk_pool,
-        "pk_pool_count": len(pk_pool),
-        "pk_excluded_count": max(len(candidates) - len(pk_pool), 0),
+        "top_candidates": candidates[: C.TOP_LIMIT],
         "rejects": dict(sorted(rejects.items())),
         "industry": industry,
         "sources": sources,

@@ -61,6 +61,8 @@ def test_catalog_and_loopback_boundary(app):
     c = client_for(app)
     response = c.get(BASE + "/strategies")
     assert response.status_code == 200
+    flags = {s["name"]: s["standard_scorecard"] for s in response.json()["strategies"]}
+    assert flags["limit-contraction"] and not flags["limit-contraction-close"]
     assert {s["name"] for s in response.json()["strategies"]} == {
         "board-break",
         "board-break-close",
@@ -92,7 +94,6 @@ def test_catalog_and_loopback_boundary(app):
         "course-yin-live",
         "course-yin-variant",
         "course-yin-doji",
-        "trend-breakout",
         "weekly-dip",
         "course-amp-close",
         "course-yin-close",
@@ -122,6 +123,7 @@ def test_catalog_and_loopback_boundary(app):
         {**ENVELOPE, "output": "../"},
         {"job": {**CFG, "source_root": "/"}, "input_by": "USER"},
         {"job": {**CFG, "strategies": ["__import__"]}, "input_by": "USER"},
+        {"job": {**CFG, "strategies": ["trend-breakout"]}, "input_by": "USER"},
         {
             "job": {**CFG, "engine": "vectorbt", "operation": "optimize"},
             "input_by": "USER",

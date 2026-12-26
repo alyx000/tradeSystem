@@ -2022,7 +2022,7 @@ def build_parser() -> argparse.ArgumentParser:
     from cli.bottom_rebreak import register_subparser as register_bottom_rebreak_subparser
     register_bottom_rebreak_subparser(subparsers)
 
-    # no-new-low (最近8根有效K线：基准低点后连续7根不创新低 → LLM两两PK)
+    # no-new-low (最近8根有效K线，基准低点后连续7根不创新低，按横盘收敛程度取前12只)
     from cli.no_new_low import register_subparser as register_no_new_low_subparser
     register_no_new_low_subparser(subparsers)
 

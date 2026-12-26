@@ -382,6 +382,46 @@ def test_pk_all_matches_verified():
         assert horizontal_rankings(doc | {"pk": pk | bad}) == {}
 
 
+def test_legacy_horizontal_ties_require_exact_original_order_and_shared_rank():
+    from backtest.signals.build import horizontal_rankings
+
+    a, b, c = "600003", "600002", "600001"
+    pool = [{"code": code, "base_range_pct": width} for code, width in [(a, 2), (b, 2), (c, 3)]]
+    pk = {
+        "status": "ok", "order": [a, b, c], "ranks": {a: 1, b: 1, c: 3},
+        "attempted": 3, "total": 3, "invalid": 0, "wins": {a: 1, b: 1, c: 1},
+        "matches": [
+            {"a": x, "b": y, "winner": w, "state": "valid"}
+            for x, y, w in [(a, b, a), (a, c, c), (b, c, b)]
+        ],
+    }
+    doc = {"pk": pk, "scan": {"pk_pool": pool, "pk_pool_count": 3, "candidates": pool}}
+    assert horizontal_rankings(doc) == {a: (1, 1), b: (1, 1), c: (3, 1)}
+    assert horizontal_rankings(doc | {"pk": pk | {"order": [b, a, c]}}) == {}
+    assert horizontal_rankings(doc | {"pk": pk | {"ranks": {a: 1, b: 2, c: 3}}}) == {}
+
+
+def test_legacy_horizontal_direct_wins_take_priority_over_narrower_range():
+    from backtest.signals.build import horizontal_rankings
+
+    a, b, c, d = "600001", "600002", "600003", "600004"
+    pool = [
+        {"code": code, "base_range_pct": i}
+        for i, code in enumerate((a, b, c, d), 1)
+    ]
+    # 同为一胜，b 直接赢了 a，原榜仍列在振幅更窄的 a 之前。
+    pk = {
+        "status": "ok", "order": [c, d, b, a], "ranks": {c: 1, d: 2, b: 3, a: 4},
+        "attempted": 6, "total": 6, "invalid": 0, "wins": {a: 1, b: 1, c: 2, d: 2},
+        "matches": [
+            {"a": x, "b": y, "winner": w, "state": "valid"}
+            for x, y, w in [(a, b, b), (a, c, a), (a, d, d), (b, c, c), (b, d, d), (c, d, c)]
+        ],
+    }
+    doc = {"pk": pk, "scan": {"pk_pool": pool, "pk_pool_count": 4, "candidates": pool}}
+    assert horizontal_rankings(doc) == {c: (1, 2), d: (2, 2), b: (3, 1), a: (4, 1)}
+
+
 def test_0323_partial_one_part_keeps_other_models(source, monkeypatch):
     from backtest.data.point_in_time import Market
     from backtest.signals import courses

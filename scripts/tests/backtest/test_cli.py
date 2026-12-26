@@ -47,6 +47,13 @@ runpy.run_path("scripts/main.py",run_name="__main__")
 def test_architecture_parser_isolated_and_reject_push():
     data = cli("list")
     assert any(x["name"] == "board-break" for x in data["strategies"])
+    flags = {x["name"]: x["standard_scorecard"] for x in data["strategies"]}
+    assert flags["limit-contraction"] and not flags["limit-contraction-close"]
+    assert cli("inspect", "--strategy", "limit-contraction-close")["strategy"] == next(
+        x for x in data["strategies"] if x["name"] == "limit-contraction-close"
+    )
+    assert all(x["name"] != "trend-breakout" for x in data["strategies"])
+    assert cli("inspect", "--strategy", "trend-breakout", expect=2)["status"] == "error"
     metadata = cli("inspect", "--strategy", "board-break")
     assert metadata["strategy"]["stages"] == ["open-review-5m", "open-review", "tail"]
     assert metadata["local_only"]

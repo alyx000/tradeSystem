@@ -16,7 +16,6 @@ SCHEMA = "strategy-scorecard-v1"
 WINDOWS = (5, 10, 20)
 REBUILT = {
     "limit-contraction-close",
-    "trend-breakout",
     "weekly-dip",
     "course-amp-close",
     "course-yin-close",

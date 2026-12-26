@@ -51,7 +51,7 @@ def test_report_summarizes_actual_lists_without_replays_or_pk_duplicates():
         row("tail", 5, 4, 0.04),
         row("tail", 3, 3, 0.9, cohort="pk3"),
         row("no-new-low", 15, 6, -0.02),
-        row("trend-breakout", 2, 2, 0.05, origin="recomputed"),
+        row("course-amp-close", 2, 2, 0.05, origin="recomputed"),
         row("tgb-wide-range", 11, None, None),
     )
     copy = render_brief(doc)
@@ -356,7 +356,7 @@ def test_environment_uses_today_matching_label_and_checked_contrast_only():
 
 
 def test_replay_and_partial_slots_do_not_pad_empty_results():
-    doc = document(row("trend-breakout", 100, 90, 0.08, origin="recomputed"))
+    doc = document(row("course-amp-close", 100, 90, 0.08, origin="recomputed"))
     text = render_brief(doc)
     assert "未计算" in text and "+8.00%" not in text and "没有选出" not in text
     assert "100" not in text and "90%" not in text and "复算" not in text
@@ -378,14 +378,14 @@ def test_mobile_brief_limits_changes_and_results_without_conflating_older_picks(
         ("volume-buildup", (2, 0.01), (4, -0.01)),
         ("tail-scan", (4, 0.02), (2, -0.04)),
         ("opening-large-bearish", (2, 0.02), (1, -0.06)),
-        ("trend-breakout", (1, -0.10), (5, 0.15)),
+        ("course-amp-close", (1, -0.10), (5, 0.15)),
     ):
         item = row(
             name,
             5,
             3,
             0.01,
-            origin="recomputed" if name == "trend-breakout" else "archive",
+            origin="recomputed" if name == "course-amp-close" else "archive",
         )
         doc = timeline(item, old=old, new=new)
         items.append(item)
@@ -393,7 +393,7 @@ def test_mobile_brief_limits_changes_and_results_without_conflating_older_picks(
     card = render_brief(doc)
     assert card.count("走强") == card.count("走弱") == 1
     assert "走强 · 断板反包尾盘" in card and "走弱 · 开盘过大阴" in card
-    assert "趋势突破" not in card and "15.00%" not in card
+    assert "高振幅" not in card and "15.00%" not in card
     assert "前2名和后2名" in card and card.count("\n- ") == 4
     assert "5/5" not in card and len(card) < 500
 

@@ -140,6 +140,26 @@ def test_run_daily_matches_qfq_seven_following_bars_and_excludes_st_b_share():
     assert result["rejects"]["new_low_within_seven_bars"] == 1
     assert result["rejects"]["st_or_delist"] == 1
     assert result["rejects"]["b_share"] == 1
+    assert result["top_candidates"] == result["candidates"]
+
+
+def test_top_twelve_keep_mechanical_order_and_ties_without_truncating_candidates():
+    dates = _dates(8)
+    registry = _Registry(dates)
+    # 第 1 只成交额更大，其余 12 只同分，代码只稳定展示顺序。
+    registry.codes = ("600001", *(str(600010 + i) for i in range(12)))
+    registry.identity = [dict(registry.identity[0], ts_code=f"{code}.SH") for code in registry.codes]
+    conn = _conn(dates)
+    try:
+        result = scanner.run_daily(conn, registry, dates[-1], snapshot_market_days=8, min_market_rows=2)
+    finally:
+        conn.close()
+    candidates = result["candidates"]
+    assert result["candidate_count"] == len(candidates) == 13
+    assert [c["code"] for c in candidates] == ["600001", *reversed(registry.codes[1:])]
+    assert [c["horizontal_rank"] for c in candidates] == [1] + [2] * 12
+    assert result["top_candidates"] == candidates[:12]
+    assert not any(k.startswith("pk") for k in result)
 
 
 def test_suspension_dates_do_not_count_as_stock_bars():
@@ -212,7 +232,7 @@ def test_horizontal_pool_prefers_tighter_shape_before_liquidity():
         "base_range_pct": 10, "max_close_deviation_pct": 6,
         "abs_window_return_pct": 4, "volume_ratio": 1.0, "today_amount_yi": 100,
     }
-    assert scanner._pool_business_key(tight) > scanner._pool_business_key(loose)
+    assert scanner.horizontal_v2_key(tight) > scanner.horizontal_v2_key(loose)
 
 
 def test_industry_source_failure_is_visible_but_does_not_invalidate_scan():

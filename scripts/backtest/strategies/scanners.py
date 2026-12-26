@@ -220,7 +220,8 @@ def other(m, day, stage):
                 and 0 <= r["max_close_deviation_pct"] <= 8 + 1e-9
             )
         version = "horizontal_v2"
-        rows = items(selected, "七天横盘机械入选，未经 PK 截取", "scan/candidates")
+        reason = "七天横盘机械入选，未经 PK 截取" if "pk" in d else "七天横盘机械入选"
+        rows = items(selected, reason, "scan/candidates")
     elif stage == "opening-large-bearish":
         d = json.loads(raw)
         require(

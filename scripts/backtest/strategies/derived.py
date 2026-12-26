@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import numpy as np
 from services.board_break_intraday.data import digest, limit_rows
 from services.course_model_scanner import _matches_close, _quotes_by_code, _valid_list
-from services.trend_leader.observations import PARAMETERS, analyze
 from services.weekly_dip.conditions import evaluate_stock
 from utils.course_models import (
     evaluate_20cm_amplitude,
@@ -49,21 +48,6 @@ def low_rsi(ds, prices):
     )
 
 
-def _shortlist(ds, prices, weekly):
-    if weekly:
-        return low_rsi(ds, prices)
-    tail = prices[-6:]
-    high = tail[:-1, :, 1] * (tail[:-1, :, 6] / tail[-1, :, 6])
-    return (
-        (tail[-1, :, 3] > tail[-1, :, 0])
-        & (tail[-1, :, 3] >= high.max(axis=0) - 1e-9)
-        & (
-            tail[-1, :, 4] / tail[:-1, :, 4].mean(axis=0)
-            >= PARAMETERS["launch_volume_ratio"] - 1e-9
-        )
-    )
-
-
 def _complete(cube):
     o, h, l, c = (cube[:, :, i] for i in range(4))
     return (
@@ -73,16 +57,16 @@ def _complete(cube):
     )
 
 
-def _scan(m, day, weekly):
-    need = 260 if weekly else 30
+def _scan_weekly(m, day):
+    need = 260
     at, ds, names, prices = window(m, day, need)
     complete = _complete(prices)
     evaluated = int(complete.sum())
     require(evaluated > 0, "无完整历史窗口")
-    closed = week_closed(m, day) if weekly else None
-    results = {"weekly-closed": [], "weekly-forming": [], "trend-breakout": []}
+    closed = week_closed(m, day)
+    results = {"weekly-closed": [], "weekly-forming": []}
     with np.errstate(invalid="ignore", divide="ignore"):
-        chosen = np.flatnonzero(complete & _shortlist(ds, prices, weekly))
+        chosen = np.flatnonzero(complete & low_rsi(ds, prices))
     codes = list(names)
     for i in chosen:
         code = codes[i]
@@ -92,24 +76,16 @@ def _scan(m, day, weekly):
         ]
         bars = apply_qfq(rows, rows, keys=OHLC_PRICE_KEYS)
         require(bars, "复权失败")
-        if weekly:
-            result = evaluate_stock(bars, day, current_week_closed=closed)
-            require(result["state"] == "ok", "周线窗口不够")
-            if not result["weekly_hit"]:
-                continue
-            group = "weekly-closed" if result["week_complete"] else "weekly-forming"
-            daily = "日线确认" if result["daily_confirmed"] else "日线未确认"
-            reason = (
-                f"{result['signal_week']} 金叉 K {result['kd']['k']:.2f}，"
-                f"当前 RSI7 {result['rsi']['value']:.2f}，{daily}"
-            )
-        else:
-            result = analyze(bars, day, {"supported": None})
-            require(result["state"] != "missing_data", "趋势启动判定失败")
-            if result["state"] != "launched" or result["launch_date"] != day:
-                continue
-            group = "trend-breakout"
-            reason = f"阳线突破前五高，成交量为前五日均量的 {result['launch_volume_ratio']:.2f} 倍"
+        result = evaluate_stock(bars, day, current_week_closed=closed)
+        require(result["state"] == "ok", "周线窗口不够")
+        if not result["weekly_hit"]:
+            continue
+        group = "weekly-closed" if result["week_complete"] else "weekly-forming"
+        daily = "日线确认" if result["daily_confirmed"] else "日线未确认"
+        reason = (
+            f"{result['signal_week']} 金叉 K {result['kd']['k']:.2f}，"
+            f"当前 RSI7 {result['rsi']['value']:.2f}，{daily}"
+        )
         results[group].append(Item(code, names[code], reason, code))
     gaps = []
     absent = identity_gaps(m, day)
@@ -121,7 +97,7 @@ def _scan(m, day, weekly):
         gaps.append(
             f"{len(names) - evaluated} 只缺连续 {need} 日日线或因子，含新股及停牌"
         )
-    if weekly and closed is None:
+    if closed is None:
         gaps.append("本周剩余交易日历未核全，当周金叉视为未收周")
     extra = {
         "source_gaps": gaps,
@@ -130,20 +106,23 @@ def _scan(m, day, weekly):
         "lookback_start": ds[0],
         "source_at": at.isoformat(),
     }
-    version = "weekly-89ea0444-260" if weekly else "trend-30-launch-1"
     return {
         stage: Archive(
-            "recomputed", version, "partial" if gaps else "complete", at, picks, extra
+            "recomputed",
+            "weekly-89ea0444-260",
+            "partial" if gaps else "complete",
+            at,
+            picks,
+            extra,
         )
         for stage, picks in results.items()
     }
 
 
-def mechanical(m, day, stage):
-    weekly = stage.startswith("weekly-")
-    key = ("recomputed-screen", day, weekly)
+def weekly_dip(m, day, stage):
+    key = ("weekly-dip", day)
     if key not in m._cache:
-        m._cache[key] = _scan(m, day, weekly)
+        m._cache[key] = _scan_weekly(m, day)
     return f"{FOLDER}/{day}/report.json", m._cache[key][stage]
 
 
@@ -238,18 +217,11 @@ def amplitude(m, day, stage):
 
 def entries():
     yield (
-        "trend-breakout",
-        "趋势突破 · 全市场复算",
-        FOLDER,
-        ("trend-breakout",),
-        mechanical,
-    )
-    yield (
         "weekly-dip",
         "周线回撤 · 复算",
         FOLDER,
         ("weekly-closed", "weekly-forming"),
-        mechanical,
+        weekly_dip,
     )
     yield (
         "course-amp-close",

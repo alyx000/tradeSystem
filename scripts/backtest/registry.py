@@ -105,6 +105,10 @@ class Replay(Protocol):
     def __call__(self, market: Market) -> Playback: ...
 
 
+# 保留原适配器供独立旧档离线复算，标准日更不再生成这些策略的信号。
+OFFLINE_REPLAYS = frozenset({"limit-contraction-close"})
+
+
 @dataclass(frozen=True)
 class Strategy:
     name: str
@@ -113,6 +117,10 @@ class Strategy:
     stages: tuple[str, ...]
     archive: str
     replay: Replay | None
+
+    @property
+    def standard_scorecard(self) -> bool:
+        return self.replay is not None and self.name not in OFFLINE_REPLAYS
 
     def describe(self):
         from .signals.store import FILE
@@ -125,11 +133,17 @@ class Strategy:
             "archive": self.archive,
             "mode": "local_only",
             "signal_source": FILE,
-            "standard_scorecard": self.replay is not None,
+            "standard_scorecard": self.standard_scorecard,
         }
 
 
 def strategies():
+    """标准日更、信号导入和钉钉回执核对共用同一份名单。"""
+    return [model for model in catalog() if model.standard_scorecard]
+
+
+def catalog():
+    """手动研究保留全部已注册策略，包括离线复算和补充选股。"""
     from .strategies import board_break, post, scanners
 
     return [
@@ -143,13 +157,6 @@ def strategies():
         ),
         *post.strategies(),
         *scanners.strategies(),
-    ]
-
-
-def catalog():
-    """补充正式选股允许单独回测。日更和推送仍使用原注册清单。"""
-    return [
-        *strategies(),
         *(
             Strategy(name, title, "supplement-v1", slots, "signals.sqlite3", None)
             for name, title, slots in (

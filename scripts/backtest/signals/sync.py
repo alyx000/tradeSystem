@@ -6,7 +6,7 @@ from itertools import groupby
 from ..config import parse_json
 from ..data.calendar import local
 from ..data.point_in_time import Market
-from ..registry import strategy
+from ..registry import OFFLINE_REPLAYS, strategy
 from ..reports import home
 from ..scorecard import storage
 from ..scorecard.context import environment
@@ -46,6 +46,22 @@ def _identity(b):
     )
 
 
+def _verify_legacy_recomputed(db, batch):
+    """停止日更的复算不再重新选股。旧库无回放凭据，按原批次摘要核对。"""
+    digest = db.execute(
+        "select digest from current_batches where day=? and strategy=? and stage=?",
+        _key(batch),
+    ).fetchone()[0]
+    if store.fingerprint(batch) != digest:
+        # 早期复算未写 score，SQLite 回读时会把该列补成 NULL。
+        for row in batch["rows"]:
+            if row["score"] is None:
+                del row["score"]
+        playback.require(store.fingerprint(batch) == digest, "旧版复算批次摘要不符")
+    # 在计算反馈前封存，避免为历史名单补填行业或构造回放证据。
+    playback.canonical(batch)
+
+
 def _collect(source, db, days, names, asof):
     upgrade = db.execute("pragma user_version").fetchone()[0] == store.DISPLAY_ONLY
     sealed = {}
@@ -56,7 +72,16 @@ def _collect(source, db, days, names, asof):
         # 当天在晚间收尾前手动执行，暂留空缺供正式收尾核对，已验证名单始终封存。
         for b, digest in stored:
             key = _key(b)
-            if digest is None:
+            # 本轮会重建覆盖日的索引。停更前的暂存缺口也要原样保留。
+            if (
+                b["strategy"] == b["stage"]
+                and (b["strategy"] == "trend-breakout" or b["strategy"] in OFFLINE_REPLAYS)
+                and b["origin"] == "recomputed"
+            ):
+                if digest is None:
+                    _verify_legacy_recomputed(db, b)
+                sealed[key] = b
+            elif digest is None:
                 if b["n"] is not None:
                     previous[key] = _identity(b)
             elif not b.get("provisional"):
@@ -66,7 +91,7 @@ def _collect(source, db, days, names, asof):
             for n in names
             if any((day, n, t) not in sealed for t in strategy(n).stages)
         )
-        extra = not stored or any(not sig or b.get("provisional") for b, sig in stored)
+        extra = not stored or any(not sig or _key(b) not in sealed for b, sig in stored)
         if missing or extra:
             needed.append((idx, day, (missing, extra)))
     additions = []

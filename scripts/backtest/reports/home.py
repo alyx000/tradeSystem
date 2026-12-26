@@ -176,6 +176,8 @@ def _models(root, doc):
         state = (
             "可单独回测"
             if m.replay is None
+            else "仅离线复算及历史回测"
+            if not m.standard_scorecard
             else "未在这份成绩单中"
             if m.name not in members
             else "已有到期成绩"
@@ -188,7 +190,7 @@ def _models(root, doc):
         )
     count = sum(m.name in scored for m in models)
     body = (
-        f"<p>回测从统一信号历史库读取名单。已注册 {len(models)} 个策略，其中 {sum(m.replay is None for m in models)} 个补充策略可单独回测。"
+        f"<p>回测从统一信号历史库读取名单。已注册 {len(models)} 个策略，其中 {sum(m.standard_scorecard for m in models)} 个参加标准日更，其余可单独研究。"
         f"最近标准成绩单截至 <time>{escape(doc.get('date', '待生成'))}</time>，"
         f"其中 {count} 个已注册策略有可计分的 T+1 样本。仅本机查看。</p>"
         "<article><b>已有选股程序时，发给助手</b>"

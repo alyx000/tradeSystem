@@ -112,7 +112,7 @@
 |------|------|
 | `make commands-check` | verify docs/commands.md is up to date |
 | `make commands-doc` | regenerate docs/commands.md from Makefile |
-| `make commands-open` | open commands center in browser |
+| `make commands-open` | open the local command index (docs/commands.md) |
 | `make holdings-refresh` | refresh sqlite holding quotes for a date |
 | `make ingest-reconcile` | reconcile stale running ingest records |
 | `make knowledge-draft-from-teacher-note` | draft from teacher_notes (NOTE_ID=) |

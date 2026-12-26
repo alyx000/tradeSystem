@@ -4,6 +4,9 @@
 
 
 [堆量与涨停后缩量](../../docs/volume-buildup.md)和[宽幅震荡](../../docs/tgb-wide-range.md)分别按运行目录 `data/reports/volume-buildup/recurring-contract.md`、`data/reports/tgb-wide-range/recurring-contract.md` 最新修订执行。沿用各自基线、短卡校验及发送条件。缺契约时不猜测或重建。
+
+C 组正式选股、近五日跟踪和原短卡继续按堆量契约执行。契约中关于 23:20 分列两份 C 组成绩的旧说明已停用。[标准日更](../../docs/backtest/scorecard.md)仅保留 R15 `limit-contraction`，R16 `limit-contraction-close` 仅供历史查询与离线复算，不补正式缺档。
+
 盘后六组复核与 0408、0323 的共享额度及各自边界见[课程交接](research.md#课程与形态定时交接)。
 
 ## 形态扫描与六组本地复核
@@ -22,11 +25,13 @@
 
 ## 七天横盘不创新低
 
-- `scripts/project-python scripts/main.py no-new-low daily ...`（七天横盘不创新低盘后观察，出处 `teacher_notes#548`：每票最近 8 根有效 K 线首根为基准，后续连续 7 根前复权最低价不低于基准，相等允许、停牌日不占根数；另以总振幅≤12%、收盘相对锚点最大偏离≤8%、期末净漂移≤±5%硬性排除台阶式上涨/大幅冲高回落；全市场日线与复权因子经过唯一性、有效行、联结率和目标日宇宙覆盖硬门，剔 ST、退市及沪深 B 股；全量候选写 JSON，并按申万二级当前成分快照列板块，板块仅展示、不参与筛选/强池/PK，缺失或失败显式 `partial/source_failed`；按横盘收敛事实预截前 12 只（成交额仅最后破平）进入最多 66 场 LLM 两两循环赛，禁止奖励区间上涨/低点大幅抬高/相对强度，按胜场、同胜场组直接交手胜场、横盘事实排序，完全同证据共享名次且不按代码制造排名，熔断时不伪造名次；核心行情 `source_failed` 告警且非零退出；先原子落 `data/reports/no-new-low/YYYY-MM-DD.md/.json/.html` 再推钉钉；支持 `--no-push` / `--dry-run` / `--no-llm`；无池无状态，不写 SQLite、持仓、关注池、认知或计划层，不给买卖建议；工作日 23:20 独立 launchd，不进 `schedule`/APScheduler） 全量合格名单在 Markdown / 可搜索 HTML 按板块展示（板块内代码顺序仅供查找），极窄横盘前 12 只及 PK 单列附表；钉钉明确标记摘要，名次不代表综合质量。
+- `scripts/project-python scripts/main.py no-new-low daily` 按 `teacher_notes#548` 观察最近 8 根有效 K 线。后 7 根前复权最低价均不低于首根基准，允许相等，停牌日不计。总振幅 ≤12%、收盘相对锚点最大偏离 ≤8%、期末净漂移绝对值 ≤5%。核验日线与复权因子的唯一性、有效行、联结率和目标日宇宙覆盖，剔除 ST、退市及沪深 B 股。
+- 全量合格名单按板块展示，板块内按代码查找。申万二级取当前成分快照，仅供展示，缺失或失败标 `partial` 或 `source_failed`。按总振幅、最大收盘偏离、期末净漂移绝对值、量比与 1 的距离从小到大排序，最后按当日成交额从大到小破平。全部相同则并列，代码只稳定展示顺序。单列机械排序前 12 只，不调用模型。
+- 工作日 23:20 由独立 launchd 启动，不进 `schedule` 或 APScheduler。先原子写入 `data/reports/no-new-low/YYYY-MM-DD.md/.json/.html`，再发钉钉摘要。核心行情 `source_failed` 发告警并非零退出。`--no-push` 只落盘，`--dry-run` 只打印。扫描不写业务库、持仓、关注池、认知或计划，不给买卖建议。
 
 2026-10-29 七天横盘不创新低故障修复：Tushare 镜像客户端固定向根地址按请求体接口名路由，兼容 SDK 1.4.25 追加接口路径的变化；HTTP/协议错误不得降成空表，初始化须返回有效目标日历。证券宇宙、日线和复权接口失败保留来源错误（隐藏上游账户链接），不再被 `rows:0` 覆盖；真实空结果仍接受原数量/覆盖硬门。手工补跑使用 `no-new-low daily --date YYYY-MM-DD --no-push --input-by USER`，定时入口请求者默认 `launchd`，报告记录 `input_by`。
 
-发布审查补充：日历窗口逐自然日核验完整性；行情与复权代码在数值过滤前独立查重；模型返回非法 winner 类型按无效对局处理，不得打断报告归档。
+日历窗口按自然日核验完整性，行情与复权代码在数值过滤前独立查重。
 
 ## 均线二波与尾盘强势股
 
