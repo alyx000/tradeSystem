@@ -1,6 +1,6 @@
 # Codex Quick Reference
 
-> 面向 `tradeSystem` 的短版速查表。需要完整模板时看 [`docs/codex-prompts.md`](/Users/alyx/tradeSystem/docs/codex-prompts.md)，需要使用说明时看 [`docs/codex-workflows.md`](/Users/alyx/tradeSystem/docs/codex-workflows.md)，需要高频实战案例时看 [`docs/codex-task-recipes.md`](/Users/alyx/tradeSystem/docs/codex-task-recipes.md)，需要直接贴到 Obsidian / Notion 时看 [`docs/codex-prompts-obsidian.md`](/Users/alyx/tradeSystem/docs/codex-prompts-obsidian.md) 和 [`docs/codex-prompts-notion.md`](/Users/alyx/tradeSystem/docs/codex-prompts-notion.md)。
+> 常用短句见[快捷提示词](PROMPTS.md)。完整模板、使用说明和[专项案例](docs/codex-prompts.md#专项案例)统一维护在 [Codex 提示词](docs/codex-prompts.md)。
 
 ## Debug
 

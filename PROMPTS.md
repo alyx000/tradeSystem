@@ -1,6 +1,6 @@
 # PROMPTS
 
-> 最短入口版。打开仓库后如果只想快速复制一条，就从这里拿。完整模板见 [`docs/codex-prompts.md`](/Users/alyx/tradeSystem/docs/codex-prompts.md)，高频实战见 [`docs/codex-task-recipes.md`](/Users/alyx/tradeSystem/docs/codex-task-recipes.md)，使用说明见 [`docs/codex-workflows.md`](/Users/alyx/tradeSystem/docs/codex-workflows.md)。
+> 直接复制下方短句。需要限定修改范围或指定验收条件时，使用 [Codex 提示词与案例](docs/codex-prompts.md)。审查和离线巡检入口见[速查表](AGENTS-CODEX-QUICKREF.md)。
 
 ## Debug
 
@@ -17,5 +17,5 @@ review 当前改动，重点找这些问题：绕过人工确认直接写 confir
 ## 每日巡检
 
 ```text
-按 AGENTS.md 对仓库做一次每日固定巡检，重点覆盖：CLI/API/Web 是否仍共用同一 service，`plan`、`knowledge`、`ingest` 是否有语义漂移，标准写入命令是否显式带 `--input-by`，`plan diagnose` 缺快照时是否正确降级到 `missing_data`，新增命令、Skill 或入口后文档索引是否同步，是否存在缺失测试、缺失状态校验、错误双写。输出 1. 确定问题 2. 可疑风险 3. 可顺手修的机械问题。如果机械问题范围可控，直接修掉并验证。
+按 AGENTS.md 只读巡检 plan、knowledge、ingest。核对 CLI/API/Web 的服务与校验、--input-by、plan diagnose 证据不足时的 missing_data、双写、测试和文档索引。分列确定问题、可疑风险、可机械修复项和未检查范围。不修改文件、不补跑、不推送。
 ```

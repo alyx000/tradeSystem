@@ -16,7 +16,7 @@
 | [market-tasks](market-tasks/SKILL.md) | 盘前盘后、监控、市场统计、扫描、资讯、研报 |
 | [ingest-inspector](ingest-inspector/SKILL.md) | 采集记录、运行健康、接口诊断、受限补采 |
 | [daily-review](daily-review/SKILL.md) | 每日与每周复盘、八步分析、正式 HTML |
-| [review-and-plan](review-and-plan/SKILL.md) | 短线复盘（支持指定日期与归档）、双线异动速查、盘前完整预案与默认同步交付交互式 HTML 作战看板 |
+| [review-and-plan](review-and-plan/SKILL.md) | 短线复盘（支持指定日期与归档）、双线异动速查、午间复盘、盘前完整预案与默认同步交付交互式 HTML 作战看板 |
 | [sector-projection-analysis](sector-projection-analysis/SKILL.md) | 板块推演、龙头识别 |
 | [record-notes](record-notes/SKILL.md) | 老师观点、行业、宏观录入 |
 | [cognition-evolution](cognition-evolution/SKILL.md) | 认知、验证实例、周期复盘 |
@@ -103,10 +103,10 @@
 | ETF 期权与机构调研 | `scripts/tools/etf_options.py`（`snapshot`、`show`）查 `get_etf_option_chain`。`scripts/tools/institution_survey.py`（`scan`、`detail`、`show`）查 `get_institution_surveys` |
 | 筹码与分笔 | `scripts/tools/chip_distribution.py`（`calc`、`show`）查前复权与缺因子保护。`scripts/tools/stock_ticks.py`（`fetch`、`show`）用 `get_stock_ticks` 查最近交易日沪深 A 股与 ETF，不回补历史 |
 | 课程定时 | 本机 `course-models` 独立执行四个时点，定时发送、覆盖和交接见[课程专题](../topics/research.md#课程与形态定时交接)。不与手工入口或旧 Codex 任务并跑。 |
-| 课程模型 | `scripts/tools/course_models.py` 的 `macd-cyq` 查涨停日，`macd-cyq-intraday` 核对次日 09:35 或 14:00。另有 `amp-20cm`、`backtest`、`show`。按事实日与时槽核对，盘后日线单列，缺源保留缺口。历史单日 MACD+CYQ 扫描遇到同日因子冲突时，仅在全窗相对倍数为 1、逐日价格和冲突日归档均核验通过后纳入事后评估。保留绝对因子冲突，不用于盘中父池或回测。 |
+| 课程模型 | `scripts/tools/course_models.py` 的 `macd-cyq` 查涨停日，`macd-cyq-intraday` 核对次日 09:35 或 14:00。另有 `amp-20cm`、`yin-break`、`backtest`、`show`、`yearly-validate`。年度验证指定 `--output` 时须带 `--input-by`。按事实日与时槽核对，盘后日线单列，缺源保留缺口。历史单日 MACD+CYQ 扫描遇到同日因子冲突时，仅在全窗相对倍数为 1、逐日价格和冲突日归档均核验通过后纳入事后评估。保留绝对因子冲突，不用于盘中父池或回测。 |
 | 定时观察 | `scripts/tools/volume_buildup_recent.py`、`scripts/tools/tgb_wide_range_prepare.py`、`scripts/tools/tgb_wide_range_notify.py`。按 `data/reports/volume-buildup/recurring-contract.md` 和 `data/reports/tgb-wide-range/recurring-contract.md` 各自最新授权验收 |
 | 慧博 | `scripts/workflows/huibo_helper.py` 和 `node scripts/workflows/research-digest-workflow.mjs daily --drive-folder-id …`。先 `should-run`，按研报附录核验下载前跨日查重、Google Drive 归档、独立审计、阅读、临时 PDF 清理、发布与配图，禁用旧流程和 `--resume` |
-| 复盘 HTML | `scripts/tools/handwritten_review.py`（`import`、`build`、`amend`，修订核验预期 SHA）、`scripts/tools/weekly_handwritten_audit.py`、[正式组装器](daily-review/references/html-report-template/assemble_report.py)；短线复盘与盘前预案另配只读采集 `.agents/skills/review-and-plan/scripts/collect_review_plan.py`（`post`、`pre`，支持指定日期与防未来数据截断）、归档前校验 `lint_review_doc.py`、确认录入后 Drive 备份脚本 `sync_review_gdrive.py`（核验未共享私有目录与零账户 ID，原地同步 `YYYY-MM-DD.md` 与 `index.html`，配合 Notion MCP 同步零账本手机端次日观察锚数据库）及 Google Calendar 时间锚幂等同步脚本 `sync_review_gcalendar.py`（硬拦截共享日历与零账本金额，按 `[ts-anchor:...]` 同步 09:10 Notion 入口、未来高优事件、出监与停牌截止日）。手写原文与事后整理分存 |
+| 复盘 HTML | `scripts/tools/handwritten_review.py`（`import`、`build`、`amend`，修订核验预期 SHA）、`scripts/tools/weekly_handwritten_audit.py`、[正式组装器](daily-review/references/html-report-template/assemble_report.py)；短线复盘与盘前预案另配只读采集 `.agents/skills/review-and-plan/scripts/collect_review_plan.py`（`post`、`pre`、`midday`，支持指定日期与防未来数据截断）、归档前校验 `lint_review_doc.py`、确认录入后 Drive 备份脚本 `sync_review_gdrive.py`（核验未共享私有目录与零账户 ID，原地同步 `YYYY-MM-DD.md` 与 `index.html`，配合 Notion MCP 同步零账本手机端次日观察锚数据库）及 Google Calendar 时间锚幂等同步脚本 `sync_review_gcalendar.py`（硬拦截共享日历与零账本金额，按 `[ts-anchor:...]` 同步 09:10 Notion 入口、未来高优事件、出监与停牌截止日）。手写原文与事后整理分存 |
 | 账本 | `scripts/automations/tzzb_executions_sync.py` 及[定时入口](../../deploy/launchd/tzzb-executions-sync-runner.sh)静默同步。两日与每周交易复盘仅本地交付，不外发账户及账本明细 |
 
 ## API 端点依赖表

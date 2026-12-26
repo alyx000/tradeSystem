@@ -26,6 +26,8 @@ make today-close # 跑今天的收盘后主流程
 
 ### 开发者
 
+先按[分支与运行目录管理](docs/branch-management.md)核验主线和工作树，再查[架构蓝图](docs/architecture/tradesystem-blueprint.md)。开发、发布与本机部署分别验收。
+
 - `make bootstrap`
 - `make doctor`
 - `make check`

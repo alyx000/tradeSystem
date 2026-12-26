@@ -40,6 +40,18 @@ opencode.json
 # 文档/课件（本地保留，不入仓库；模板例外）
 docs/*
 !docs/storage-maintenance.md
+!docs/branch-management.md
+!docs/codex-prompts.md
+!docs/margin-detail-disclosure.md
+!docs/architecture/
+docs/architecture/*
+!docs/architecture/tradesystem-blueprint.md
+!docs/superpowers/
+docs/superpowers/*
+!docs/superpowers/specs/
+docs/superpowers/specs/*
+!docs/superpowers/specs/2026-07-11-sina-realtime-quotes-design.md
+!docs/superpowers/specs/2026-07-21-value-watch-design.md
 !docs/templates/
 !docs/templates/**
 !docs/capacity-trend.md

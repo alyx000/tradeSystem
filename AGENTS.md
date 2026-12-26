@@ -90,10 +90,12 @@
 | portfolio-manager | .agents/skills/portfolio-manager/SKILL.md | 持仓、关注池、黑名单、成交和交易思路 |
 | record-notes | .agents/skills/record-notes/SKILL.md | 录入老师观点 / 行业 / 宏观 |
 | repo-maintenance-workflows | .agents/skills/repo-maintenance-workflows/SKILL.md | 跨入口排障、只读巡检、受控迁移 |
-| review-and-plan | .agents/skills/review-and-plan/SKILL.md | 手写短线复盘、盘前预案、交互看板 |
+| review-and-plan | .agents/skills/review-and-plan/SKILL.md | 手写短线复盘、午间复盘、盘前预案、交互看板 |
 | sector-projection-analysis | .agents/skills/sector-projection-analysis/SKILL.md | 板块推演 |
 
 ## 维护入口
+
+- [分支与运行目录管理](docs/branch-management.md)。新开发从已核实的远端 `main` 建独立分支。交付后核对合入、在用目录、未保存文件与备份，再收尾本任务工作树和分支。运行目录禁止直接开发、整树覆盖或自动切换。只读盘点用 `scripts/project-python -B scripts/tools/branch_audit.py --main-sha <远端完整提交号>`。
 
 - 修改 `scripts/main.py`、`scripts/api/routes/*.py` 或 `.agents/skills/**/*.md` 后必须核对技能索引、同步规则与受影响技能，只改有变化的内容。验证 CLI 签名，新增顶层命令补 `ARCHITECTURE_COMMANDS`。规则和技能变化运行 `make check-agents`。
 - 长期通用约束留在入口，具体执行步骤归技能，专项口径归专题，历史查 Git 或独立沿革。入口建议控制在 15 KB 内。更新时检查相对链接和旧条目去向。
