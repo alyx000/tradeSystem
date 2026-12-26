@@ -4,13 +4,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import shlex
-import tempfile
+import sys
 import time
 from pathlib import Path
 from typing import Iterable
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools._common import file_sha256
+from utils.post_archive import atomic_text as atomic_write
 
 
 MANIFEST_HEADER = "sha256\tbytes\tpath"
@@ -30,14 +35,6 @@ ROOM_ARCHIVE_DIRNAME = "复盘哥_直播间历史记录"
 
 class QaError(RuntimeError):
     pass
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def source_files(source_dir: Path, *, exclude_room: bool = False) -> list[Path]:
@@ -81,14 +78,6 @@ def manifest_text(source_dir: Path, files: list[Path]) -> str:
     for path in files:
         lines.append(f"{file_sha256(path)}\t{path.stat().st_size}\t{path.relative_to(source_dir).as_posix()}")
     return "\n".join(lines) + "\n"
-
-
-def atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        handle.write(text)
-        temp_path = Path(handle.name)
-    os.replace(temp_path, path)
 
 
 def seal_source(

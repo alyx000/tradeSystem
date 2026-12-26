@@ -2,28 +2,15 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import sqlite3
-import tempfile
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 from services.review_feedback_trends import _calendar, _read, render_feedback_trends
 from services.top20_feedback import compute_feedback, validate_point
-
-
-def atomic_write(path, content):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w') as handle:
-            handle.write(content)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+from utils.post_archive import atomic_text as atomic_write
 
 
 def run_report(end, input_by, *, registry=None, root=ROOT, now=None, collect_history=True):

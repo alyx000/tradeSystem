@@ -22,6 +22,7 @@ from typing import Iterable
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools._common import file_sha256, load_scripts_dotenv as _load_scripts_dotenv
 from utils.gemini_quota import (
     DEFAULT_MODEL,
     GeminiQuotaError,
@@ -141,14 +142,6 @@ def prompt_hash(prompt: str | None) -> str:
 
 def default_output_dir() -> Path:
     return repo_root() / "tmp" / "document_intake" / date.today().isoformat()
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def gemini_output_limits(path: Path) -> tuple[int, int]:
@@ -1056,14 +1049,6 @@ def serialize_summary(results: list[ProcessResult], failures: list[ProcessFailur
         ensure_ascii=False,
         indent=2,
     )
-
-
-def _load_scripts_dotenv() -> None:
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return
-    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
 
 def main(argv: Iterable[str] | None = None) -> int:

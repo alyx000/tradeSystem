@@ -1,11 +1,10 @@
 """严重异动反馈观察的 Markdown 渲染与原子落盘。"""
 from __future__ import annotations
 
-import os
-import tempfile
 from pathlib import Path
 
 from services.shock_feedback import constants as C
+from utils.post_archive import atomic_text
 
 _REDLINE = ("> 盘后只读观察 · 逐票数值为 [事实]（前复权算术），汇总规律为 [判断] · "
             "不构成买卖建议、不含价位、不预测方向、不写交易计划层、不入关注池。")
@@ -179,21 +178,6 @@ def truncate_for_push(markdown: str, *, report_path: str | None = None,
 
 def write_report(markdown: str, date: str, *, root: Path | None = None) -> Path:
     repo_root = root or Path(__file__).resolve().parents[3]
-    out_dir = repo_root / C.REPORT_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{date}.md"
-    temp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=out_dir,
-            prefix=f".{date}.", suffix=".md.tmp", delete=False,
-        ) as handle:
-            handle.write(markdown)
-            handle.flush()
-            os.fsync(handle.fileno())
-            temp_path = Path(handle.name)
-        os.replace(temp_path, path)
-    finally:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
+    path = repo_root / C.REPORT_DIR / f"{date}.md"
+    atomic_text(path, markdown)
     return path

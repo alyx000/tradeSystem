@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import tempfile
 import threading
 from datetime import date
 from pathlib import Path
@@ -12,26 +10,11 @@ from typing import Any
 
 from services.board_break_intraday.store import lock
 from services.course_model_scanner import DEFAULT_ARCHIVE_ROOT
+from utils.post_archive import atomic_text as atomic_write_text
 
 from .rules import SCHEMA_VERSION
 
 DEFAULT_TRACKER_ROOT = DEFAULT_ARCHIVE_ROOT / "yin-break-tracker"
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
-    ) as tmp:
-        tmp_path = Path(tmp.name)
-        try:
-            tmp.write(text)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
-    os.replace(tmp_path, path)
 
 
 def compute_snapshot_sha256(snapshot: dict[str, Any]) -> str:

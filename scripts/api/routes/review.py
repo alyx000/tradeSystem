@@ -14,6 +14,7 @@ from api.deps import get_db_conn
 from api.market_enrich import (
     apply_market_ma5w_fallback as _apply_market_ma5w_fallback,
     enrich_daily_market_row,
+    section_rows as _section_rows,
 )
 from db import queries as Q
 from db.dual_write import (
@@ -205,18 +206,6 @@ def _extract_holding_tasks_from_step7(step7_positions: Any) -> list[dict[str, st
             "status": "open",
         })
     return tasks
-
-
-def _section_rows(section: Any) -> list[dict[str, Any]]:
-    if not section:
-        return []
-    if isinstance(section, list):
-        return [row for row in section if isinstance(row, dict)]
-    if isinstance(section, dict):
-        data = section.get("data")
-        if isinstance(data, list):
-            return [row for row in data if isinstance(row, dict)]
-    return []
 
 
 def _to_number(value: Any) -> float | None:

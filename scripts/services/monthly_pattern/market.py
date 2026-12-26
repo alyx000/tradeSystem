@@ -9,6 +9,8 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
+from services.monthly_pattern.models import finite_number as _number
+
 
 class SourceCoverageError(RuntimeError):
     """来源为空、截断、重复或复权覆盖不足，不能继续扫描。"""
@@ -34,16 +36,6 @@ def _strict_iso_date(raw: Any) -> str | None:
     except ValueError:
         return None
     return raw if parsed.strftime("%Y-%m-%d") == raw else None
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
 
 
 def _code(row: dict) -> str:

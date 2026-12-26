@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 
 from services.emotion_leader import constants as C
 from services.emotion_leader.tracking import tracking_view
+from utils.post_archive import atomic_text as _atomic_write
 
 
 def _pct(value) -> str:
@@ -148,23 +147,6 @@ def render_daily(result: dict, *, max_rows: int = C.DEFAULT_MAX_ROWS) -> str:
             lines.append(f"- 另有 {len(errors) - 20} 条未展开，详见 JSON。")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
-
-
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
-        raise
 
 
 def write_reports(result: dict, markdown: str, *, root: Path | None = None) -> tuple[Path, Path]:

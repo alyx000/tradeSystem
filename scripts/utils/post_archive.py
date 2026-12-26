@@ -10,7 +10,8 @@ from pathlib import Path
 import yaml
 
 
-def atomic_text(path: Path, text: str) -> None:
+def atomic_text(path: Path | str, text: str) -> None:
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w",

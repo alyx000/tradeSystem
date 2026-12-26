@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from utils.post_archive import atomic_text as atomic_write_text
+
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_STATE_PATH = REPO_ROOT / "data" / "runs" / "intraday-summary" / "state.json"
@@ -71,17 +73,6 @@ def reset_for_day(state: dict, day: str) -> None:
     state.update(empty_state())
     state["trade_date"] = day
     state["expired_pending_ids"] = [item for item in expired if item][-HISTORY_LIMIT:]
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        temp.write_text(text, encoding="utf-8")
-        os.replace(temp, path)
-    finally:
-        if temp.exists():
-            temp.unlink()
 
 
 @contextmanager

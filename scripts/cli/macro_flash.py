@@ -15,24 +15,10 @@ import argparse
 import datetime
 import hashlib
 import json
-import re
 import sys
 
+from cli._validators import iso_date_regex as _iso_date
 from services.macro_flash import collector, service
-
-
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def _iso_date(value: str) -> str:
-    """argparse type 回调:严格校验 YYYY-MM-DD(regex 挡掉 3.11+ 的紧凑/周日期形式),
-    返回规范化 isoformat;免 service 层 ValueError 裸 traceback 与归档路径漂移。"""
-    if not _DATE_RE.match(value):
-        raise argparse.ArgumentTypeError(f"日期须为 YYYY-MM-DD 格式: {value!r}")
-    try:
-        return datetime.date.fromisoformat(value).isoformat()
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"非法日期: {value!r}")
 
 
 def _positive_int(value: str) -> int:

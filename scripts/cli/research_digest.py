@@ -14,6 +14,8 @@ import logging
 import os
 import sys
 
+from cli._validators import positive_int_en as _positive_int
+
 logger = logging.getLogger(__name__)
 
 US_LOOKBACK_DAYS = 5
@@ -31,16 +33,6 @@ def _env_int(name: str, default: int) -> int:
     except ValueError:
         logger.warning("[research-digest] 忽略非法环境变量 %s=%r，使用默认值 %s", name, raw, default)
         return default
-
-
-def _positive_int(raw: str) -> int:
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("must be a positive integer") from exc
-    if value <= 0:
-        raise argparse.ArgumentTypeError("must be a positive integer")
-    return value
 
 
 def _env_choice(name: str, default: str, choices: set[str]) -> str:

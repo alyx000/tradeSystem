@@ -8,7 +8,6 @@ import mimetypes
 import os
 import re
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -20,6 +19,8 @@ from typing import Iterable
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tools._common import file_sha256, load_scripts_dotenv as _load_scripts_dotenv
+from utils.post_archive import atomic_text as atomic_write_text
 from utils.gemini_quota import (
     DEFAULT_MODEL,
     GeminiQuotaError,
@@ -56,14 +57,6 @@ PROMPT = """请将这段中文交易复盘/课程音频完整转写为简体中�
 
 class TranscriptQualityError(RuntimeError):
     pass
-
-
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def prompt_hash() -> str:
@@ -306,14 +299,6 @@ def transcribe_attempt(api_key: str, source: Path, model: str) -> str:
             delete_file(api_key, file_obj["name"])
 
 
-def atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        handle.write(text)
-        temp_path = Path(handle.name)
-    os.replace(temp_path, path)
-
-
 def transcribe_openai_attempt(api_key: str, source: Path, model: str) -> str:
     return openai_transcribe_audio(
         api_key,
@@ -536,14 +521,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=int(os.environ.get("GEMINI_TRANSCRIBE_WORKERS", DEFAULT_WORKERS)))
     parser.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS)
     return parser
-
-
-def _load_scripts_dotenv() -> None:
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        return
-    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
 
 def main(argv: Iterable[str] | None = None) -> int:

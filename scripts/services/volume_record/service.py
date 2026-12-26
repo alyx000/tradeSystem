@@ -6,31 +6,16 @@ from datetime import date, datetime, timedelta
 import fcntl
 import json
 import logging
-import os
 from pathlib import Path
-import tempfile
 from zoneinfo import ZoneInfo
 
 from db.connection import get_readonly_connection
 from utils.network_env import without_standard_http_proxy
+from utils.post_archive import atomic_text as atomic_write
 from .history import build_baseline, code, day, fingerprint, load_baseline, metric_spec, number, rows_by_day
 
 ROOT = Path(__file__).resolve().parents[3]
 LOG = logging.getLogger(__name__)
-
-
-def atomic_write(path, content):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 @contextmanager

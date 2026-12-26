@@ -33,17 +33,10 @@ from services.chip_distribution import (
     load_archived_stock_cyq,
     render_cyq_markdown,
 )
+from tools._common import emit_error as _emit_error
 from utils.network_env import without_standard_http_proxy
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-
-
-def _emit_error(message: str, *, as_json: bool) -> int:
-    if as_json:
-        print(json.dumps({"status": "error", "error": message}, ensure_ascii=False, indent=2))
-    else:
-        print(f"[失败] {message}", file=sys.stderr)
-    return 2
 
 
 def build_parser() -> argparse.ArgumentParser:

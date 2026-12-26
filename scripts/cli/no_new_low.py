@@ -6,20 +6,11 @@ import datetime
 import logging
 import sys
 
+from cli._validators import strict_iso_date as _iso_date
 from db.connection import get_readonly_connection
 from services.no_new_low import pk, renderer, scanner
 
 logger = logging.getLogger(__name__)
-
-
-def _iso_date(raw: str) -> str:
-    try:
-        parsed = datetime.date.fromisoformat(raw)
-    except (TypeError, ValueError) as exc:
-        raise argparse.ArgumentTypeError("日期必须为 YYYY-MM-DD") from exc
-    if parsed.isoformat() != raw:
-        raise argparse.ArgumentTypeError("日期必须为 YYYY-MM-DD")
-    return raw
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from html import escape
@@ -13,27 +11,26 @@ import math
 import os
 from pathlib import Path
 import re
-import select
-import shutil
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile
-import time
-from typing import Any
 from zoneinfo import ZoneInfo
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DESKTOP_CODEX = Path(
-    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+SCRIPT_DIR = PROJECT_ROOT / "scripts"
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from automations._tzzb_mcp import (  # noqa: E402
+    ACCOUNT_PARAMS,
+    DESKTOP_CODEX,
+    QUERY_TIMEOUT,
+    account_arguments as _account_arguments,
+    codex_rpc as _codex_rpc,
+    connect_tzzb_mcp,
+    parse_tool_payload as _payload,
 )
-ACCOUNT_PARAMS = {
-    "fund_key": "fundKey",
-    "rzrq_fund_key": "rzrqFundKey",
-    "manual_id": "manualId",
-    "fund_id": "fundId",
-    "cust_id": "custId",
-}
-QUERY_TIMEOUT = 45
 BEGIN = "<!-- tzzb-trade-review:start -->"
 END = "<!-- tzzb-trade-review:end -->"
 SECTION_TITLE = "投资账本区间对照（本地）"
@@ -60,137 +57,15 @@ class LedgerSummary:
     observed: tuple[date, ...] = ()
 
 
-def _codex_rpc(process: subprocess.Popen, deadline: float) -> Callable:
-    pending = bytearray()
-    sequence = 0
-
-    def send(method: str, params: dict | None = None, *, notify: bool = False) -> dict:
-        nonlocal sequence
-        request: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            request["params"] = params
-        if not notify:
-            sequence += 1
-            request["id"] = sequence
-        process.stdin.write(json.dumps(request).encode() + b"\n")
-        if notify:
-            return {}
-        while (remaining := deadline - time.monotonic()) > 0:
-            line_end = pending.find(b"\n")
-            if line_end >= 0:
-                line = bytes(pending[:line_end])
-                del pending[:line_end + 1]
-                message = json.loads(line)
-                if message.get("id") == sequence:
-                    if "error" in message or not isinstance(message.get("result"), dict):
-                        raise ValueError("Codex MCP 请求失败")
-                    return message["result"]
-                continue
-            if not select.select([process.stdout], [], [], remaining)[0]:
-                break
-            chunk = os.read(process.stdout.fileno(), 65536)
-            if not chunk:
-                raise OSError("Codex 本地会话已关闭")
-            pending.extend(chunk)
-        raise TimeoutError("Codex MCP 请求超时")
-
-    return send
-
-
-@contextmanager
 def _connect():
-    binary = str(DESKTOP_CODEX) if DESKTOP_CODEX.is_file() else shutil.which("codex")
-    if not binary:
-        raise OSError("Codex CLI 不可用")
-    # Use the saved local configuration and OAuth store. There is no model turn.
-    with subprocess.Popen(
-        [binary, "app-server", "--listen", "stdio://"],
-        cwd=PROJECT_ROOT,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        bufsize=0,
-    ) as process:
-        try:
-            rpc = _codex_rpc(process, time.monotonic() + QUERY_TIMEOUT)
-            rpc("initialize", {
-                "clientInfo": {"name": "tzzb-trade-review", "version": "1.0.0"},
-                "capabilities": {"experimentalApi": True},
-            })
-            rpc("initialized", notify=True)
-            thread = rpc("thread/start", {
-                "cwd": str(PROJECT_ROOT),
-                "ephemeral": True,
-                "approvalPolicy": "never",
-            })["thread"]["id"]
-            status = rpc("mcpServerStatus/list", {
-                "threadId": thread,
-                "serverName": "TZZB",
-                "detail": "toolsAndAuthOnly",
-            })
-            server = next((item for item in status["data"] if item["name"] == "TZZB"), {})
-            if server.get("authStatus") != "oAuth" or not server.get("tools"):
-                raise ValueError("TZZB 授权或工具不可用")
-            if not {"promptAccountSelection", "queryPnlSummary"}.issubset(server["tools"]):
-                raise ValueError("TZZB 只读工具不完整")
-
-            def query(tool: str, arguments: dict) -> dict:
-                return _payload(rpc("mcpServer/tool/call", {
-                    "threadId": thread,
-                    "server": "TZZB",
-                    "tool": tool,
-                    "arguments": arguments,
-                }))
-
-            yield query
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-
-
-def _payload(response: dict) -> dict:
-    if response.get("isError"):
-        raise ValueError("TZZB 工具失败")
-    structured = response.get("structuredContent")
-    if isinstance(structured, dict):
-        return structured
-    for block in response.get("content", []):
-        if block.get("type") == "text":
-            value = block["text"].strip()
-            if value.startswith("```") and value.endswith("```") and "\n" in value:
-                value = value.split("\n", 1)[1][:-3].strip()
-            try:
-                parsed = json.loads(value)
-            except ValueError:
-                continue
-            if isinstance(parsed, dict):
-                return parsed
-    raise ValueError("TZZB 返回格式未核验")
-
-
-def _account_arguments(accounts: dict) -> dict[str, str]:
-    arguments = {}
-    for group, param in ACCOUNT_PARAMS.items():
-        rows = accounts.get(group)
-        if not isinstance(rows, list):
-            raise ValueError("TZZB 账户分类未核验")
-        ids = []
-        for row in rows:
-            identity = row.get("id")
-            if (
-                row.get("param") != param
-                or not isinstance(identity, str)
-                or not identity.strip()
-                or "," in identity
-            ):
-                raise ValueError("TZZB 账户标识未核验")
-            ids.append(identity.strip())
-        arguments[param] = ",".join(dict.fromkeys(ids))
-    return arguments
+    return connect_tzzb_mcp(
+        client_name="tzzb-trade-review",
+        required_tools={"promptAccountSelection", "queryPnlSummary"},
+        missing_tools_error="TZZB 只读工具不完整",
+        timeout_seconds=QUERY_TIMEOUT,
+        project_root=PROJECT_ROOT,
+        desktop_codex=DESKTOP_CODEX,
+    )
 
 
 def _point_date(value: str) -> date:

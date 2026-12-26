@@ -19,11 +19,11 @@ import pandas as pd
 
 import os
 import re
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT / "scripts"))
+from utils.post_archive import atomic_text as atomic
 BASE_VERSION = 'v2-volume-2026-11-02'
 
 
@@ -33,18 +33,6 @@ def sha(path):
 
 def read(path):
     return json.loads(Path(path).read_text())
-
-
-def atomic(path, text):
-    path = Path(path)
-    fd, temp = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w') as stream:
-            stream.write(text)
-        os.replace(temp, path)
-    finally:
-        if Path(temp).exists():
-            Path(temp).unlink()
 
 
 def verified_base(run):

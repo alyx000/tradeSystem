@@ -48,3 +48,9 @@ def test_atomic_text_cleans_tmp_on_early_fsync_interrupt(tmp_path: Path):
 
     assert target.read_text(encoding="utf-8") == "original"
     assert [p.name for p in tmp_path.iterdir()] == ["early.txt"]
+
+
+def test_atomic_text_accepts_str_path(tmp_path: Path):
+    target = tmp_path / "as-str" / "note.txt"
+    atomic_text(str(target), "hello")
+    assert target.read_text(encoding="utf-8") == "hello"

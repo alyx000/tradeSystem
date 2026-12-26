@@ -21,6 +21,7 @@ import requests
 
 from services.macro_flash import collector, formatter
 from services.macro_flash import filter as flash_filter
+from utils.post_archive import atomic_text as _atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -332,12 +333,6 @@ def _push_dingtalk(title: str, content: str) -> bool:
     ok = pusher.send_markdown(title=title, content=content)
     logger.info("[macro-flash] 推送 %s", "成功" if ok else "失败")
     return ok
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def _dumps(obj: dict) -> str:

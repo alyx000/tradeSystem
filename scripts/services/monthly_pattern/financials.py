@@ -5,9 +5,10 @@
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from typing import Any
+
+from services.monthly_pattern.models import finite_number as _number
 
 
 ROE_MIN = 15.0
@@ -64,16 +65,6 @@ _RD_CORE_TOKENS = (
     "风电设备",
     "电网设备",
 )
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
 
 
 def _growth_pct(current: Any, previous: Any) -> float | None:

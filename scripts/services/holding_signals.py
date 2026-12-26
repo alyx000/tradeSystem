@@ -6,7 +6,7 @@ from datetime import date as _date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 from typing import Any
 
-from api.market_enrich import enrich_daily_market_row
+from api.market_enrich import enrich_daily_market_row, section_rows as _section_rows
 from db import queries as Q
 from db.dual_write import _normalize_stock_code_for_match, parse_post_market_envelope
 from utils.price_limit import compute_limit_prices
@@ -15,18 +15,6 @@ from utils.trade_date import verified_previous_session
 
 def _date_digits(date_text: str) -> str:
     return str(date_text or "").replace("-", "").strip()
-
-
-def _section_rows(section: Any) -> list[dict[str, Any]]:
-    if not section:
-        return []
-    if isinstance(section, list):
-        return [row for row in section if isinstance(row, dict)]
-    if isinstance(section, dict):
-        data = section.get("data")
-        if isinstance(data, list):
-            return [row for row in data if isinstance(row, dict)]
-    return []
 
 
 def _to_float(value: Any) -> float | None:

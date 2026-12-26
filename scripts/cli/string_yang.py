@@ -12,21 +12,12 @@ import datetime
 import logging
 import sys
 
+from cli._validators import positive_int as _positive_int
 from db.connection import get_connection
 from services.string_yang import constants as C
 from services.string_yang import renderer, scanner
 
 logger = logging.getLogger(__name__)
-
-
-def _positive_int(raw: str) -> int:
-    try:
-        v = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("必须为正整数") from exc
-    if v <= 0:
-        raise argparse.ArgumentTypeError("必须为正整数")
-    return v
 
 
 def register_subparser(subparsers: argparse._SubParsersAction) -> None:
