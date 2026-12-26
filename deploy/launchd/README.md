@@ -51,7 +51,7 @@
 - `board-break-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉/ANTIGRAVITY) → 调 `python3 main.py board-break daily`
 - `com.alyx.tradesystem.board-break.plist` — 工作日 21:20 触发（断板反包盘后扫描：昨日连板≥2 断板→八维度加权打分+LLM两两PK→双排序观察清单；日志 `/tmp/tradesystem-board-break.log`）
 - `sector-crowding-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉,仅手动 `--push` 场景需要) → 调 `python3 main.py sector-crowding daily`
-- `com.alyx.tradesystem.sector-crowding.plist` — 工作日 21:30 触发（板块拥挤度采集，默认不推送，复盘时 `sector-crowding report` 查看；非交易日任务内守卫跳过；日志 `/tmp/tradesystem-sector-crowding.log`）
+- `com.alyx.tradesystem.market-indicators.plist` — 工作日 21:15 板块相关性、21:30 板块拥挤度、21:40 大盘择时。周日仅 21:40 大盘择时。
 - `ma-breakout-runner.sh` — 包装脚本：cd 仓库根 → source `scripts/.env`(TUSHARE_TOKEN) + `~/.config/tradeSystem.env`(钉钉) → 调 `python3 main.py ma-breakout daily`
 - `com.alyx.tradesystem.ma-breakout.plist` — 工作日 14:50 触发（4日均线二波尾盘实时快照；CLI 仅允许上海当日 14:45～15:00，休眠补触发会跳过；日志 `/tmp/tradesystem-ma-breakout.log`）
 - `value-watch-runner.sh` — 包装脚本：cd 仓库根 → source `~/.config/tradeSystem.env`(钉钉；TUSHARE_TOKEN 由 `scripts/.env` 在 Python 侧加载) → 调 `python3 main.py value-watch daily`
@@ -195,41 +195,17 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.volume-watch.plist
 
 **时段**：21:00 在 today-post(20:00)之后、sector-correlation(21:15)之前，无冲突。
 
-## 板块相关性（工作日 21:15）
+## 盘后市场指标
 
-2026-09-21 用户关闭钉钉自动推送：runner 固定执行 `sector-correlation daily --no-push --input-by launchd`，采集、计算与落库照常，报告打印到本地日志。已安装任务直接读取仓库 runner，修改后下次触发即生效，无需重载或补跑。
+`market-indicators` 的 16 个日历时点共用 `slot-group-runner.sh` 和 `slot_group.py`。服务校验原 launchd 标签和上海时区，按当日时窗独立启动原脚本。前项未结束时仍检查后续时点。每个子进程最多运行一小时，跨日或超时终止并保留记录，不重试。时间左闭右开，休眠错过不补跑。三项保留各自的交易日检查、落库和不推送设置。
 
-错开 volume-watch(21:00) 15 分钟,降 Tushare 镜像并发。Tushare 主源拉多日活跃板块(行业按成交额 /
-概念按换手率)+ 4 指数 → 双窗 20/60 原始相关 + 剔大盘超额相关 + β → 落 `sector_correlation_daily`
-+ 推钉钉。runner source `scripts/.env`(TUSHARE_TOKEN)+`~/.config/tradeSystem.env`(钉钉);
-非交易日/数据不足任务内自动跳过,不写库不推送。
+| 上海时窗 | 任务 | 原入口 |
+| --- | --- | --- |
+| 工作日 21:15 至 21:30 | 板块相关性 | `sector-correlation daily --no-push --input-by launchd` |
+| 工作日 21:30 至 21:40 | 板块拥挤度 | `sector-crowding daily`，默认不推送 |
+| 工作日和周日 21:40 至 21:55 | 大盘择时 | `market-timing daily --no-push` |
 
-```bash
-# 1. 包装脚本可执行
-chmod +x deploy/launchd/sector-correlation-runner.sh
-
-# 2. 复制 plist
-cp deploy/launchd/com.alyx.tradesystem.sector-correlation.plist ~/Library/LaunchAgents/
-
-# 3. 加载
-launchctl load ~/Library/LaunchAgents/com.alyx.tradesystem.sector-correlation.plist
-
-# 4. 验证
-launchctl list | grep tradesystem.sector-correlation
-
-# 5. 真触发立即测试（非交易日仅验 launchd 链路 + 凭据注入,无数据则跳过不推送）
-launchctl start com.alyx.tradesystem.sector-correlation
-tail -f /tmp/tradesystem-sector-correlation.log   # 看 [env] 三凭据 =set + 运行结果
-```
-
-卸载：
-
-```bash
-launchctl unload ~/Library/LaunchAgents/com.alyx.tradesystem.sector-correlation.plist
-rm ~/Library/LaunchAgents/com.alyx.tradesystem.sector-correlation.plist
-```
-
-**时段**：21:15 在 volume-watch(21:00)与 trend-leader(21:30)之间，无冲突。
+部署前备份并核验旧服务空闲，移出三个旧 plist 后再加载合并服务。核对 `launchctl print` 的标签、参数及全部时点。恢复旧配置前先卸载合并服务，不能同时运行。仅窗口外验证跳过，不补发。分发日志为 `/tmp/tradesystem-market-indicators.log`。各子任务的输出和启动占用记录改存 `data/runs/report-slots/market-indicators/日期-任务.log`，同日同任务不重复启动。还须核对各自数据表的日期、覆盖与状态，不能用退出码代替。
 
 ## 串阳首阴股票池（工作日 21:50）
 

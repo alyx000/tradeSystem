@@ -77,7 +77,7 @@ scripts/project-python scripts/main.py volume-record daily --date YYYY-MM-DD --i
 
 - 同日同值涨跌幅重复行折叠且审计计数；同日冲突序列剔除并展示 partial 缺口。`daily --no-push --input-by USER` 落库并打印、不推送，`--dry-run` 不落库不推送；请求者写入快照 meta。
 
-工作日 21:15 和手动补采都关闭本报告钉钉。手工补采用 `sector-correlation daily --date YYYY-MM-DD --no-push --input-by USER`。
+工作日 21:15 随 `market-indicators` 运行，定时和手动补采都关闭本报告钉钉。手工补采用 `sector-correlation daily --date YYYY-MM-DD --no-push --input-by USER`。
 
 ```bash
 scripts/project-python scripts/main.py sector-correlation daily --date 2026-05-29 --dry-run   # 预览,不落库不推送
@@ -95,7 +95,7 @@ scripts/project-python scripts/main.py sector-correlation trend --date 2026-05-2
 
 ## 板块拥挤度每日采集（sector-crowding）
 
-每交易日 21:30 自动跑（launchd `com.alyx.tradesystem.sector-crowding`，错开 volume-watch 21:00 / sector-correlation 21:15），**默认不推送**（复盘时 `report` 查看；多 agent 复盘路2 固定引用 `report` 输出作 `sector_crowding_snapshot` 素材，见 [multi-agent-review](../../daily-review/references/multi-agent-review.md)），也可手动：
+每交易日 21:30 自动跑（launchd `com.alyx.tradesystem.market-indicators`，错开 volume-watch 21:00 / sector-correlation 21:15），**默认不推送**（复盘时 `report` 查看；多 agent 复盘路2 固定引用 `report` 输出作 `sector_crowding_snapshot` 素材，见 [multi-agent-review](../../daily-review/references/multi-agent-review.md)），也可手动：
 
 ```bash
 scripts/project-python scripts/main.py sector-crowding daily --date YYYY-MM-DD --dry-run
@@ -132,7 +132,7 @@ scripts/project-python scripts/main.py sector-crowding trend --sector 801080.SI 
 - **绝对参考线**：交易拥挤度 ≥30% 提示、≥40% 历史极值区（2020-21 白酒 ~42%，本轮电子/TMT 到过 47%）。
 - **运行语义**：`daily` 默认落库不推送，`--push` 才推钉钉，`--dry-run` 仅打印（不落库不推送，豁免非交易日守卫）；非交易日守卫 + 采集结果日期一致性校验；`report` / `trend` 只读。
 - **回填 fail-closed**：`backfill` 用经自然日完整性校验的上交所 `trade_cal` 开放日作独立脊柱；任一行业码失败、响应错码/越界/落在非开放日、**可判定有效期内**整段空返回，或首端/内部/末端缺交易快照日均整体中止不落库，因而全体 L2 同日缺失也不能随行情日期并集一起漏检。区间前后行情探针结合 `is_pub` 识别尚未生效与已经退出的合法空窗（空响应须连续 3 次稳定，重跑即重试，UPSERT 幂等）。每个历史日把按上述可观察边界得到的 L2 保存为 as-of 宇宙；单片返回恰 2000 行视为镜像静默截断直接报错；两阶段流程（按码分片采集→内存按日期聚合→整日一次性 UPSERT）防同日互相覆盖；默认 2019-01-01 起（覆盖白酒极值基准）。
-- **守红线**：事实呈现 + `[判断]` 标注，不出价位、不给买卖建议、不写计划层、不入关注池。调度唯一入口=per-task launchd（21:30），不进 `main.py schedule`/APScheduler。
+- **守红线**：事实呈现 + `[判断]` 标注，不出价位、不给买卖建议、不写计划层、不入关注池。调度唯一入口为 `market-indicators`（工作日 21:30），不进 `main.py schedule`/APScheduler。
 - 依赖 env：`TUSHARE_TOKEN`（`sw_daily` 等）；钉钉凭据仅显式 `--push` 时需要。
 
 ## 两融余额与指数联动性（margin-index-correlation）
@@ -171,7 +171,7 @@ scripts/project-python scripts/main.py market-timing signals --date YYYY-MM-DD -
 - 手工 pivot 必须同时给 `--pivot-index` 与 `--pivot-date`；未知指数、非法日期或日期不在窗口时 fail-fast。
 - 时间周期从双向 swing 拐点起算，命中 `5/8/13/21/34/55/89`；多指数同日命中只增强“共振”观察，不推断方向。
 - 日线底分型从 bars 无状态推导，生命周期固定为 `none/forming/confirmed/invalid`，避免漏跑造成状态漂移。右沿 K 自身若满足放量中阳、MA5 拐头并收盘突破左侧 K 高点，可在三 K 结构完成当日确认；若当日未确认，后续日须收盘突破左右两侧 K 的较高点。当日及前 5 日成交量任一缺失时确认 fail-closed。
-- 信号落 `market_timing_signal`；同日同指数重跑刷新。`signals` 支持 `--date`、`--index`、`--limit` 与 `--json`。工作日与周日 21:40 的 per-task launchd 运行，不进入 `schedule` / APScheduler。
+- 信号落 `market_timing_signal`；同日同指数重跑刷新。`signals` 支持 `--date`、`--index`、`--limit` 与 `--json`。工作日与周日 21:40 随 `market-indicators` 运行，固定 `--no-push`，不进入 `schedule` / APScheduler。
 - 指数范围：上证、深成、创业板、科创50、通达信微盘股880823与平均股价；报告同时呈现成交额近20日地量分位、跌停家数和涨跌家数。
 - 通达信专路：日线 `880823.TDX`（微盘股）/`avg_price`（平均股价）固定调用 tdx，要求完整800根有效且日期唯一的日线并覆盖请求窗口起点，再按日期截取；浅历史节点继续尝试下一节点，全部不足返回 `insufficient_depth`；节点按目标代码有效K线选择，失败不换指数、不补零。历史中证2000保留原名与代码；不重写归档。微盘股日线成交量仅作同源相对比较，绝对单位未核实。
 - **周/月均线状态（课程第一课方向判断体系）**：出处老师《交易系统》课程第一课。逐指数给出「收盘 vs 5 周线 / 5 月线的位置」与「5 周线 / 5 月线方向」，并检测当日新触发的事件：

@@ -2,7 +2,7 @@
 # 板块拥挤度定时入口(launchd 调用)。交易日 21:30 采集 L1/L2 拥挤度快照落库,默认不推送
 # (复盘时 sector-crowding report 查看;要推送手动跑 --push)。非交易日任务内守卫跳过。
 #
-# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.sector-crowding.plist 触发
+# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.market-indicators.plist 触发
 # (工作日 21:30,错开 volume-watch 21:00 / sector-correlation 21:15)。
 set -e
 

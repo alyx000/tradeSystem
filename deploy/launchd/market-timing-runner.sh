@@ -1,7 +1,7 @@
 #!/bin/bash
 # 大盘择时观察定时入口（launchd 调用）。
 #
-# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.market-timing.plist 触发
+# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.market-indicators.plist 触发
 # （工作日 21:40 + 周日 21:40；接 volume-watch 21:00 / trend-leader 21:30 之后，盘后数据已就绪）。
 # 逐指数斐波那契变盘点 + 底分型生命周期 + 市场级客观上下文 → MD 观察清单。
 # 注：按用户要求已停止钉钉推送（--no-push = 落库 + 打印到 log），信号仍落 market_timing_signal 供只读查看。

@@ -1,7 +1,7 @@
 #!/bin/bash
 # 板块相关性日报定时入口（launchd 调用）。
 #
-# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.sector-correlation.plist 触发（交易日 21:15，
+# 由 ~/Library/LaunchAgents/com.alyx.tradesystem.market-indicators.plist 触发（交易日 21:15，
 # 错开 volume-watch 21:00，降低 Tushare 镜像并发压力）。
 # 跑 main.py sector-correlation daily：Tushare 采集多日活跃板块 + 指数 → 双窗相关/超额/β
 # → 落库 sector_correlation_daily + 渲染到本地日志，不推钉钉（2026-09-21 用户偏好）。
