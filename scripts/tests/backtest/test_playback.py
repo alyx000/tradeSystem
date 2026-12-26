@@ -324,3 +324,50 @@ def test_archive_compare_excludes_postdated_0935_but_preserves_production(
         assert comparison["opening_compared"] == 10
         assert comparison["opening_reference_sha"] == before["sha256"]
         assert comparison["opening_changes"] == len(before["changes"])
+
+
+@pytest.mark.parametrize('stage', ['tail', 'open-review-5m', 'open-review'])
+@pytest.mark.parametrize('legacy', [False, True])
+def test_turnover_keeps_original_astra_rank_and_blocks_observation(source, monkeypatch, stage, legacy):
+    import json
+    from services.board_break import turnover
+    from services.board_break_intraday import astra_api, astra_duels, data, pk, pk_evidence
+
+    def reply(prompt, *, schema, **kwargs):
+        # 甲公司代码排在乙公司后，走势更强，但换手超过上限。
+        return json.dumps(dict(evidence_sha256=schema['properties']['evidence_sha256']['enum'][0],
+                               matches=[dict(id=1, winner=2, basis='走势')]))
+
+    def rank(d):
+        d['analysis_version'] = astra_duels.VERSION
+        d['pk'] = pk.run_model(pk_evidence.build_evidence(d))
+
+    def apply_rule(d):
+        policy = turnover.LEGACY_POLICY if legacy else turnover.POLICY
+        d['context']['turnover_policy'] = policy
+        for row in d['candidates']:
+            basic = dict(date=d['previous_trade_day'], ts_code=row['code'], status='success',
+                         source='daily_basic', turnover_rate=55 if row['code']==A else 15,
+                         float_share_wan=400 if row['code']==A else 900)
+            row['turnover'] = turnover.assess(basic, minute=row['minute'], opening=stage != 'tail', policy=policy)
+        rank(d)
+        ev = d['evaluation']
+        ev['response']['evidence_sha256'] = ev['evidence_sha256'] = data.digest(d['model_input'])
+        ev['response_sha256'] = data.digest(ev['response'])
+        d['selected_codes'] = []
+
+    monkeypatch.setattr(astra_api, 'generate', reply)
+    if stage == 'tail':
+        make_tail(source, mutate=apply_rule)
+        start = DAYS[2]
+    else:
+        _, folder = make_tail(source, mutate=rank)
+        make_tail(source, i=3, stage=stage, parent_path=folder / 'manifest.json', mutate=apply_rule)
+        start = DAYS[3]
+    monkeypatch.setattr(astra_api, 'generate', lambda *a, **kw: pytest.fail('回放禁止重新请求模型'))
+    with Market(source, start, DAYS[-1]) as market:
+        book = strategy('board-break').replay(market)
+        assert book.batches[0]['verified'] is True, market.gaps
+        assert len(book.signals) == 2 and len(book.matches) == 1
+        leader = next(s for s in book.signals if s.code == A)
+        assert leader.rank == 1 and leader.ai == '观察' and leader.observed is False

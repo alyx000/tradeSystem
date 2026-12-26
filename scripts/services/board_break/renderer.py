@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 import pathlib
 
+from services.board_break import turnover
+
 logger = logging.getLogger(__name__)
 
 _REDLINE = (
@@ -239,6 +241,13 @@ def render_daily(result: dict, scored: list, pk_result: dict | None) -> str:
             )
         lines.append("")
 
+    factors = [card for card in scored if card.get('turnover')]
+    if factors:
+        lines += ['## 断板日换手率', '', '按当日 daily_basic 流通股本口径核验。换手限制独立于 PK 名次和加权分。', '']
+        for card in factors:
+            lines.append(f"- {_cell(card['name'])}（{card['code']}） · {turnover.label(card['turnover'])}")
+        lines.append('')
+
     # —— ③ 每票打分依据明细 ——
     lines.append("## 打分依据明细（[判断]，0 分维度亦列出处；末行长周期乖离为 [事实] 展示项不计分）")
     if not scored:
@@ -387,6 +396,8 @@ def render_push(result: dict, scored: list[dict], pk_result: dict | None) -> str
             parts = [f"**{name}**（{code}）"]
             if card.get("pct_chg") is not None:
                 parts.append(f"断板日 {_fmt_num(card['pct_chg'], '+.2f')}%")
+            if card.get('turnover'):
+                parts.append('换手率 · ' + turnover.label(card['turnover']))
             if code in ranks:
                 pk_label = f"PK 第 {ranks[code]}"
                 if code in wins:
@@ -398,6 +409,15 @@ def render_push(result: dict, scored: list[dict], pk_result: dict | None) -> str
             lines.append("- " + " · ".join(parts))
     elif scored:
         lines += ["", "PK尚无正式名次，不生成替代排名；加权分仅在完整报告中作参考。"]
+
+    alerts = []
+    for card in scored:
+        factor = card.get('turnover')
+        if (factor and card['code'] not in preview
+                and (factor['status'] != 'within_limit' or factor.get('band') in ('高换手风险', '强分歧'))):
+            alerts.append(f"- {_cell(card['name'])}（{card['code']}）换手率 · {turnover.label(factor)}")
+    if alerts:
+        lines += ["", "其他候选换手风险" if preview else "候选换手风险", "", *alerts]
 
     notes = []
     if result.get("status") == "partial":

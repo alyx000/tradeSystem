@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 import time
 
+from services.board_break import turnover
 from .data import TZ, digest
 from . import astra_api, astra_duels, copy_check, push_report, status_report
 
@@ -36,6 +37,7 @@ def _facts(result, delayed):
 
     evaluation = result.get('evaluation') or {}
     response = (evaluation.get('response') or {}) if evaluation.get('status') == 'complete' else {}
+    response = turnover.effective_response(result, response)
     sector = (pk.get('evidence') or {}).get('sector') or {}
     stamp = sector.get('captured_at')
     sector_time = datetime.fromisoformat(stamp).astimezone(TZ).strftime('%H:%M:%S') if stamp and not delayed else None
@@ -121,7 +123,14 @@ def generate(result, remaining_seconds, delayed=False):
         return pages, receipt
     written, audit = _write(result, remaining_seconds - (time.monotonic() - start), delayed)
     if written:
-        return written, dict(audit, source='astra', version=joint.VERSION)
+        # 数字和否决原因由已复验的证据直接排版，不依赖自由文案逐个转述。
+        lines = [f"{row['name']}（{row['code']}） · {turnover.label(row['turnover'])}"
+                 for row in result['candidates'] if row.get('turnover')]
+        if lines:
+            written[-1] += '\n\n**换手率**  \n' + '  \n'.join(lines)
+        if len(written[-1].encode()) <= push_report.MAX_BODY_BYTES:
+            return written, dict(audit, source='astra', version=joint.VERSION, body_sha256=digest(written))
+        audit.update(status='fallback', reason='turnover_overflow')
     if pages:
         return pages, dict(receipt, status='fallback', reason=audit['reason'], drafting=audit,
                            requests=audit['requests'])

@@ -3,6 +3,7 @@ from datetime import date, datetime
 from math import isclose, isfinite
 import re
 
+from services.board_break import turnover
 from . import astra_duels, brief_evidence, data
 from .windows import OPEN_STAGES, WINDOWS
 
@@ -186,6 +187,7 @@ def build_evidence(result):
                     raise data.EvidenceError('开盘 PK 前日收盘来源或日期未核验')
         expected = data.expected_minutes(day, cutoff)
         cards = [_candidate(row, day, prior, cutoff, setup.checkpoints, expected, stage) for row in rows]
+        turnover.verify_intraday(result)
         if len(cards) > 1 and result.get('analysis_version') in astra_duels.POLICIES:
             for card, row in zip(cards, rows):
                 card['volume_windows'] = brief_evidence._volume(row['minute']['rows'])

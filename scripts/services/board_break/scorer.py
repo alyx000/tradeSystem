@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 
+from services.board_break import turnover
 from services.board_break import constants as C
 from services.board_break.indicators import apply_qfq, gain_10d, ma_bias, macd_dif, position_250d
 from services.board_break.scanner import bare_code, window_start
@@ -327,6 +328,7 @@ def build_fact_cards(conn, registry, result: dict) -> list[dict]:
     from services.board_break.pk_context import build_contexts
     contexts = build_contexts(conn, candidates, date, result.get("prev_trade_date"))
 
+    basics = turnover.load_basic(conn, date, [c['code'] for c in candidates])
     cards = []
     for cand in candidates:
         code = cand["code"]
@@ -356,6 +358,7 @@ def build_fact_cards(conn, registry, result: dict) -> list[dict]:
             if gain is not None:
                 card.update(gain10=gain, gain10_status="ok", gain10_recent_window=True)
         card.update(contexts.get(code, {}))
+        card['turnover'] = turnover.assess(basics[code])
         cards.append(card)
     return cards
 

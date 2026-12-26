@@ -7,7 +7,9 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from services.board_break import turnover
 from services.board_break_intraday import (
+    astra_duels,
     data,
     llm,
     opening_comparison,
@@ -92,7 +94,7 @@ def _parent(m, root, d, cutoff):
     ):
         raise ValueError("开盘复核与上一开放日尾盘身份、规则或成员不符")
     # 尾盘本身无上级批次。即使在回测预热区，也重验其模型、全量对局和原始时点。
-    _validate(m, root, original, made)
+    _validate(m, root, original, made, turnover_parent=d["context"].get("turnover_policy") in turnover.LIMITS)
     return original
 
 
@@ -115,19 +117,13 @@ def _model(d, start, finish, parent):
         raise ValueError("AI 输入、响应哈希或完成时间不符")
     result = llm.validate(ev["response"], payload)
     assessments = {r["code"]: r["assessment"] for r in result["candidates"]}
-    selected = [
-        c
-        for c, v in assessments.items()
-        if v == "观察"
-        and d["status"] == "complete"
-        and (parent is None or c in parent["selected_codes"])
-    ]
+    selected = turnover.selected_codes(dict(d, parent=parent), result)
     if selected != d.get("selected_codes"):
         raise ValueError("实际观察与归档判断或父名单不符")
     return assessments
 
 
-def _ranks(m, d, evidence):
+def _ranks(m, d, evidence, *, turnover_parent=False):
     historical = d.get("pk") or {}
     if not historical:
         return {}, {}
@@ -163,7 +159,16 @@ def _ranks(m, d, evidence):
         # 原版无法解析的行业证据永远保留 unavailable，禁止用新版能力补回旧榜。
     if saved != checks or data.digest(saved) != historical["evidence_sha256"]:
         raise ValueError("PK 输入与归档候选不符")
-    current = pk.run(checks)
+    # 新换手批次的多股 PK 复用已归档的逐场裁决，不重问模型或改变旧档回放。
+    expected = astra_duels.POLICIES.get(d.get("analysis_version"))
+    # 首次交接允许核验旧版 Astra 尾盘，但不能给旧档补算换手。
+    use_astra = d["context"].get("turnover_policy") in turnover.LIMITS or (turnover_parent and expected)
+    if use_astra and len(checks["candidates"]) > 1:
+        if not expected or historical["policy"] != expected:
+            raise ValueError("换手批次与归档 PK 版本不一致")
+        current = pk.verify_model(historical)
+    else:
+        current = pk.run(checks)
     if current["status"] != "complete" or any(
         historical[k] != current[k]
         for k in (
@@ -191,7 +196,7 @@ def _gate(stage, day, rule, price, limits, max_pct):
     raise ValueError("未知早盘截止价规则")
 
 
-def _validate(m, root, d, made):
+def _validate(m, root, d, made, *, turnover_parent=False):
     day, stage = d["date"], d["stage"]
     cutoff, start, finish = [
         stamp(d[k]) for k in ("cutoff", "started_at", "finished_at")
@@ -235,7 +240,7 @@ def _validate(m, root, d, made):
         ):
             raise ValueError("原始分钟与候选截止价格、采集时间或排除规则不符")
     ai = _model(d, start, finish, parent)
-    ranks, sector = _ranks(m, d, ev)
+    ranks, sector = _ranks(m, d, ev, turnover_parent=turnover_parent)
     mechanical = pk.run(ev)
     pure = (
         {row["code"]: row["rank"] for row in mechanical["rows"]}

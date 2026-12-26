@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from datetime import datetime
 
+from services.board_break import turnover
 from .data import EvidenceError, TZ
 from .windows import OPEN_STAGES, WINDOWS
 
@@ -169,6 +170,7 @@ def _empty_observation(result, response):
 
 
 def public_verdicts(result, response):
+    response = turnover.effective_response(result, response)
     private_notes = (result.get('context') or {}).get('handwritten') or {}
     return {row['code']: dict(assessment=row['assessment'], reason='' if private_notes.get('raw') else row['reason'])
             for row in response.get('candidates', [])}
@@ -258,7 +260,7 @@ def messages(result):
         sector_line = sector.get('reason') or '行业快照未取得。'
     headline = f"环境评估「{response['environment']}」 · 数值候选 {count} 只 · 正式观察 {len(selected)} 只"
     header += f'\n\n**{headline}**'
-    empty_reason = _empty_observation(result, response)
+    empty_reason = _empty_observation(result, turnover.effective_response(result, response))
     if stage == 'open-review-5m':
         if response['environment'] in ('不适合', '证据不足'):
             empty_reason = ''

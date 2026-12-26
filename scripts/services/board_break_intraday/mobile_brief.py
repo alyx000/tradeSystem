@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import datetime
 import time
 
+from services.board_break import turnover
 from . import astra_duels, brief_evidence, data, joint, pk, pk_evidence, push_report, status_report
 
 
@@ -41,12 +42,10 @@ def verify(result):
             or data.digest(response) != audit['response_sha256']
             or data.digest(payload) != audit['evidence_sha256']):
         raise data.EvidenceError('评估未绑定本批证据')
-    parent = result.get('parent')
-    selected = [v['code'] for v in response['candidates'] if v['assessment']=='观察'
-                and (not parent or v['code'] in parent['selected_codes']) and result['status']=='complete']
+    selected = turnover.selected_codes(result, response)
     if selected != result['selected_codes'] or result['status']=='complete' and result['gaps']:
         raise data.EvidenceError('观察名单或缺口不一致')
-    return response
+    return turnover.effective_response(result, response)
 
 
 def _industry(sector, rows):
@@ -112,6 +111,7 @@ def render(result, response):
     themes = result.get('theme_evidence') or {}
     verdicts = {v['code']:v for v in (response or {}).get('candidates',[])}
     selected = result['selected_codes']
+    factors = {r['code']: r.get('turnover') for r in result['candidates']}
     header = f"### 断板反包 · {result['date']} · {result['cutoff'][11:16]}"
     totals = f"候选 {len(rows)} 只 · 排除 {len(result['excluded'])} 只 · PK {ranking['total']} 场"
     blocks = []
@@ -154,6 +154,8 @@ def render(result, response):
         if win_counts[row['wins']] > 1:
             record += f"，同胜组内{row['direct_wins']}胜"
         body += f"  \n{record}，{duel}。"
+        if factors[code]:
+            body += '换手率 · ' + turnover.label(factors[code]) + '。'
         if verdict:
             body += verdict['reason']
         blocks.append(body)

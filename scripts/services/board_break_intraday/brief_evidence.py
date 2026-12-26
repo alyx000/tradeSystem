@@ -158,6 +158,14 @@ def project(result):
                      _volume(raw[code]['minute']['rows']), info.get('industry') or card.get('industry'),
                      _sector(info), result.get('theme_evidence',{}).get('by_code',{}).get(code,[]),
                      _identity(notes, card['name'], code), match])
+    if any('turnover' in row for row in raw.values()):
+        extra.append('换手率%（断板日收盘或本期估算，空值待核）')
+        for row in rows:
+            row.append(raw[row[0]]['turnover']['rates'])
+        if all('band' in item['turnover'] for item in raw.values()):
+            extra.append('换手分档（已核验项取较高档）')
+            for row in rows:
+                row.append(raw[row[0]]['turnover']['band'])
     return dict(前收环境=_context(ctx,{c[:6] for c in cards}), 手写日期=notes.get('date'),
                 截止=result['cutoff'], 连板基线=evidence['baseline_date'], 行业时点=sector.get('captured_at'),
                 行业口径=sector.get('basis'), 窗口=window.trend_label, 末段分钟=window.recent_minutes, 变化=result.get('comparison_notes',[]),

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from services.board_break import turnover
 from services.board_break_intraday import data, eastmoney, llm, opening_comparison, service, store
 from providers.base import DataResult
 
@@ -106,6 +107,9 @@ def test_eastmoney_trends_rejects_wrong_identity_or_stale_day(monkeypatch, code,
 
 @pytest.fixture
 def wired(monkeypatch):
+    monkeypatch.setattr(turnover, 'load_basic', lambda conn, day, codes: {
+        code: dict(date=day, turnover_rate=15, float_share_wan=1000, ts_code=code,
+                   source='daily_basic', status='success') for code in codes})
     context=dict(as_of='2026-11-11',feedback=[],handwritten=dict(raw='文投控股是短剧前排'),gaps=[],nodes=[])
     monkeypatch.setattr(data,'calendar',lambda conn,d:dict(is_open=True,previous='2026-11-11' if d==DAY else DAY,history=[],dates={}))
     monkeypatch.setattr(data,'context',lambda *a:deepcopy(context))

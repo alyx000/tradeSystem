@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import time
 
+from services.board_break import turnover
 from services.selection_risk import SelectionRisk
 from . import brief_evidence, data, joint, opening_comparison, pk, pk_evidence, pk_report, pk_sector, push_report, store
 from .windows import OPEN_STAGES, WINDOWS
@@ -324,6 +325,11 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
             result['candidate_count']=len(result['candidates'])
         else:
             result['gaps'].append(f'{len(result["unverified"])}只原始对象证据未完成，候选总数未计算')
+        # 换手只限制逐股正式观察，不改变全员 PK 和尾盘父批次的候选口径。
+        result['context']['turnover_policy'] = turnover.POLICY
+        basics = turnover.load_basic(conn, cal['previous'], [row['code'] for row in result['candidates']])
+        for row in result['candidates']:
+            row['turnover'] = turnover.assess(basics[row['code']], minute=row['minute'], opening=opening)
         payload = {k: result[k] for k in ('stage','date','mode','cutoff','rules','context','candidates')}
         result['model_input']=payload
         ranked = time.monotonic()
@@ -357,9 +363,7 @@ def run(conn, *, stage, day, mode, input_by, root, handwritten_root,
             result['gaps'].append('LLM未完成有效结构化评估')
         result['status']='partial' if result['gaps'] or result['unverified'] else 'complete'
         if result['status']=='complete' and result['evaluation']['status']=='complete':
-            result['selected_codes']=[r['code'] for r in result['evaluation']['response']['candidates'] if r['assessment']=='观察']
-            if parent:
-                result['selected_codes']=[c for c in result['selected_codes'] if c in parent['selected_codes']]
+            result['selected_codes'] = turnover.selected_codes(result, result['evaluation']['response'])
         return result
     except (data.EvidenceError,KeyError,TypeError,ValueError,sqlite3.Error) as exc:
         result['status']='source_failed'

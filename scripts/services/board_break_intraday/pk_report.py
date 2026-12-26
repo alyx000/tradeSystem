@@ -3,6 +3,7 @@
 from collections import Counter
 from html import escape
 
+from services.board_break import turnover
 from . import astra_duels
 from .pk import POLICY, POLICY_FIVE_MINUTES
 from .windows import WINDOWS
@@ -16,6 +17,8 @@ def _observation(candidate, verdicts):
     verdict = verdicts.get(candidate["code"], {})
     assessment = candidate.get("status") or verdict.get("assessment", "数值初筛")
     reason = candidate.get("reason") or verdict.get("reason", "尚未完成模型判断")
+    if candidate.get('turnover'):
+        reason = turnover.label(candidate['turnover']) + '。' + reason
     return _cell(assessment), _cell(reason)
 
 
@@ -107,8 +110,8 @@ def render_rows(result):
     """返回 Markdown 行，沿用同批的观察判断和 PK 已核验名次。"""
     candidates = {row["code"]: row for row in result["candidates"]}
     remaining = result["excluded"] + result["unverified"]
-    verdicts = {row["code"]: row for row in
-                result["evaluation"].get("response", {}).get("candidates", [])}
+    response = turnover.effective_response(result, result['evaluation'].get('response')) or {}
+    verdicts = {row['code']: row for row in response.get('candidates', [])}
     pk = result.get("pk")
     if pk is None:
         return _observations_table([*candidates.values(), *remaining], verdicts)
