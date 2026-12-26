@@ -166,3 +166,27 @@ def test_wake_during_claim_can_start_next_slot(tmp_path, monkeypatch):
     monkeypatch.setattr(group.subprocess, "Popen", launch)
     assert group.run(tmp_path, MARKET, lambda: next(times, after)) != 0
     assert starts == ["deploy/launchd/market-timing-runner.sh"]
+
+
+COURSE = "course-models"
+
+
+def test_course_calendar():
+    check_plist(COURSE, [(d, t) for d in range(1, 6) for t in (928, 1353, 1443, 2008)])
+
+
+@pytest.mark.parametrize("start,slot,end", [
+    ("09:28", "0935", "09:36"), ("13:53", "1400", "14:01"),
+    ("14:43", "1450", "14:51"), ("20:08", "2015", "20:30"),
+])
+def test_course_slot(start, slot, end):
+    wake = datetime.fromisoformat("2026-12-25T" + start + "+08:00")
+    stop = datetime.fromisoformat("2026-12-25T" + end + "+08:00")
+    assert not group.due(COURSE, wake - timedelta(seconds=1))
+    assert not group.due(COURSE, stop)
+    assert not group.due(COURSE, wake + timedelta(days=1))
+    assert group.due(COURSE, wake) == group.due(COURSE, stop - timedelta(seconds=1))
+    selected, = group.due(COURSE, wake)
+    assert selected.key == slot
+    assert selected.command == ("scripts/project-python", "-B", "scripts/automations/course_models_daily.py",
+                                "--slot", slot, "--save", "--input-by", "launchd", "--push")

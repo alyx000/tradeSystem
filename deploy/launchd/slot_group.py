@@ -21,6 +21,14 @@ class Slot(NamedTuple):
 
 
 GROUPS = {
+    "course-models": tuple(
+        Slot(key, start, end, ("scripts/project-python", "-B", "scripts/automations/course_models_daily.py",
+                               "--slot", key, "--save", "--input-by", "launchd", "--push"))
+        for key, start, end in (
+            ("0935", 928, 936), ("1400", 1353, 1401),
+            ("1450", 1443, 1451), ("2015", 2008, 2030),
+        )
+    ),
     "market-indicators": (
         Slot("sector-correlation", 2115, 2130, ("deploy/launchd/sector-correlation-runner.sh",)),
         Slot("sector-crowding", 2130, 2140, ("deploy/launchd/sector-crowding-runner.sh",)),
@@ -109,7 +117,8 @@ def run(root: Path, group: str, clock=local_now, pause=time.sleep) -> int:
                 try:
                     child = subprocess.Popen(
                         slot.command, cwd=root, stdout=stream, stderr=subprocess.STDOUT,
-                        env={**os.environ, "TZ": SHANGHAI.key},
+                        env={**os.environ, "TZ": SHANGHAI.key,
+                             "TRADE_SLOT_DAY": day.isoformat(), "TRADE_SLOT_KEY": slot.key},
                     )
                 except OSError as exc:
                     print("start failed", exc, file=stream)

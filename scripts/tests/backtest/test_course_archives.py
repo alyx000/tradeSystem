@@ -270,3 +270,23 @@ def test_0408_opinion_requires_on_time_start(source, stage, started, accepted):
         else:
             with pytest.raises(ValueError):
                 courses.opinions(market, DAY, local(DAY, "23:58"), stage)
+
+
+@pytest.mark.parametrize("actor", ["USER", "launch", "", "codex_automation", "launchd"])
+@pytest.mark.parametrize("course,slot", [("0811", "2015"), ("0811", "0935"), ("0823", "2015")])
+def test_only_formal_actors_for_course_archives(tmp_path, actor, course, slot):
+    doc = dict(input_by=actor, live=True, slot=slot, date=DAY, status="complete",
+               schema=receipts.LADDER_SCHEMA if course == "0811" else receipts.PLATFORM_SCHEMA,
+               records=[], hits=[], seeds=[])
+    save(tmp_path / DAY / f"{slot}.json", {"report": doc, "sha256": checksum(doc)}, DAY)
+
+    def read():
+        if course == "0811":
+            return receipts.read_ladder(tmp_path, DAY, slot)
+        return receipts.read_platform(tmp_path, DAY)
+
+    if actor == "launchd" or (slot == "2015" and actor == "codex_automation"):
+        assert read()[0] == doc
+    else:
+        with pytest.raises(ValueError):
+            read()

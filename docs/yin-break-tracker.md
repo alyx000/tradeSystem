@@ -31,7 +31,7 @@
 
 ## 自动运行与手工 CLI
 
-- **盘后自动更新**：复用既有 `scripts/automations/course_models_daily.py` 的 `20:15` 正式推送槽位（仅 `slot=2015` 且 `--save --push --input-by codex_automation`），延迟导入并在独立守护线程内限时运行（45s），异常完全隔离、不影响原卡片与发送回执，不新增调度。
+- **盘后自动更新**：复用既有 `scripts/automations/course_models_daily.py` 的 `20:15` 正式推送槽位（仅 `slot=2015` 且 `--save --push --input-by launchd`），延迟导入并在独立守护线程内限时运行（45s），异常完全隔离、不影响原卡片与发送回执，不新增调度。
 - **本地归档路径**：`data/reports/course-models/yin-break-tracker/`
   - 交互式离线看板：`index.html` 与按日 `views/YYYY-MM-DD.html`
   - 盘后汇总报告：`reports/YYYY-MM-DD.md`

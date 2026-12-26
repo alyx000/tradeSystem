@@ -172,9 +172,10 @@ def test_replay_cannot_feed_production(offline, monkeypatch):
     assert "/scheduled/" in report["path"]
 
 
-def test_formal_and_stale_reference(offline, monkeypatch):
+@pytest.mark.parametrize("actor", ["codex_automation", "launchd"])
+def test_formal_and_stale_reference(offline, monkeypatch, actor):
     monkeypatch.setattr(s, "shanghai_now", lambda: clock(P, "20:30"))
-    assert s.run(P, "2015", **dict(offline, live=True, actor="codex_automation"))["status"] == "complete"
+    assert s.run(P, "2015", **dict(offline, live=True, actor=actor))["status"] == "complete"
     for slot, now, expected in (("0935", "09:35:10", "complete"), ("0950", "09:50:23", "source_failed")):
         monkeypatch.setattr(s, "shanghai_now", lambda now=now: clock(D, now))
         monkeypatch.setattr(m, "shanghai_now", s.shanghai_now)

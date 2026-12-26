@@ -418,7 +418,7 @@ def load_close(root, day, live):
         or parent["date"] != day
         or parent["slot"] != "2015"
         or parent["live"] is not live
-        or (live and parent["input_by"] != "codex_automation")
+        or (live and parent["input_by"] not in ("codex_automation", "launchd"))
         or parent["status"] not in ("complete", "partial")
         or parent["hits"]
         != [r for r in parent["records"] if r.get("signals") and (not live or astra.approved(r))]
@@ -598,8 +598,10 @@ def run(tp, sp, day, slot, cal, *, live, root=ROOT, actor=None, astra_network=No
     if live != (day == shanghai_now().date().isoformat()):
         raise ValueError("回放限历史开放日，定时限上海当日")
     root = root / ("scheduled" if live else "replay-v2")
-    if actor is not None and actor not in ("USER", "codex_automation"):
+    if actor is not None and actor not in ("USER", "codex_automation", "launchd"):
         raise ValueError("缺少归档身份")
+    if actor == "launchd" and not live:
+        raise ValueError("定时入口不能回放")
     expires = None
     if live and slot == "2015":
         cutoff = datetime.fromisoformat(day + "T20:15").replace(tzinfo=SHANGHAI_TZ)
@@ -607,7 +609,7 @@ def run(tp, sp, day, slot, cal, *, live, root=ROOT, actor=None, astra_network=No
         if actor is None:
             astra_network = None
             before_review = None
-        elif actor != "codex_automation" or not cutoff <= shanghai_now() < cutoff + timedelta(
+        elif actor not in ("codex_automation", "launchd") or not cutoff <= shanghai_now() < cutoff + timedelta(
             minutes=30
         ):
             raise ValueError("正式盘后归档限当日定时任务")

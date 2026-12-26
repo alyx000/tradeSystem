@@ -594,7 +594,7 @@ def test_course_models_daily_2015_isolates_tracker_failure(monkeypatch, tmp_path
         seed=False,
         save=True,
         preview_sha256=None,
-        input_by="codex_automation",
+        input_by="launchd",
         push=True,
         send_sample=False,
         no_push=False,

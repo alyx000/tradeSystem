@@ -334,7 +334,8 @@ def run(day, slot, *, live, actor=None, root=ROOT, tp=None, provider_factory=Non
     if slot not in (*SLOTS, CLOSE) or date.fromisoformat(day).isoformat() != day:
         raise ValueError("日期或时点不合法")
     if live:
-        if day != now.date().isoformat() or actor != ("codex_automation" if slot == CLOSE else "launchd"):
+        allowed = ("launchd", "codex_automation") if slot == CLOSE else ("launchd",)
+        if day != now.date().isoformat() or actor not in allowed:
             raise ValueError("正式时点或身份不符")
     elif day >= now.date().isoformat() or actor not in (None, "USER"):
         raise ValueError("回放仅限历史日")

@@ -12,6 +12,7 @@ from ..data.calendar import local, stamp
 from ..strategies.scanners import require
 from .store import VALID, fingerprint
 
+COURSE_ACTORS = ("codex_automation", "launchd")
 LADDER_SCHEMA = "course-0811-v1"
 PLATFORM_SCHEMA = "course-0823-v3-astra"
 INTRADAY_SCHEMA = "course-0812-v1"
@@ -43,7 +44,7 @@ def _file(path):
     return path.read_bytes()
 
 
-def _report(path, day, slot, schema, actor, *, page=False):
+def _report(path, day, slot, schema, actors, *, page=False):
     envelope = parse_json(_file(path))
     report = envelope["report"]
     digest = fingerprint(report)
@@ -52,7 +53,7 @@ def _report(path, day, slot, schema, actor, *, page=False):
         and report["date"] == day
         and report["slot"] == slot
         and report["schema"] == schema
-        and report["input_by"] == actor,
+        and report["input_by"] in actors,
         "课程批次日期、身份或摘要不符",
     )
     if page:
@@ -75,9 +76,9 @@ def _signed(path, day):
 
 
 def read_ladder(root, day, slot):
-    actor = "codex_automation" if slot == "2015" else "launchd"
+    actors = COURSE_ACTORS if slot == "2015" else ("launchd",)
     report, digest = _report(
-        root / day / (slot + ".json"), day, slot, LADDER_SCHEMA, actor
+        root / day / (slot + ".json"), day, slot, LADDER_SCHEMA, actors
     )
     require(report["live"] is True and report["status"] in VALID)
     if slot == "2015":
@@ -114,7 +115,7 @@ def _approved(record):
 
 def read_platform(root, day):
     report, digest = _report(
-        root / day / "2015.json", day, "2015", PLATFORM_SCHEMA, "codex_automation"
+        root / day / "2015.json", day, "2015", PLATFORM_SCHEMA, COURSE_ACTORS
     )
     require(report["live"] is True and report["status"] in VALID)
     expected = [r for r in report["records"] if r.get("signals") and _approved(r)]
@@ -127,7 +128,7 @@ def read_platform(root, day):
 
 def read_six(folder, day):
     report, digest = _report(
-        folder / "report.json", day, "all", "course-0323-v1", "launchd", page=True
+        folder / "report.json", day, "all", "course-0323-v1", ("launchd",), page=True
     )
     require(report["live"] is True and report["days"][0]["date"] == day)
     return report, digest
@@ -193,7 +194,7 @@ def started(path, day, slot):
 
 def read_intraday(folder, day, slot):
     report, _ = _report(
-        folder / "report.json", day, slot, INTRADAY_SCHEMA, "launchd", page=True
+        folder / "report.json", day, slot, INTRADAY_SCHEMA, ("launchd",), page=True
     )
     start = started(folder.parent / "started" / (slot + ".json"), day, slot)
     require(

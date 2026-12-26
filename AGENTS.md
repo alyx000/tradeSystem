@@ -23,7 +23,7 @@
 
 ### 既有自动化交接
 
-1. 断板反包三次定时复核与课程三模式四个时槽，按原任务首次工具调用只启动一次指定计时或扫描进程，再读所需说明。仅轮询原进程，不提前取数、重复启动或改用手工任务。详见[断板](.agents/topics/board-break.md)和[课程](.agents/topics/research.md)。
+1. 断板反包三次定时复核按原任务首次工具调用只启动一次指定计时进程，再读说明，仅轮询原进程。课程三模式四个时点由本机 `course-models` 负责，旧 Codex 任务保持暂停。不得提前取数、重复启动或手工替代。详见[断板](.agents/topics/board-break.md)和[课程](.agents/topics/research.md)。
 2. 工作日 20:40「盘后采集校验 Agent」仅限当日上海时间 20:40 至 22:00 前。核对 SSE 开放日、20:00 原批次已退出且无并发，先运行 `scripts/project-python -B scripts/tools/ops_health.py --date YYYY-MM-DD`。本条取代旧提示中的逐接口补采。默认接口只允许原任务调用一次 `scripts/project-python -B scripts/tools/ops_health.py --date YYYY-MM-DD --repair --input-by codex_automation` 并回读。跳过、失败或部分完成均不得逐项再试。保留专项归档核对、获准的独立指标补采和最终复验。禁止整批补跑、全局重试与推送。见[运行健康](docs/operations-health.md)。
 3. [本地量化回测](docs/backtest/README.md)读[统一信号历史库](docs/backtest/signals.md)。手工生成须 `--input-by USER --no-push`，CLI 和工作台不发送、不补采、不写业务表。仅主项目 23:20 原任务先导入再计分，收尾可按开放日发一条[钉钉摘要](docs/backtest/scorecard.md#钉钉日报)。
 4. 每日盘后情绪变化与核心生命周期分析按 `market-tasks` 的 `emotion-leader` 固定流程，仅本地增量、禁补跑。每日慧博研报速读完整读取本文件、[市场任务](.agents/skills/market-tasks/SKILL.md)和[研报附录](.agents/skills/market-tasks/references/research-and-digests.md)，保留原任务的查重、独立审计和发布条件。

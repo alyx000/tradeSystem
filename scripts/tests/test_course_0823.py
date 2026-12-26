@@ -334,13 +334,15 @@ def test_intraday_volume_and_recovery():
 
 
 @pytest.mark.parametrize("slot,count", [("0935", 5), ("1400", 180)])
-def test_end_to_end_strict_previous_day_and_time(monkeypatch, tmp_path, slot, count):
+@pytest.mark.parametrize("parent_actor", ["codex_automation", "launchd"])
+def test_end_to_end_strict_previous_day_and_time(monkeypatch, tmp_path, slot, count, parent_actor):
     tp, sp = Mock(), Mock()
     sample(tp, monkeypatch)
     cal = {DAY: True, "2026-12-12": False, "2026-12-13": False, NEXT: True}
     monkeypatch.setattr(s, "shanghai_now", lambda: datetime(2026, 12, 11, 20, 15, tzinfo=SHANGHAI_TZ))
     opts = {"live": True, "root": tmp_path, "actor": "codex_automation"}
-    summary = s.run(tp, None, DAY, "2015", cal, **opts)
+    summary = s.run(tp, None, DAY, "2015", cal, **dict(opts, actor=parent_actor))
+    opts["actor"] = "launchd"
     assert summary["status"] == "complete"
     tp._query_records.assert_called_once()
     root = tmp_path / "scheduled"

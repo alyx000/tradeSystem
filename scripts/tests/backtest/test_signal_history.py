@@ -274,7 +274,8 @@ def test_cli_switch_and_prohibit_push():
         parser.parse_args(["backtest", "signals", "--push"])
 
 
-def test_schedule_scans_only_real_reports(source):
+@pytest.mark.parametrize("actor", ["codex_automation", "launchd"])
+def test_schedule_scans_only_real_reports(source, actor):
     from backtest.data.point_in_time import Market
     from backtest.signals import courses
     from services.course_model_scanner import _canonical_json_sha256
@@ -284,7 +285,7 @@ def test_schedule_scans_only_real_reports(source):
     d = DAYS[-1]
     report = {
         "schema": "course-0811-v1",
-        "input_by": "codex_automation",
+        "input_by": actor,
         "live": True,
         "slot": "2015",
         "date": d,
@@ -441,7 +442,10 @@ def test_0408_frozen_list_not_limited_to_triggered_or_reviewed(source, monkeypat
         assert courses.prepared(m, d, local(d, "23:20"))[1]["origin"] == "monitor"
 
 
-def test_0823_parent_late_invalid(source):
+@pytest.mark.parametrize("actor,child_actor", [
+    ("codex_automation", "codex_automation"), ("codex_automation", "launchd"), ("launchd", "launchd"),
+])
+def test_0823_parent_late_invalid(source, actor, child_actor):
     from backtest.data.point_in_time import Market
     from backtest.signals import courses
 
@@ -452,7 +456,7 @@ def test_0823_parent_late_invalid(source):
     path = source / "data/reports/course-models/0823/scheduled"
     parent = {
         "date": prior,
-        "input_by": "codex_automation",
+        "input_by": actor,
         "status": "complete",
         "live": True,
         "schema": "course-0823-v3-astra",
@@ -463,6 +467,7 @@ def test_0823_parent_late_invalid(source):
     }
     sha = store.fingerprint(parent)
     child = parent | {
+        "input_by": child_actor,
         "date": d,
         "slot": "0935",
         "items": [],

@@ -91,7 +91,7 @@ class YinHistory:
         self.target = target
         self.live = live
         # 手工跨日回看不能读取或占用正式时点的历史缓存。
-        enabled = folder and actor in ("USER", "codex_automation") and target == shanghai_now().date().isoformat()
+        enabled = folder and actor in ("USER", "codex_automation", "launchd") and target == shanghai_now().date().isoformat()
         self.folder = Path(folder) if enabled else None
         self.actor = actor
         self.loaded = {}
@@ -112,7 +112,7 @@ class YinHistory:
                 raise ValueError
             obj = json.loads(body)
             if (obj["day"] != day or obj["version"] != VERSION or obj.get("board_type") != "U"
-                    or obj.get("input_by") not in ("USER", "codex_automation")):
+                    or obj.get("input_by") not in ("USER", "codex_automation", "launchd")):
                 return None
             stamp = datetime.fromisoformat(obj["captured_at"])
             now = shanghai_now()

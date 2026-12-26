@@ -124,7 +124,7 @@ class _ReadOnlyYinCacheProvider:
                 obj.get("day") != day
                 or obj.get("version") != YIN_CACHE_VERSION
                 or obj.get("board_type") != "U"
-                or obj.get("input_by") not in ("USER", "codex_automation")
+                or obj.get("input_by") not in ("USER", "codex_automation", "launchd")
             ):
                 self._loaded[day] = None
                 return None

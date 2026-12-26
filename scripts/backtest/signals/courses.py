@@ -90,7 +90,7 @@ def platform(m, day, asof, slot):
         data["date"] == day
         and data["live"] is True
         and data["slot"] == slot
-        and data["input_by"] == "codex_automation"
+        and data["input_by"] in receipts.COURSE_ACTORS
         and data["schema"] == receipts.PLATFORM_SCHEMA
         and envelope["sha256"] == store.fingerprint(data)
         and _slot(day, slot) <= stamp(data["collected_at"]) <= at
@@ -158,7 +158,7 @@ def ladder_source(m, day, asof):
     at = checked(path, day, asof, local(day, "20:15"))
     doc, sha = receipts.read_ladder(base, day, "2015")
     require(
-        doc["input_by"] == "codex_automation"
+        doc["input_by"] in receipts.COURSE_ACTORS
         and doc["previous"] == m.shift(day, -1)
         and local(day, "20:15")
         <= stamp(doc["started_at"])

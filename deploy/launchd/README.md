@@ -195,6 +195,12 @@ rm ~/Library/LaunchAgents/com.alyx.tradesystem.volume-watch.plist
 
 **时段**：21:00 在 today-post(20:00)之后、sector-correlation(21:15)之前，无冲突。
 
+## 课程三模式
+
+工作日由 `com.alyx.tradesystem.course-models` 提前 7 分钟唤醒。09:28、13:53、14:43、20:08 分别对应 09:35、14:00、14:50、20:15。只由匹配的本机服务调用 `scripts/automations/course_models_daily.py` 的指定槽，保留 SSE 日历、收盘基准、0823、0811 和过大阴跨日跟踪。请求者用 `launchd`，兼容历史 `codex_automation` 的同口径归档。原生产首波基准仍用 `close/first-wave-v2`，非首波版本只用 `close/macd-v1`，不得混用或自行初始化。
+
+切换前先备份、暂停原四条 Codex 定时任务并核实空闲，再安装新 plist。回滚先卸载新服务，恢复原程序和任务配置，禁止同时启动。仅在窗外验证跳过。分发日志为 `/tmp/tradesystem-course-models.log`，独立运行记录见 `data/runs/report-slots/course-models/`。按 `data/reports/course-models/scheduled/runs/日期/时点/` 回读 `scan.json`、`card.md` 和 `receipt.json`，缺源、休市、未发送和送达分别核实。未确认时不重推。
+
 ## 盘后市场指标
 
 `market-indicators` 的 16 个日历时点共用 `slot-group-runner.sh` 和 `slot_group.py`。服务校验原 launchd 标签和上海时区，按当日时窗独立启动原脚本。前项未结束时仍检查后续时点。每个子进程最多运行一小时，跨日或超时终止并保留记录，不重试。时间左闭右开，休眠错过不补跑。三项保留各自的交易日检查、落库和不推送设置。
