@@ -116,7 +116,7 @@ class _Pusher:
 def _calendar(tmp_path, day="2026-08-31", is_open=1):
     path = tmp_path / "trade.db"
     conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE trade_calendar (date TEXT PRIMARY KEY, is_open INTEGER NOT NULL, exchange TEXT NOT NULL DEFAULT 'SSE')")
     conn.execute("INSERT INTO trade_calendar(date, is_open) VALUES (?, ?)", (day, is_open))
     conn.commit()
     conn.close()
@@ -488,7 +488,7 @@ def test_cache_corruption_refetch_and_next_open_day_does_not_reuse(tmp_path):
     assert cached.read_text() == "{"
     assert _run(reg, path, db)["status"] == "complete" and reg.basic_calls == 2
     with sqlite3.connect(db) as conn:
-        conn.execute("INSERT INTO trade_calendar VALUES ('2026-09-01',1)")
+        conn.execute("INSERT INTO trade_calendar(date, is_open) VALUES ('2026-09-01',1)")
     reg = _Registry(quotes=[_quote(quote_date="2026-09-01")])
     result = _run(reg, path, db, datetime(2026,9,1,9,55,tzinfo=TZ))
     assert result["status"] == "complete" and reg.basic_calls == 1
@@ -532,7 +532,7 @@ def test_exchange_shrink_after_complete_day_is_rejected_even_above_total_floor(t
     first = _Registry()
     assert _run(first, path, db)["status"] == "complete"
     with sqlite3.connect(db) as conn:
-        conn.execute("INSERT INTO trade_calendar VALUES ('2026-09-01',1)")
+        conn.execute("INSERT INTO trade_calendar(date, is_open) VALUES ('2026-09-01',1)")
     later = _Registry(quotes=[_quote(quote_date="2026-09-01")])
     later.filler += [f"{603000+i}.SH" for i in range(200)]
     later.filler = [c for c in later.filler if not c.endswith(".BJ") or c=="920000.BJ"]
@@ -608,7 +608,7 @@ def test_first_cold_day_uses_archived_exchange_lower_bounds(tmp_path):
     block=dict(trade_date=old_day,coverage={"valid_count":len(quotes)},
                evidence={"quote_source":"tushare:daily","quotes":quotes})
     with sqlite3.connect(db) as conn:
-        conn.executemany("INSERT INTO trade_calendar VALUES (?,?)",
+        conn.executemany("INSERT INTO trade_calendar(date, is_open) VALUES (?,?)",
                          [("2026-08-29",0),("2026-08-30",0),("2026-08-31",1)])
         conn.execute("CREATE TABLE daily_market (date TEXT,raw_data TEXT)")
         conn.execute("INSERT INTO daily_market VALUES (?,?)",(old_day,json.dumps({

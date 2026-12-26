@@ -27,8 +27,6 @@ CLOSED = [d.isoformat() for d in DAYS if d.isoformat() not in OPEN]
 @pytest.fixture
 def monitor(tmp_path):
     db = _calendar(tmp_path, dates=OPEN, closed_dates=CLOSED)
-    with sqlite3.connect(db) as conn:
-        conn.execute("ALTER TABLE trade_calendar ADD COLUMN exchange TEXT NOT NULL DEFAULT 'SSE'")
     r, p = _DynamicRegistry(price=10), _Pusher()
     state = tmp_path / "state.json"
     set_history(r, "2026-11-23")

@@ -1,10 +1,10 @@
 """上海交易时段、交易日历与实时行情新鲜度守卫。"""
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import date, datetime, time, timedelta
 
 from db.connection import get_readonly_connection
-from db.queries import is_trade_day_from_db
 from utils.realtime_quote import (
     SHANGHAI_TZ, MAX_QUOTE_AGE, MAX_FUTURE_SKEW,
     shanghai_now, _parse_quote_date, quote_datetime, quote_is_fresh,
@@ -32,63 +32,41 @@ def is_close_finalization_window(now: datetime) -> bool:
 
 
 def confirmed_trade_day(day: str, db_path=None) -> bool | None:
-    """只信本地交易日历；缺库、缺表或缺日期时返回 None（fail-closed）。"""
+    """仅接受上交所明确的 0/1 标记；证据不足时不能认作开市或休市。"""
     try:
-        conn = get_readonly_connection(db_path)
+        with closing(get_readonly_connection(db_path)) as conn:
+            row = conn.execute(
+                "SELECT is_open FROM trade_calendar WHERE date = ? AND exchange = 'SSE'",
+                (day,),
+            ).fetchone()
+            if row is None or row["is_open"] not in (0, 1):
+                return None
+            return row["is_open"] == 1
     except Exception:
         return None
-    try:
-        return is_trade_day_from_db(conn, day)
-    except Exception:
-        return None
-    finally:
-        conn.close()
 
 
 def previous_open_dates(day: str, limit: int, db_path=None) -> list[str] | None:
-    """读取 day 之前最近的开放日；日历不足或不可读时 fail-closed。"""
+    """逐个自然日回溯上交所日历，任一缺口或非法标记均阻断整个窗口。"""
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
         return None
     try:
-        conn = get_readonly_connection(db_path)
+        cursor_day = date.fromisoformat(day)
+        dates = []
+        with closing(get_readonly_connection(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT date, is_open FROM trade_calendar "
+                "WHERE exchange = 'SSE' AND date < ? ORDER BY date DESC",
+                (cursor_day.isoformat(),),
+            )
+            for row in rows:
+                cursor_day -= timedelta(days=1)
+                if row["date"] != cursor_day.isoformat() or row["is_open"] not in (0, 1):
+                    return None
+                if row["is_open"] == 1:
+                    dates.append(row["date"])
+                    if len(dates) == limit:
+                        return dates[::-1]
     except Exception:
         return None
-    try:
-        rows = conn.execute(
-            "SELECT date FROM trade_calendar "
-            "WHERE date < ? AND is_open = 1 ORDER BY date DESC LIMIT ?",
-            (day, limit),
-        ).fetchall()
-        if len(rows) != limit:
-            return None
-        descending_dates = [
-            str(row["date"] if hasattr(row, "keys") else row[0]) for row in rows
-        ]
-        try:
-            start_day = date.fromisoformat(descending_dates[-1])
-            end_day = date.fromisoformat(day)
-        except ValueError:
-            return None
-        if start_day >= end_day:
-            return None
-        coverage_rows = conn.execute(
-            "SELECT date FROM trade_calendar WHERE date >= ? AND date < ? ORDER BY date",
-            (start_day.isoformat(), end_day.isoformat()),
-        ).fetchall()
-    except Exception:
-        return None
-    finally:
-        conn.close()
-    expected_natural_dates: list[str] = []
-    cursor = start_day
-    while cursor < end_day:
-        expected_natural_dates.append(cursor.isoformat())
-        cursor += timedelta(days=1)
-    actual_natural_dates = [
-        str(row["date"] if hasattr(row, "keys") else row[0]) for row in coverage_rows
-    ]
-    if actual_natural_dates != expected_natural_dates:
-        return None
-    dates = descending_dates
-    dates.reverse()
-    return dates
+    return None

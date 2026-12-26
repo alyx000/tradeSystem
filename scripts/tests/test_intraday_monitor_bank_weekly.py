@@ -47,8 +47,6 @@ class Registry:
 
 def setup(tmp_path, day="2026-11-03"):
     db = _calendar(tmp_path, dates=OPEN, closed_dates=CLOSED)
-    with sqlite3.connect(db) as c:
-        c.execute("alter table trade_calendar add column exchange text not null default 'SSE'")
     return Registry(db, day), _Pusher(), db, tmp_path / "state.json"
 
 
