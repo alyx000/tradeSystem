@@ -1,5 +1,7 @@
 # 运行健康与当日单项补采
 
+20:40 原任务先通过既有准入并执行下方只读命令，再按[本机核对](automation-local-checks.md)读取归档差异。该摘要不授权修复，不改变原批次、并发及单次补采限制。
+
 Web 的「采集」页面（`/ingest?date=YYYY-MM-DD`）和只读 `GET /api/ingest/operations?date=YYYY-MM-DD` 共用同一份结果。只读命令如下。
 
 ```sh

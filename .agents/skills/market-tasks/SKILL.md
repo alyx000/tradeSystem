@@ -94,7 +94,7 @@ metadata:
 
 1. 必读股票扫描附录中 `emotion-leader` 小节。上海当日经只读日历核实为非开放日时回复“非交易日，已跳过”，不扫描、不写报告、不推送。日历缺失单列。
 2. 开放日运行 `scripts/project-python scripts/main.py emotion-leader daily --date YYYY-MM-DD --no-push --max-rows 12 --input-by codex_automation`。默认增量，自然回退全量，日常不加 `--full-refresh`。
-3. 核实 `data/reports/emotion-leader/YYYY-MM-DD.md` 和同名 JSON。计算缓存与比较基线分开，比较只认严格上一开放日同口径 JSON，缺失写“无可比基线”。
+3. 核实 `data/reports/emotion-leader/YYYY-MM-DD.md` 和同名 JSON。按[本机核对](../../../docs/automation-local-checks.md)使用 emotion 的只读摘要，保留原五段解读。计算缓存与比较基线分开，比较只认严格上一开放日同口径 JSON，缺失写“无可比基线”。
 4. 只读当日 `daily/YYYY-MM-DD/post-market.yaml` 的 `raw_data.board_break_feedback`。不得补跑、推送或另写业务数据，唯一产物是上述标准报告。
 5. 按原自动化核对市场、梯队晋级、生命周期、前 12 核心反馈、20 开放日高度突破、负反馈修复及断板股弱转强。分开判断止跌和新周期，按原阶段标签、五段格式和本地链接交付。
 

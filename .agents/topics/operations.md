@@ -25,7 +25,7 @@
 ## 既有专项自动化
 
 - [开盘啦避雷啦](../../docs/kaipanla-daily.md)随原 21:00 任务按自然日增量归档到 `data/reports/kaipanla-daily/risk/`。用 `scripts/project-python -B scripts/automations/kaipanla_risk.py status --date YYYY-MM-DD` 查看上次边界，`record` 须带 `--input-by`。仅本地保存，保留原四模块推送条件。
-- 本地缓存清理沿用周日 15:30 的原 Codex 任务，`scripts/project-python -B scripts/automations/cache_cleanup.py` 默认只预览，仅原定时执行加 `--apply --input-by codex_automation`。失败保留现场，禁止扩大目录、整目录清理或手动兜底删除。规则巡检不调用清理入口。
+- 本地缓存清理沿用周日 15:30 的原 Codex 任务，先按[本机核对](../../docs/automation-local-checks.md)核验固定摘要和两段原预览，程序缓存成功后才核对归档。`scripts/project-python -B scripts/automations/cache_cleanup.py` 默认只预览，仅原定时执行加 `--apply --input-by codex_automation`。失败保留现场，禁止扩大目录、整目录清理或手动兜底删除。规则巡检不调用清理入口。
 
 ## 本地导出与板块观察
 
