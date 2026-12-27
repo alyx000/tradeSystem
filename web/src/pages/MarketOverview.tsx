@@ -250,7 +250,7 @@ export default function MarketOverview() {
         <div className="bg-white rounded-lg shadow p-8 text-center">
           <div className="text-gray-400 text-lg mb-4">暂无 {date} 的摘要看板数据（daily_market）</div>
           <div className="text-sm text-gray-500 space-y-1">
-            <p>可切换到「盘后信封」查看原始 YAML/信封，或通过 CLI 采集：</p>
+            <p>可在「盘后信封」查看分项或复制完整 JSON，也可通过 CLI 采集。</p>
             <code className="block bg-gray-50 rounded px-4 py-2 text-xs text-gray-700 mt-2">
               cd scripts && python3 main.py post --date {date}
             </code>
@@ -338,6 +338,7 @@ function PostMarketEnvelopePanel({
   loading: boolean
   data: PostMarketPayload | null | undefined
 }) {
+  const [manualCopy, setManualCopy] = useState<{ source: PostMarketPayload; text: string } | null>(null)
   if (loading) {
     return <div className="text-center py-12 text-gray-400">加载盘后信封…</div>
   }
@@ -349,10 +350,7 @@ function PostMarketEnvelopePanel({
     )
   }
   const feedbackDates = data.t1_feedback_dates
-  const payload: Record<string, unknown> = { ...data }
-  delete payload.available
-  const jsonText = JSON.stringify(payload, null, 2)
-  const keys = Object.keys(payload)
+  const previewKeys = Object.keys(data).filter(key => key !== 'available' && key !== 'raw_data')
 
   return (
     <div className="space-y-4">
@@ -365,19 +363,36 @@ function PostMarketEnvelopePanel({
         <button
           type="button"
           className="text-sm px-3 py-1.5 rounded-md bg-gray-800 text-white hover:bg-gray-700"
-          onClick={() => navigator.clipboard.writeText(jsonText)}
+          onClick={async () => {
+            const payload: Record<string, unknown> = { ...data }
+            delete payload.available
+            const text = JSON.stringify(payload, null, 2)
+            try {
+              await navigator.clipboard.writeText(text)
+              setManualCopy(null)
+            } catch {
+              setManualCopy({ source: data, text })
+            }
+          }}
         >
           复制完整 JSON
         </button>
       </div>
+      {manualCopy?.source === data && (
+        <label className="block text-sm">
+          剪贴板不可用，请手动复制完整 JSON。
+          <textarea aria-label="手动复制完整 JSON" readOnly rows={8} value={manualCopy.text}
+            onFocus={event => event.currentTarget.select()} className="w-full text-xs font-mono" />
+        </label>
+      )}
       <div className="space-y-2">
-        {keys.map(k => (
+        {previewKeys.map(k => (
           <details key={k} className="bg-white rounded-lg shadow border border-gray-100 open:shadow-md">
             <summary className="cursor-pointer px-4 py-2 text-sm font-medium text-gray-800 border-b border-gray-100">
               {k}
             </summary>
             <pre className="text-xs p-4 overflow-auto max-h-80 text-gray-700 bg-gray-50/80">
-              {JSON.stringify(payload[k], null, 2)}
+              {JSON.stringify(data[k], null, 2)}
             </pre>
           </details>
         ))}

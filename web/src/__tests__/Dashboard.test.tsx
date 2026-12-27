@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -26,8 +26,7 @@ vi.mock('../lib/api', () => ({
   },
 }))
 
-function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderPage(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
@@ -140,18 +139,81 @@ beforeEach(() => {
 })
 
 describe('Dashboard', () => {
-  it('renders command quickstart cards from meta commands api', async () => {
-    const today = localDateString()
+  it('shows the count only in the calendar heading and keeps each event with its impact', async () => {
+    const date = localDateString()
+    vi.mocked(api.getCalendarRange).mockResolvedValueOnce([
+      { id: 1, date, event: '数据发布', impact: 'high', category: 'macro' },
+      { id: 2, date, event: '行业会议', impact: 'medium', category: 'industry' },
+      { id: 3, date, event: '公司活动', impact: null, category: null },
+    ])
     renderPage()
 
-    await waitFor(() => {
-      expect(screen.getByText('命令速查')).toBeInTheDocument()
-    })
+    await screen.findByText('数据发布')
+    expect(screen.queryByText('今日日历事件')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '今日投资日历（3 条）' })).toBeInTheDocument()
+    const rows = within(screen.getByRole('region', { name: '今日投资日历' })).getAllByRole('listitem')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent('数据发布')
+    expect(within(rows[0]).getByText('high')).toHaveClass('bg-red-100')
+    expect(rows[1]).toHaveTextContent('行业会议')
+    expect(within(rows[1]).getByText('medium')).toHaveClass('bg-amber-100')
+    expect(rows[2]).toHaveTextContent('公司活动')
+    expect(within(rows[2]).getByText('一般')).toHaveClass('bg-gray-100')
+    expect(api.getCalendarRange).toHaveBeenCalledExactlyOnceWith(date, date)
+  })
 
+  it('shows zero and the empty state only after a successful empty response', async () => {
+    let finish!: (events: CalendarEvent[]) => void
+    vi.mocked(api.getCalendarRange).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    renderPage()
+
+    const calendar = within(screen.getByRole('region', { name: '今日投资日历' }))
+    expect(calendar.getByRole('status')).toHaveTextContent('加载中')
+    expect(calendar.getByRole('heading')).toHaveTextContent(/^今日投资日历$/)
+    expect(calendar.queryByText('暂无事件')).not.toBeInTheDocument()
+    finish([])
+    expect(await calendar.findByText('暂无事件')).toBeInTheDocument()
+    expect(calendar.getByRole('heading')).toHaveTextContent('今日投资日历（0 条）')
+    expect(calendar.queryByText(/加载中/)).not.toBeInTheDocument()
+  })
+
+  it.each(['initial', 'refresh'])('shows a failed %s calendar query without an event count', async phase => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    if (phase === 'refresh') qc.setQueryData(['calendar', localDateString()], [])
+    vi.mocked(api.getCalendarRange).mockRejectedValueOnce(new Error('unavailable'))
+    renderPage(qc)
+
+    const calendar = within(screen.getByRole('region', { name: '今日投资日历' }))
+    expect(await calendar.findByRole('alert')).toHaveTextContent('查询失败')
+    expect(calendar.getByRole('heading')).toHaveTextContent(/^今日投资日历$/)
+    expect(calendar.queryByText('暂无事件')).not.toBeInTheDocument()
+    expect(calendar.queryByText(/加载中/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the diagnostic link in the health section alongside the command quickstart', async () => {
+    renderPage()
+
+    await screen.findByText('采集健康 · 盘后核心')
+    expect(screen.getByText('命令速查')).toBeInTheDocument()
     expect(screen.getByText('make bootstrap')).toBeInTheDocument()
     expect(screen.getByText('执行今日盘后流程')).toBeInTheDocument()
     expect(screen.getByText('make today-ingest-health')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /打开健康视图/ })).toHaveAttribute('href', `/ingest?date=${today}`)
+    const health = screen.getByRole('region', { name: '采集健康' })
+    expect(within(health).getByRole('link', { name: /打开健康视图/ })).toHaveAttribute(
+      'href',
+      `/ingest?date=${localDateString()}`,
+    )
+  })
+
+  it('keeps diagnostics accessible when the health summary fails', async () => {
+    vi.mocked(api.getIngestDashboardHealthSummary).mockRejectedValueOnce(new Error('unavailable'))
+    renderPage()
+
+    expect(await screen.findByText('采集健康查询失败，无法判断。')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /打开健康视图/ })).toHaveAttribute(
+      'href',
+      `/ingest?date=${localDateString()}`,
+    )
   })
 
   it('renders ingest health summary cards for core and extended', async () => {

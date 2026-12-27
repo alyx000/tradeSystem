@@ -103,6 +103,53 @@ beforeEach(() => {
 })
 
 describe('MarketOverview', () => {
+  it('offers a manual copy of the full envelope only after clipboard failure', async ({ onTestFinished }) => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const payload = { date: '2026-11-20', raw_data: { rows: [{ label: '完整数据' }] } }
+    vi.mocked(api.getMarket).mockResolvedValue({ available: false } as MarketFullData)
+    vi.mocked(api.getPostMarket).mockResolvedValue({ available: true, ...payload })
+    renderPage(payload.date)
+    fireEvent.click(await screen.findByRole('button', { name: '盘后信封' }))
+    expect(screen.queryByRole('textbox', { name: '手动复制完整 JSON' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: '复制完整 JSON' }))
+    expect(await screen.findByRole('textbox', { name: '手动复制完整 JSON' })).toHaveValue(JSON.stringify(payload, null, 2))
+  })
+
+  it('previews other sections and serializes raw_data only when copying the full envelope', async ({ onTestFinished }) => {
+    const raw = { rows: [{ label: '原始样本', value: 0 }], available: true }
+    const serializeRaw = vi.fn(() => raw)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    const sections = {
+      date: '2026-11-20',
+      premium_backfill: { status: 'partial', value: null },
+      t1_feedback_dates: { source_trade_date: '2026-11-20', outcome_trade_date: '2026-11-23' },
+    }
+    vi.mocked(api.getMarket).mockResolvedValue({ available: false } as MarketFullData)
+    vi.mocked(api.getPostMarket).mockResolvedValue({
+      available: true, ...sections, raw_data: { toJSON: serializeRaw },
+    })
+
+    renderPage(sections.date)
+    fireEvent.click(await screen.findByRole('button', { name: '盘后信封' }))
+    const copy = await screen.findByRole('button', { name: '复制完整 JSON' })
+    fireEvent.click(screen.getByText('premium_backfill'))
+    expect(screen.getByText(/"status": "partial"/)).toBeVisible()
+    expect(screen.queryByText('raw_data')).not.toBeInTheDocument()
+    expect(screen.queryByText(/原始样本/)).not.toBeInTheDocument()
+    expect(serializeRaw).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+
+    fireEvent.click(copy)
+    expect(serializeRaw).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ...sections, raw_data: raw }, null, 2))
+    expect(api.getPostMarket).toHaveBeenCalledTimes(1)
+  })
+
   it('labels the original session and the later session used for feedback in the archived envelope', async () => {
     vi.mocked(api.getMarket).mockResolvedValue({ available: false } as MarketFullData)
     vi.mocked(api.getPostMarket).mockResolvedValue({

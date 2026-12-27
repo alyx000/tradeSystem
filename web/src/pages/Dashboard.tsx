@@ -31,7 +31,7 @@ export default function Dashboard() {
   const [loadHoldingTasks, setLoadHoldingTasks] = useState(false)
   const [loadIngestHealth, setLoadIngestHealth] = useState(false)
   const holdingTasksRef = useRef<HTMLDivElement | null>(null)
-  const ingestHealthRef = useRef<HTMLDivElement | null>(null)
+  const ingestHealthRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.IntersectionObserver === 'undefined') {
@@ -61,10 +61,11 @@ export default function Dashboard() {
 
   const { data: review } = useQuery({ queryKey: ['review', today], queryFn: () => api.getReview(today) })
   const { data: holdings } = useQuery({ queryKey: ['holdings'], queryFn: api.getHoldings })
-  const { data: calendar } = useQuery({
+  const { data: calendarData, status: calendarStatus } = useQuery({
     queryKey: ['calendar', today],
     queryFn: () => api.getCalendarRange(today, today),
   })
+  const calendar = calendarStatus === 'success' && Array.isArray(calendarData) ? calendarData : null
   const { data: market } = useQuery({
     queryKey: ['market', today],
     queryFn: () => api.getMarket(today),
@@ -130,7 +131,7 @@ export default function Dashboard() {
         </Link>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-white rounded-lg shadow p-4">
           <h2 className="text-sm font-medium text-gray-500 mb-2">复盘状态</h2>
           <div className="text-lg font-semibold">
@@ -148,13 +149,6 @@ export default function Dashboard() {
           <h2 className="text-sm font-medium text-gray-500 mb-2">持仓数量</h2>
           <div className="text-lg font-semibold text-gray-800">
             {holdings?.length ?? 0} 只
-          </div>
-        </div>
-
-        <div className="bg-white rounded-lg shadow p-4">
-          <h2 className="text-sm font-medium text-gray-500 mb-2">今日日历事件</h2>
-          <div className="text-lg font-semibold text-gray-800">
-            {calendar?.length ?? 0} 条
           </div>
         </div>
       </div>
@@ -183,7 +177,7 @@ export default function Dashboard() {
         )}
       </div>
 
-      <div ref={ingestHealthRef}>
+      <section ref={ingestHealthRef} aria-label="采集健康" className="space-y-2">
         {loadIngestHealth && (healthError || !ingestHealth) && (
           <p>{healthError ? '采集健康查询失败，无法判断。' : '正在核验采集健康…'}</p>
         )}
@@ -207,11 +201,24 @@ export default function Dashboard() {
             )}
           </div>
         )}
-      </div>
+        <div className="text-right">
+          <Link to={`/ingest?date=${today}`} className="text-xs text-blue-500 hover:underline">
+            打开健康视图 →
+          </Link>
+        </div>
+      </section>
 
-      {calendar && calendar.length > 0 && (
-        <div className="bg-white rounded-lg shadow p-4">
-          <h2 className="text-sm font-medium text-gray-500 mb-3">今日投资日历</h2>
+      <section aria-label="今日投资日历" className="bg-white rounded-lg shadow p-4">
+        <h2 className="text-sm font-medium text-gray-500 mb-3">
+          今日投资日历{calendar && `（${calendar.length} 条）`}
+        </h2>
+        {calendarStatus === 'pending' ? (
+          <p role="status" className="text-sm text-gray-500">加载中…</p>
+        ) : !calendar ? (
+          <p role="alert" className="text-sm text-red-700">日历查询失败，请稍后重试。</p>
+        ) : calendar.length === 0 ? (
+          <p role="status" className="text-sm text-gray-500">暂无事件</p>
+        ) : (
           <ul className="space-y-2">
             {calendar.map((e: CalendarEvent) => (
               <li key={e.id} className="flex items-center gap-2 text-sm">
@@ -226,8 +233,8 @@ export default function Dashboard() {
               </li>
             ))}
           </ul>
-        </div>
-      )}
+        )}
+      </section>
 
       <div className="bg-white rounded-lg shadow p-4">
         <div className="flex items-center justify-between mb-3 gap-3">
@@ -237,15 +244,7 @@ export default function Dashboard() {
               基于仓库统一入口维护的高频摘要，完整列表见 <code className="text-gray-600">docs/commands.md</code>
             </p>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-gray-400">每日高频</span>
-            <Link
-              to={`/ingest?date=${today}`}
-              className="text-xs text-blue-500 hover:underline"
-            >
-              打开健康视图 →
-            </Link>
-          </div>
+          <span className="text-xs text-gray-400">每日高频</span>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {DASHBOARD_QUICKSTART.map((item: CommandDocItem) => (
