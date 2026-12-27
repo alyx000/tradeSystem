@@ -1153,6 +1153,7 @@ class TushareProvider(DataProvider):
         """独立于旧概念缓存，逐题材分页至空页；失败不伪装成空成员。"""
         from zoneinfo import ZoneInfo
         from time import monotonic
+        from utils.theme_membership import MemberEvidenceError, member_basis
         source = "tushare:ths_member:snapshot"
         now = datetime.now(ZoneInfo("Asia/Shanghai"))
         if (date != now.date().isoformat() or not isinstance(theme_codes, list)
@@ -1171,41 +1172,43 @@ class TushareProvider(DataProvider):
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         raise TimeoutError("theme batch deadline exceeded")
-                    frame = self.pro.query("ths_member", ts_code=code, limit=2000, offset=len(rows),
-                                           fields="ts_code,con_code,con_name,is_new", _request_timeout=min(15, remaining))
+                    frame = self.pro.query("ths_member", ts_code=code, trade_date=date.replace("-", ""),
+                                           limit=2000, offset=len(rows), fields="ts_code,con_code,con_name,is_new,trade_date",
+                                           _request_timeout=min(15, remaining))
                     if monotonic() > deadline:
                         raise TimeoutError("theme batch deadline exceeded")
                     if frame is None:
-                        raise ValueError("empty response")
+                        raise MemberEvidenceError("空响应")
                     page = self._df_to_records(frame)
                     pages.append(len(page))
                     if not page:
                         break
                     if len(page) > 2000:
-                        raise ValueError("page overflow")
+                        raise MemberEvidenceError("单页行数超限")
                     for row in page:
                         member = row.get("con_code")
                         if (row.get("ts_code") != code or not isinstance(member, str)
                                 or not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", member) or member in seen
-                                or row.get("is_new") not in {"Y", "N"}
-                                or not _to_clean_str(row.get("con_name"))):
-                            raise ValueError("invalid member identity or status")
+                                or not isinstance(row.get("con_name"), str) or not row["con_name"].strip()):
+                            raise MemberEvidenceError("成分身份冲突、重复或名称缺失")
+                        if row.get("is_new") not in ("Y", "N") and row.get("trade_date") is None:
+                            raise MemberEvidenceError("is_new 未核验且缺 trade_date")
                         seen.add(member)
                     rows.extend(page)
                 else:
-                    raise ValueError("pagination not closed")
-                if not rows or not any(r["is_new"] == "Y" for r in rows):
-                    raise ValueError("no verified current members")
+                    raise MemberEvidenceError("分页未闭合")
+                basis = member_basis(rows, date)
                 if datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat() != date:
-                    raise ValueError("capture crossed date")
-                result["themes"][code] = dict(status="complete", rows=rows, pages=pages)
+                    raise MemberEvidenceError("采集跨日")
+                result["themes"][code] = dict(status="complete", rows=rows, pages=pages, basis=basis)
             except Exception as exc:
-                # 不回显上游异常中的账户地址或凭据，失败类型与分页收据足以定位。
+                reason = str(exc) if isinstance(exc, MemberEvidenceError) else type(exc).__name__
                 result["themes"][code] = dict(status="source_failed", rows=[], pages=pages,
-                                               error=f"成员分页或身份核验失败:{type(exc).__name__}")
+                                               error=f"成员分页或身份核验失败:{reason}")
         # 全部失败时返回失败状态，允许注册中心继续尝试已配置的同日来源。
         if not any(block["status"] == "complete" for block in result["themes"].values()):
-            return DataResult(data=result, source=source, error="全部题材成员未核实")
+            reasons = sorted({block["error"] for block in result["themes"].values()})
+            return DataResult(data=result, source=source, error="全部题材成员未核实：" + "、".join(reasons))
         return DataResult(data=result, source=source)
 
     # ---- 市场宽度 ----

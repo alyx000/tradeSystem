@@ -8,10 +8,11 @@ import re
 from zoneinfo import ZoneInfo
 
 from analyzers.strong_stock_feedback_history import _envelope
-from analyzers.theme_launch import MEMBER_SOURCES, SOURCE, _members, rankings
+from analyzers.theme_launch import SOURCE, _members, collect_members, member_sources, rankings
 from db.connection import get_readonly_connection
 from services.handwritten_review import DEFAULT_ARCHIVE, load_entry_before
 from services.volume_concentration.capacity_history import _open_days
+from utils.theme_membership import MemberEvidenceError
 
 
 KEY = "tracked_theme_members"
@@ -262,15 +263,17 @@ def _stored(raw, code, day, include_source=False):
         ev = launch.get("evidence") or {}
         candidates.append((ev.get("membership_source"), ev.get("membership")))
     for source, snap in candidates:
-        if source in MEMBER_SOURCES:
-            try:
-                members = _members(snap, code, day)
-                receipt = {k: snap[k] for k in ("date", "fetched_at")} | {"themes": {code: snap["themes"][code]}}
-                if include_source:
-                    receipt["source"] = source
-                return receipt, members
-            except (ValueError, TypeError, KeyError, AttributeError):
-                continue
+        try:
+            actual = member_sources(source, snap)[code]
+            members = _members(snap, code, day)
+            block = snap["themes"][code]
+            stamp = block["fetched_at"] if source == "mixed" else snap["fetched_at"]
+            receipt = dict(date=day, fetched_at=stamp, themes={code: block})
+            if include_source:
+                receipt["source"] = actual
+            return receipt, members
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
     return None, None
 
 
@@ -386,13 +389,20 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, archive_root=DEFAULT
         if live:
             for offset in range(0, len(missing), 10):
                 batch = missing[offset:offset + 10]
-                response = registry.call("get_theme_member_snapshot", day, batch)
-                if response.success and response.source in MEMBER_SOURCES and isinstance(response.data, dict):
-                    for code in batch:
-                        snap = response.data
-                        result["membership_sources"][code] = response.source
-                        result["snapshots"][code] = dict(date=snap.get("date"), fetched_at=snap.get("fetched_at"),
-                                                       themes={code: (snap.get("themes") or {}).get(code)})
+                try:
+                    source, snap = collect_members(registry, day, batch)
+                except MemberEvidenceError as exc:
+                    result["gaps"].append(str(exc))
+                    continue
+                batch_sources = member_sources(source, snap)
+                for code in batch:
+                    if code not in batch_sources:
+                        continue
+                    block = snap["themes"][code]
+                    result["membership_sources"][code] = batch_sources[code]
+                    stamp = block["fetched_at"] if source == "mixed" else snap.get("fetched_at")
+                    result["snapshots"][code] = dict(date=snap.get("date"), fetched_at=stamp,
+                                                     themes={code: block})
         sources = set(result["membership_sources"].values())
         if sources:
             result["membership_source"] = next(iter(sources)) if len(sources) == 1 else "mixed"

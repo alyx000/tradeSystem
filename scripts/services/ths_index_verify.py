@@ -11,6 +11,8 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from utils.theme_membership import member_basis, MemberEvidenceError
+
 _TZ = ZoneInfo("Asia/Shanghai")
 TAGS = ("cn_concept", "region", "tszs", "industry")
 
@@ -93,11 +95,17 @@ def _compare_members_with_tushare(registry: Any, code: str, ht_items: list[dict[
     if theme_block.get("status") != "complete":
         return {"status": "unavailable", "error": theme_block.get("error") or "tushare 成分不完整"}
 
+    rows = theme_block.get("rows") or []
+    try:
+        basis = member_basis(rows, today)
+    except MemberEvidenceError as exc:
+        return {"status": "unavailable", "error": str(exc)}
+    if basis != theme_block.get("basis", "is_new"):
+        return {"status": "unavailable", "error": "成分有效性依据不一致"}
     ht_map = {x["thscode"]: x["name"] for x in ht_items}
     ts_map = {
         r["con_code"]: str(r.get("con_name") or "").strip()
-        for r in (theme_block.get("rows") or [])
-        if r.get("is_new") == "Y" and r.get("con_code")
+        for r in rows if (basis == "trade_date" or r.get("is_new") == "Y") and r.get("con_code")
     }
     overlap = sorted(ht_map.keys() & ts_map.keys())
     only_ht = [{"code": c, "name": ht_map[c]} for c in sorted(ht_map.keys() - ts_map.keys())]

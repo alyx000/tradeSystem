@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from statistics import mean
 
-from analyzers.theme_launch import MEMBER_SOURCES, _members
+from analyzers.theme_launch import _members, member_sources
 from services.board_break_intraday.data import (
     TZ,
     breadth_evidence,
@@ -120,8 +120,8 @@ class Market(IntradaySources):
         try:
             evidence = (d.get("theme_launch") or {}).get("evidence") or {}
             membership = evidence.get("membership") or {}
-            if membership and evidence.get("membership_source") not in MEMBER_SOURCES:
-                raise ValueError("题材成员来源不符")
+            if membership:
+                member_sources(evidence.get("membership_source"), membership)
             for key in membership.get("themes", {}):
                 try:
                     ids = _members(membership, key, day)

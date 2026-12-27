@@ -747,6 +747,9 @@ class HithinkProvider(DataProvider):
             data, _ = self._get("/api/a-share-index/constituents/ths-stock-list", {"thscode": code})
             if not isinstance(data, dict) or not isinstance(data.get("item"), list):
                 raise RuntimeError("同花顺指数成分响应结构异常")
+            if (data.get("thscode", code) != code or any(
+                    key in data and str(data[key]) != str(len(data["item"])) for key in ("count", "total"))):
+                raise RuntimeError("同花顺指数成分代码或总数冲突")
             items: list[dict[str, Any]] = []
             seen: set[str] = set()
             for row in data["item"]:
@@ -809,6 +812,7 @@ class HithinkProvider(DataProvider):
 
     def get_theme_member_snapshot(self, date: str, theme_codes: list[str]) -> DataResult:
         """当日同花顺题材成分快照（与 Tushare 同契约，用作官方兜底源，禁止历史回填）。"""
+        from utils.theme_membership import same_day_response
         source = "hithink:ths_member:snapshot"
         now = datetime.now(_SHANGHAI)
         try:
@@ -830,31 +834,38 @@ class HithinkProvider(DataProvider):
         themes: dict[str, Any] = {}
         for code in theme_codes:
             res = self.get_ths_index_constituents_hithink(code)
-            if not res.success or not isinstance(res.data, dict):
+            items = res.data.get("items") if isinstance(res.data, dict) else None
+            if (not res.success or res.source != "hithink:ths_stock_list" or not isinstance(items, list)
+                    or res.data.get("thscode") != code or not items or res.data.get("count") != len(items)):
                 themes[code] = {
                     "status": "source_failed",
                     "rows": [],
                     "pages": [],
-                    "error": res.error or "同花顺题材成分不可用",
+                    "error": "同花顺题材成分不可用或数量不符",
                 }
                 continue
-            rows = []
-            for item in res.data["items"]:
-                m_code = item["thscode"]
-                if not _CODE_RE.fullmatch(m_code):
-                    continue
+            if not same_day_response(res.data.get("timestamp"), day):
+                themes[code] = dict(status="source_failed", pages=[], rows=[], error="同花顺应答日期未核验")
+                continue
+            rows, seen = [], set()
+            for item in items:
+                m_code = item.get("thscode") if isinstance(item, dict) else None
+                if (not isinstance(m_code, str) or not _CODE_RE.fullmatch(m_code) or m_code in seen
+                        or not isinstance(item.get("name"), str) or not item["name"].strip()):
+                    break
+                seen.add(m_code)
                 rows.append({
                     "ts_code": code,
                     "con_code": m_code,
                     "con_name": item["name"],
                     "is_new": "Y",
                 })
-            if not rows or datetime.now(_SHANGHAI).date().isoformat() != day:
+            if len(rows) != len(items) or datetime.now(_SHANGHAI).date().isoformat() != day:
                 themes[code] = {
                     "status": "source_failed",
                     "rows": [],
                     "pages": [],
-                    "error": "同花顺题材成分为空或采集跨日",
+                    "error": "同花顺成分身份未核验或采集跨日",
                 }
                 continue
             pages: list[int] = []
@@ -864,10 +875,13 @@ class HithinkProvider(DataProvider):
                 pages.append(step)
                 rem -= step
             pages.append(0)
-            themes[code] = {"status": "complete", "rows": rows, "pages": pages}
+            themes[code] = {"status": "complete", "rows": rows, "pages": pages,
+                            "response_timestamp": res.data["timestamp"]}
         return DataResult(
             data={"date": day, "fetched_at": now.isoformat(), "themes": themes, "budget_seconds": 60},
             source=source,
+            error="" if any(b["status"] == "complete" for b in themes.values()) else
+                "同花顺全部题材成员未核实：" + "、".join(sorted({b["error"] for b in themes.values()})),
         )
 
     # ------------------------------------------------------------------

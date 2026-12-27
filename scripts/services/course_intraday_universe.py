@@ -259,10 +259,10 @@ def _manual_leaders(conn, prior, cutoff, by_code):
 def _theme_groups(raw, prior, cutoff):
     block = raw['theme_launch']
     evidence = block['evidence']
-    if (block['trade_date'] != prior or evidence['membership_source'] not in theme_launch.MEMBER_SOURCES
-            or block['membership_date'] != prior):
+    if block['trade_date'] != prior or block['membership_date'] != prior:
         raise ValueError('题材成员来源或日期不匹配')
     snapshot = evidence['membership']
+    theme_launch.member_sources(evidence['membership_source'], snapshot)
     stamp = datetime.fromisoformat(snapshot['fetched_at'])
     if stamp.tzinfo is None or stamp >= cutoff or stamp.astimezone(TZ).date().isoformat() != prior:
         raise ValueError('题材快照不在事前时点')

@@ -119,7 +119,7 @@ def test_hithink_ths_index_catalog_constituents_and_snapshot_contracts():
                 {
                     "code": 0,
                     "data": {
-                        "timestamp": 1796955000000,
+                        "timestamp": int(datetime.now(TZ).timestamp() * 1000),
                         "item": [
                             {"thscode": "300308.SZ", "ticker": "300308", "name": "中际旭创"},
                             {"thscode": "920185.BJ", "ticker": "920185", "name": "贝特瑞"},

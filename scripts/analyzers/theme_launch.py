@@ -16,6 +16,7 @@ from analyzers.strong_stock_feedback_history import _envelope
 from services.volume_concentration.capacity_history import _open_days
 from utils import is_st_stock
 from utils.price_limit import limit_pct_for
+from utils.theme_membership import MemberEvidenceError, member_basis, same_day_response
 
 KEY = 'theme_launch'
 LEGACY_SCHEMA = 'theme-launch-v1'
@@ -76,6 +77,26 @@ def rankings(section, day):
     return sorted(rows, key=lambda r: r['rank'])[:10]
 
 
+def member_sources(source, snapshot):
+    """单源兼容旧档。混合批次按题材保存实际来源和采集时间，整体可见时间取较晚者。"""
+    blocks = snapshot.get('themes', {})
+    if source in MEMBER_SOURCES:
+        if any(isinstance(b, dict) and (b.get('source', source) != source or
+               b.get('fetched_at', snapshot.get('fetched_at')) != snapshot.get('fetched_at')) for b in blocks.values()):
+            raise ValueError('题材成员来源或采集时间冲突')
+        return dict.fromkeys(blocks, source)
+    if source != 'mixed':
+        raise ValueError('题材成员来源未核验')
+    sources = {k: b['source'] for k, b in blocks.items()}
+    stamps = [datetime.fromisoformat(b['fetched_at']) for b in blocks.values()]
+    if (set(sources.values()) != set(MEMBER_SOURCES)
+            or any(s.tzinfo is None or s.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat() != snapshot['date']
+                   for s in stamps)
+            or max(stamps) != datetime.fromisoformat(snapshot['fetched_at'])):
+        raise ValueError('题材成员分项来源或时间未核验')
+    return sources
+
+
 def _members(snapshot, code, day):
     if not isinstance(snapshot, dict) or snapshot.get('date') != day:
         raise ValueError('题材成员快照日期错位')
@@ -85,24 +106,78 @@ def _members(snapshot, code, day):
     block = snapshot['themes'].get(code)
     if not isinstance(block, dict) or block.get('status') != 'complete':
         raise ValueError('该题材成员来源失败')
+    if 'response_timestamp' in block and not same_day_response(block['response_timestamp'], day):
+        raise ValueError('同花顺应答日期未核验')
     rows, pages = block.get('rows'), block.get('pages')
     if (not isinstance(rows, list) or not rows or not isinstance(pages, list) or not 2 <= len(pages) <= 10
             or any(type(n) is not int or not 0 <= n <= 2000 for n in pages)
             or pages[-1] != 0 or any(n == 0 for n in pages[:-1]) or sum(pages) != len(rows)):
         raise ValueError('成员分页未闭合或计数不符')
+    basis = member_basis(rows, day)
+    if block.get('basis', 'is_new') != basis:
+        raise ValueError('成员有效性依据不符')
     members, seen = {}, set()
     for r in rows:
         c = sf._code(r['con_code'])
         if (r.get('ts_code') != code or c != r['con_code'] or c in seen
-                or r.get('is_new') not in {'Y', 'N'} or not isinstance(r.get('con_name'), str)
+                or not isinstance(r.get('con_name'), str)
                 or not r['con_name'].strip()):
             raise ValueError('成员身份重复、冲突或有效状态未知')
         seen.add(c)
-        if r['is_new'] == 'Y':
+        if basis == 'trade_date' or r['is_new'] == 'Y':
             members[c] = r['con_name'].strip()
     if not members:
         raise ValueError('当前有效成员为空，不能确认零样本')
     return members
+
+
+def collect_members(registry, day, codes):
+    """整批失败沿注册中心降级。部分失败只向同花顺请求未核实的题材。"""
+    method = 'get_theme_member_snapshot'
+    response = registry.call(method, day, codes)
+    if not response.success or response.source not in MEMBER_SOURCES or not isinstance(response.data, dict):
+        # 注册中心的原始错误可能含请求地址。只存固定类别和已验证的题材代码。
+        categories = ('is_new', 'trade_date', '分页未闭合', '身份冲突', '同花顺应答日期未核验',
+                      '同花顺题材成分不可用或数量不符', '同花顺成分身份未核验或采集跨日', 'TimeoutError')
+        reasons = '、'.join(k for k in categories if k in str(response.error)) or '来源不可用'
+        raise MemberEvidenceError(f"当日题材成分未核验（{reasons}）：" + '、'.join(codes))
+    source, snapshot = response.source, response.data
+    member_sources(source, snapshot)
+    if source != SOURCE:
+        return source, snapshot
+
+    def verified(data, code):
+        try:
+            _members(data, code, day)
+            return True
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    missing_codes = [code for code in codes if not verified(snapshot, code)]
+    if not missing_codes:
+        return source, snapshot
+    try:
+        backup = registry.call_specific('hithink', method, day, missing_codes)
+        if not backup.success or backup.source != HITHINK_SOURCE:
+            return source, snapshot
+        member_sources(backup.source, backup.data)
+        replaced = {c for c in missing_codes if verified(backup.data, c)}
+    except Exception:
+        # 备源异常不抹去主源中已经核验的成分。
+        return source, snapshot
+    if not replaced:
+        return source, snapshot
+    if len(missing_codes) == len(codes):
+        return HITHINK_SOURCE, backup.data
+    blocks = {}
+    for code in codes:
+        src, data = (HITHINK_SOURCE, backup.data) if code in replaced else (source, snapshot)
+        block = data['themes'].get(code)
+        if not isinstance(block, dict):
+            block = dict(status='source_failed', pages=[], rows=[])
+        blocks[code] = dict(block, source=src, fetched_at=data['fetched_at'])
+    fetched = max((snapshot['fetched_at'], backup.data['fetched_at']), key=datetime.fromisoformat)
+    return 'mixed', dict(date=day, fetched_at=fetched, themes=blocks)
 
 
 def _amounts(block, day, previous):
@@ -203,8 +278,7 @@ def calculate(day, previous, evidence, *, schema=SCHEMA):
         themes = rankings(evidence.get('ranking'), day)
         if evidence.get('limit_up_date') != day or evidence.get('previous_limit_up_date') != previous:
             raise ValueError('两日涨停名单来源日错位')
-        if evidence.get('membership_source') not in MEMBER_SOURCES:
-            raise ValueError('题材成员来源未核验')
+        member_sources(evidence.get('membership_source'), evidence['membership'])
         try:
             up = {r['code']: r for r in sf._cohort(evidence.get('limit_up'))}
             up_error = None
@@ -308,19 +382,19 @@ def collect(registry, day, raw, *, daily_dir, db_path=None, now=None, suspended=
         if not isinstance(raw, dict) or raw.get('date') != day:
             raise ValueError('当批盘后日期不匹配')
         selected = rankings(raw.get('limit_cpt_list'), day)
-        response = registry.call('get_theme_member_snapshot', day, [r['code'] for r in selected])
-        if not response.success or response.source not in MEMBER_SOURCES:
-            raise ValueError('题材成员采集失败或来源未核验')
+        source, snapshot = collect_members(registry, day, [r['code'] for r in selected])
         previous = _envelope(daily_dir, days[-2], {})
         prior_raw = previous.get('raw_data', {}) if isinstance(previous, dict) else {}
-        evidence = dict(ranking=raw.get('limit_cpt_list'), membership=response.data,
-                        membership_source=response.source, limit_up=raw.get('limit_up'),
+        evidence = dict(ranking=raw.get('limit_cpt_list'), membership=snapshot,
+                        membership_source=source, limit_up=raw.get('limit_up'),
                         limit_up_date=day, previous_limit_up_date=days[-2],
                         previous_limit_up=prior_raw.get('limit_up'), increment=raw.get('sector_increment'),
                         amount_suspensions={days[-2]: previous_suspension,
                                             day: theme_market_amount.current_receipt(suspended, day, now)},
                         indices={k: raw.get('indices', {}).get(k, {}) for k in ('shanghai', 'chinext')})
         return calculate(day, days[-2], evidence)
+    except MemberEvidenceError as exc:
+        return missing(day, str(exc))
     except Exception as exc:
         # 收集错误隔离于盘后主链；外部错误文本不进入报告。
         return missing(day, '题材启动采集未完成：'+type(exc).__name__)
