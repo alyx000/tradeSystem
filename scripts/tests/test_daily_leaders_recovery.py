@@ -329,7 +329,7 @@ def _retired_concept_provider(*, mode='trade_date', missing_codes=('886109.TI',)
 
 
 @pytest.mark.parametrize('mode', ['trade_date', 'start_date=end_date'])
-def test_concept_recovery_excludes_verified_retired_concept(archive, mode):
+def test_concept_recovery_excludes_verified_retired_concept(archive, mode, monkeypatch, tmp_path):
     hist = {'886109.TI': [{'ts_code': '886109.TI', 'trade_date': '20261009', 'close': 1114.108}]}
     p, calls = _retired_concept_provider(mode=mode, hist_map=hist)
     result = p.get_sector_rankings(DAY, 'concept', require_dated=True)
@@ -350,6 +350,11 @@ def test_concept_recovery_excludes_verified_retired_concept(archive, mode):
     assert not recover(archive, provider=provider)
     conn.execute("INSERT INTO trade_calendar VALUES ('2026-11-19',1,'SSE')")
     conn.commit()
+    # 周末也需有日历证据，不能把缺记录的自然日默认为休市。
+    assert not recover(archive, provider=provider)
+    conn.executemany("INSERT INTO trade_calendar VALUES (?,0,'SSE')",
+                     [(f'2026-11-{d}',) for d in (21, 22)])
+    conn.commit()
     # 恢复流程可原子写回并透传 retired_codes 审计留痕。
     provider = Mock()
     provider.get_sector_rankings.return_value = result
@@ -357,6 +362,72 @@ def test_concept_recovery_excludes_verified_retired_concept(archive, mode):
     a, b = snapshots(archive)
     assert a == b and a['sector_concept']['retired_codes'] == ['886109.TI']
     assert a['sector_concept']['universe_count'] == 35
+    assert a['sector_concept']['retirement_days'] == result.data['retirement_days']
+    # 再次生成报告时同样依赖日历。只读连接独立于写入侧，不能凭上次确认跳过校验。
+    from db import connection
+    from generators.report import _retain_recovered_sources
+    db_path = tmp_path / "calendar.db"
+    with sqlite3.connect(db_path) as copy:
+        conn.backup(copy)
+    copy.close()
+    original = connection.get_readonly_connection
+    monkeypatch.setattr(connection, "get_readonly_connection", lambda: original(db_path))
+    assert _retain_recovered_sources(a, {"sector_concept": GAP}, DAY) == {"sector_concept": a["sector_concept"]}
+    assert not _retain_recovered_sources(a, a, DAY)
+    assert not recovery.verified_recovery_block(None, DAY, "sector_concept", a["sector_concept"])
+    with sqlite3.connect(db_path) as copy:
+        copy.execute("DELETE FROM trade_calendar WHERE date='2026-11-21'")
+    copy.close()
+    assert not _retain_recovered_sources(a, {"sector_concept": GAP}, DAY)
+
+
+def test_retirement_dates_rechecked_after_lock(archive, monkeypatch):
+    from contextlib import contextmanager
+
+    conn, _ = archive
+    conn.executemany("INSERT INTO trade_calendar VALUES (?,?,'SSE')",
+                     [(f"2026-11-{n}", int(n not in (21, 22))) for n in range(19, 26)])
+    conn.commit()
+    before = snapshots(archive)
+    provider = Mock()
+    provider.get_sector_rankings.return_value = DataResult(
+        dict(ranking(), retired_codes=["886109.TI"], retirement_days=[f"202611{n}" for n in (26,25,24,23,20,19)]),
+        source="tushare:ths_daily",
+    )
+    acquired = []
+
+    @contextmanager
+    def changed(_):
+        acquired.append(True)
+        conn.execute("DELETE FROM trade_calendar WHERE date='2026-11-21'")
+        conn.commit()
+        yield
+
+    monkeypatch.setattr(recovery, "archive_lock", changed)
+    assert not recover(archive, provider=provider)
+    assert acquired and snapshots(archive) == before
+
+
+@pytest.mark.parametrize("fault", ["unknown", "wrong_exchange", "extra_open", "wrong_dates", "duplicate"])
+def test_concept_retirement_requires_unbroken_calendar(archive, fault):
+    conn = archive[0]
+    conn.executemany("INSERT INTO trade_calendar VALUES (?,?,'SSE')",
+                     [(f"2026-11-{n}", int(n not in (21, 22))) for n in range(19, 26)])
+    ranked = ranking()
+    block = dict(_source="tushare:ths_daily", data=ranked["top"], bottom=ranked["bottom"],
+                 universe_count=35, retired_codes=["886109.TI"],
+                 retirement_days=[f"202611{n}" for n in (26,25,24,23,20,19)])
+    assert recovery.verified_recovery_block(conn, DAY, "sector_concept", block)
+    if fault == "wrong_dates":
+        block["retirement_days"][-1] = "20261118"
+    elif fault == "duplicate":
+        block["retirement_days"][-1] = "20261120"
+    elif fault == "wrong_exchange":
+        conn.execute("UPDATE trade_calendar SET exchange='SZSE' WHERE date='2026-11-21'")
+    else:
+        conn.execute("UPDATE trade_calendar SET is_open=? WHERE date='2026-11-21'",
+                     (None if fault == "unknown" else 1,))
+    assert not recovery.verified_recovery_block(conn, DAY, "sector_concept", block)
 
 
 @pytest.mark.parametrize('case', [
@@ -475,3 +546,53 @@ def test_concept_retired_verification_edge_guards(monkeypatch):
     p3, _ = _retired_concept_provider(hist_map=hist)
     monkeypatch.setattr('providers.tushare_provider.monotonic', Mock(side_effect=[0.0, 31.0]))
     assert not p3.get_sector_rankings(DAY, 'concept', require_dated=True).success
+
+
+@pytest.mark.parametrize("changed", ["calendar", "archive", "none"])
+def test_recheck_borrowed_retirement_at_report_publish(archive, monkeypatch, tmp_path, changed):
+    from contextlib import contextmanager, closing
+    from db import connection
+    from generators import report
+
+    conn, path = archive
+    conn.executemany("INSERT INTO trade_calendar VALUES (?,?,'SSE')",
+                     [(f"2026-11-{n}", int(n not in (21, 22))) for n in range(19, 26)])
+    conn.commit()
+    provider = Mock()
+    provider.get_sector_rankings.return_value = DataResult(
+        dict(ranking(), retired_codes=["886109.TI"], retirement_days=[f"202611{n}" for n in (26,25,24,23,20,19)]),
+        source="tushare:ths_daily",
+    )
+    assert recover(archive, provider=provider)
+    db = tmp_path / "test-calendar.db"
+    with closing(sqlite3.connect(db)) as c:
+        conn.backup(c)
+    reader = connection.get_readonly_connection
+    monkeypatch.setattr(connection, "get_readonly_connection", lambda *_args, **_kwargs: reader(db))
+
+    @contextmanager
+    def gated(p):
+        assert p == path
+        if changed == "calendar":
+            with closing(sqlite3.connect(db)) as c:
+                c.execute("DELETE FROM trade_calendar WHERE date='2026-11-21'")
+                c.commit()
+        elif changed == "archive":
+            source = yaml.safe_load(path.read_text())
+            source["raw_data"]["sector_concept"]["retired_codes"] = ["886108.TI"]
+            path.write_text(yaml.safe_dump(source))
+        at_lock.append(p.read_bytes())
+        yield
+
+    at_lock = []
+    monkeypatch.setattr(report, "archive_lock", gated)
+    generator = report.ReportGenerator()
+    generator.daily_dir = tmp_path
+    raw = dict(date=DAY, sector_concept=GAP)
+    if changed == "none":
+        generator.generate_post_market(DAY, raw)
+        assert snapshots(archive)[0]["sector_concept"]["retired_codes"] == ["886109.TI"]
+    else:
+        with pytest.raises(ValueError, match="停更"):
+            generator.generate_post_market(DAY, raw)
+        assert path.read_bytes() == at_lock[0]

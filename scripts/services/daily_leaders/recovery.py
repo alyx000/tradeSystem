@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import sqlite3
+from datetime import date as calendar_date, timedelta
 from pathlib import Path
 
 import yaml
@@ -25,6 +26,30 @@ DATED_SOURCES = {
     'sector_moneyflow_dc': 'tushare:moneyflow_ind_dc', 'concept_moneyflow_dc': 'tushare:moneyflow_ind_dc:concept',
 }
 RANKING_SOURCES = {'sector_industry': 'tushare:sw_daily', 'sector_concept': 'tushare:ths_daily'}
+
+
+def _matches_retirement_window(conn, day, reference):
+    """从目标日逐个自然日回查，遇到缺口即停止，不把未知日期当作休市。"""
+    if conn is None:
+        return False
+    try:
+        end = calendar_date.fromisoformat(day)
+        rows = conn.execute(
+            "SELECT date,is_open FROM trade_calendar WHERE exchange='SSE' AND date BETWEEN ? AND ? "
+            "ORDER BY date DESC", ((end-timedelta(days=45)).isoformat(), day),
+        ).fetchall()
+        opened = []
+        for offset, (stamp, flag) in enumerate(rows):
+            if stamp != (end-timedelta(days=offset)).isoformat() or type(flag) is not int or flag not in (0, 1):
+                return False
+            if flag:
+                opened.append(stamp.replace("-", ""))
+                if len(opened) == 6:
+                    return (opened[0] == day.replace("-", "") and opened == reference
+                            and (offset + 1 == len(rows) or rows[offset + 1][0] != stamp))
+    except (sqlite3.Error, TypeError, ValueError, OverflowError):
+        pass
+    return False
 
 
 def verified_recovery_block(conn, date, key, block):
@@ -55,12 +80,7 @@ def verified_recovery_block(conn, date, key, block):
                     or any(not isinstance(c, str) or not re.fullmatch(r'[0-9]{6}\.TI', c) for c in retired)
                     or len(set(retired)) != len(retired) or set(retired) & set(codes)):
                 return False
-            days = conn.execute(
-                "SELECT date FROM trade_calendar WHERE exchange='SSE' AND is_open=1 AND date<=? "
-                "ORDER BY date DESC LIMIT 6", (date,),
-            ).fetchall()
-            if (len(days) != 6 or days[0][0] != date
-                    or block.get("retirement_days") != [r[0].replace("-", "") for r in days]):
+            if not _matches_retirement_window(conn, date, block.get("retirement_days")):
                 return False
         return (all(isinstance(code, str) and code.strip() for code in codes) and len(set(codes)) == 35
                 and gains == sorted(gains, reverse=True) and losses == sorted(losses) and min(gains) >= max(losses)
@@ -140,6 +160,9 @@ def recover_source(conn, date, issue, registry, *, input_by, daily_dir=DEFAULT_D
                     and is_open_day(conn, date)):
                 return False
             if db_env['raw_data'].get(key) != issue.block or current['raw_data'].get(key) != file_block:
+                return False
+            if block.get("retired_codes") and not verified_recovery_block(conn, date, key, block):
+                issue.recovery_reason = "补采期间概念停更证据或交易日历有变化"
                 return False
             check_window(date, now())
             if block != file_block:

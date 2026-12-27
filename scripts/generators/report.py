@@ -237,7 +237,9 @@ def _retain_recovered_sources(existing, live, day):
                     and receipt.get("input_by") == "launchd"):
                 continue
             candidate = live.get(key)
-            if conn is None and (block.get("data") == [] or isinstance(candidate, dict) and candidate.get("data") == []):
+            if conn is None and any(isinstance(item, dict) and
+                                    (item.get("data") == [] or item.get("retired_codes") is not None)
+                                    for item in (block, candidate)):
                 conn = stack.enter_context(closing(get_readonly_connection()))
             if verified_recovery_block(conn, day, key, block) and not verified_recovery_block(conn, day, key, candidate):
                 retained[key] = block
@@ -583,10 +585,14 @@ class ReportGenerator:
         """
         out_dir = self._ensure_dir(date)
         yaml_path = out_dir / "post-market.yaml"
+        borrowed_concept = None
         if yaml_path.is_file():
             existing = read_archive(yaml_path)
             if existing.get("date") == date and isinstance(existing.get("raw_data"), dict):
-                raw_data = {**raw_data, **_retain_recovered_sources(existing["raw_data"], raw_data, date)}
+                retained = _retain_recovered_sources(existing["raw_data"], raw_data, date)
+                if retained.get("sector_concept", {}).get("retired_codes"):
+                    borrowed_concept = retained["sector_concept"]
+                raw_data = {**raw_data, **retained}
 
         lines = [f"# 盘后数据报告 {date}\n", f"生成时间: {datetime.now().strftime('%H:%M')}\n"]
 
@@ -1035,10 +1041,18 @@ class ReportGenerator:
             "holdings_info": holdings_info or {},
         }
         with archive_lock(yaml_path):
+            if borrowed_concept and not yaml_path.is_file():
+                raise ValueError(f"{date} 生成报告期间停更概念归档已移除")
             if yaml_path.is_file():
                 existing = read_archive(yaml_path)
                 if existing.get("date") not in (None, date):
                     raise ValueError(f"{date} 盘后归档日期不一致")
+                if borrowed_concept:
+                    # 锁内复验归档和最新日历，不能让渲染前借用的旧块给自身作证。
+                    current = (existing.get("raw_data") or {}).get("sector_concept")
+                    checked = _retain_recovered_sources({"sector_concept": current}, {}, date)
+                    if existing.get("date") != date or checked.get("sector_concept") != borrowed_concept:
+                        raise ValueError(f"{date} 生成报告期间停更概念证据或日历已变化")
                 if _retain_recovered_sources(existing.get("raw_data") or {}, raw_data, date):
                     raise ValueError(f"{date} 生成报告期间来源已补齐，请使用最新归档重试")
                 feedback = {key: existing[key] for key in FEEDBACK_KEYS if key in existing}
