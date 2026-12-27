@@ -180,3 +180,57 @@ def test_panel_missing_confirmation_and_volume_are_not_false(db, monkeypatch):
     assert risk["environment"] == "unknown"
     assert risk["alert"]["tier"] == "alarm" and risk["reference"]["volume_high_position"] is None
     assert risk["status"] == "partial"
+
+
+@pytest.mark.parametrize("second", [None, 2])
+def test_partial_rerun_keeps_disagreement_unknown_without_rewriting_signals(db, monkeypatch, second):
+    populate(db, monkeypatch)
+    day = DAYS[61]
+    db.execute("UPDATE market_timing_signal SET resonance_count=0,advance=3051,decline=1270,"
+               "amount_pctile_20d=0.5 WHERE trade_date=?", (day,))
+    db.execute("INSERT INTO market_timing_signal(trade_date,index_code,close,market_amount_yi,"
+               "resonance_count,amount_pctile_20d,advance,decline) VALUES (?,'399001.SZ',101,?,?,?,3051,?)",
+               (day, second, second, 0.6 if second else None, second))
+    original = list(db.execute("SELECT * FROM market_timing_signal WHERE trade_date=?", (day,)))
+    db.execute("PRAGMA query_only=ON")
+    out = timing.build_daily_payload(db, day)
+    assert out["resonance_count"] is None and len(out["signals"]) == 2
+    assert out["context"]["market_amount_yi"] is None
+    assert out["context"]["advance"] is None and out["context"]["decline"] is None
+    assert out["context"]["amount_pctile_20d"] is None
+    assert out["risk_panel"]["reference"]["volume_high_position"] is None
+    assert out["risk_panel"]["alert"]["tier"] == "alarm"
+    history = timing.build_history_payload(db, 1, day)["series"][0]
+    assert history["resonance_count"] is None and history["amount_pctile_20d"] is None
+    assert list(db.execute("SELECT * FROM market_timing_signal WHERE trade_date=?", (day,))) == original
+
+
+def test_consistent_zeroes_remain_known(db, monkeypatch):
+    populate(db, monkeypatch)
+    day = DAYS[61]
+    db.execute("INSERT INTO market_timing_signal(trade_date,index_code,close) VALUES (?,'399001.SZ',102)", (day,))
+    db.execute("UPDATE market_timing_signal SET resonance_count=0,advance=0,decline=4000,"
+               "market_amount_yi=60,amount_pctile_20d=0.0 WHERE trade_date=?", (day,))
+    db.execute("PRAGMA query_only=ON")
+    out = timing.build_daily_payload(db, day)
+    assert out["resonance_count"] == out["context"]["advance"] == 0
+    assert out["context"]["amount_pctile_20d"] == 0 and out["context"]["decline"] == 4000
+    assert timing.build_history_payload(db, 1, day)["series"][0]["resonance_count"] == 0
+
+
+def test_only_conflicting_amount_is_hidden_and_rolls_out_of_volume_window(db, monkeypatch):
+    populate(db, monkeypatch)
+    day = DAYS[61]
+    db.execute("UPDATE market_timing_signal SET amount_pctile_20d=0.1,limit_down_count=4 WHERE trade_date=?", (day,))
+    db.execute("INSERT INTO market_timing_signal(trade_date,index_code,close,market_amount_yi,"
+               "amount_pctile_20d,limit_down_count) VALUES (?,'399001.SZ',101,70,0.1,4)", (day,))
+    out = timing.build_daily_payload(db, day)
+    assert out["context"]["market_amount_yi"] is None
+    assert out["context"]["amount_pctile_20d"] == 0.1
+    assert out["context"]["recorded_limit_down"]["count"] == 4
+    assert [s["close"] for s in out["signals"]] == [100, 101]
+    assert timing.build_history_payload(db, 1, day)["series"][0]["amount_pctile_20d"] == 0.1
+    for offset, expected in [(19, None), (20, True)]:
+        db.execute("UPDATE market_timing_signal SET trade_date=? WHERE index_code='399001.SZ'",
+                   (DAYS[61-offset],))
+        assert panel(db)["reference"]["volume_high_position"] is expected

@@ -125,9 +125,12 @@ def build_panel(conn: sqlite3.Connection, day, signals, down):
         cols = {row[1] for row in conn.execute("PRAGMA table_info(market_timing_signal)")}
         close_col = "close" if "close" in cols else "NULL"
         amount_col = "market_amount_yi" if "market_amount_yi" in cols else "NULL"
+        # 价格只看上证，市场成交额须同日所有已存指数一致。
         quotes = {d: {"close": close, "amount": amount} for d, close, amount in conn.execute(
-            f"SELECT trade_date,{close_col},{amount_col} FROM market_timing_signal "
-            "WHERE index_code=? AND trade_date BETWEEN ? AND ?", (ANCHOR, days[0], day))}
+            f"SELECT trade_date,MAX(CASE WHEN index_code=? THEN {close_col} END),"
+            f"CASE WHEN COUNT({amount_col})=COUNT(*) AND MIN({amount_col})=MAX({amount_col}) "
+            f"THEN MIN({amount_col}) END FROM market_timing_signal "
+            "WHERE trade_date BETWEEN ? AND ? GROUP BY trade_date", (ANCHOR, days[0], day))}
         facts = _facts(conn, days[-3:])
     anchor = next((s for s in signals if s.get("index_code") == ANCHOR), {})
     env = _environment(anchor.get("ma_state")) if days and positive(anchor.get("close")) else "unknown"

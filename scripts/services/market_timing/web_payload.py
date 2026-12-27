@@ -10,6 +10,18 @@ import sqlite3
 
 from . import limit_down, repo, risk_panel
 
+
+def _common(rows, key):
+    """部分指数重跑可能留下新旧两份市场上下文，不能按行顺序选一份。"""
+    value = rows[0].get(key)
+    if not all(row.get(key) == value for row in rows):
+        return None
+    if key == "amount_pctile_20d":
+        return value if type(value) in (int, float) and 0 <= value <= 1 else None
+    if key == "market_amount_yi":
+        return risk_panel.positive(value)
+    return value if type(value) is int and value >= 0 else None
+
 # 表格用的逐指数字段（市场级列单独放 context，不在每行重复）。
 # JSON 列由 repo.list_signals 解析成结构后原样透出，此处只做「DB 列名 → payload 键名」改名。
 _SIGNAL_FIELDS = (
@@ -32,13 +44,15 @@ def build_daily_payload(conn: sqlite3.Connection, date: str) -> dict:
     if not rows:
         return {"date": date, "available": False, "resonance_count": 0,
                 "context": {}, "signals": []}
-    head = rows[0]  # 市场级列冗余写各行，取首行即可
+    advance, decline = _common(rows, "advance"), _common(rows, "decline")
+    if advance is None or decline is None:
+        advance = decline = None
     down_fact = limit_down.archive_fact(conn, date)
     context = {
-        "market_amount_yi": head.get("market_amount_yi"),
-        "amount_pctile_20d": head.get("amount_pctile_20d"),
-        "advance": head.get("advance"),
-        "decline": head.get("decline"),
+        "market_amount_yi": _common(rows, "market_amount_yi"),
+        "amount_pctile_20d": _common(rows, "amount_pctile_20d"),
+        "advance": advance,
+        "decline": decline,
         "limit_down_count": down_fact["count"],
         "limit_down_fact": down_fact,
         "recorded_limit_down": limit_down.recorded_fact(rows, date),
@@ -55,7 +69,7 @@ def build_daily_payload(conn: sqlite3.Connection, date: str) -> dict:
     return {
         "date": date,
         "available": True,
-        "resonance_count": head.get("resonance_count"),
+        "resonance_count": _common(rows, "resonance_count"),
         "context": context,
         "signals": signals,
         "risk_panel": risk_panel.build_panel(conn, date, signals, down_fact),
@@ -69,24 +83,28 @@ def build_history_payload(conn: sqlite3.Connection, days: int, end_date: str | N
     的未来数据（前瞻偏差是复盘工具的大忌）。
     """
     days = max(1, min(days, 120))
-    # 市场级列同日各指数一致 → GROUP BY trade_date 取一份；DESC 取最近 days 天后升序
+    # 用相同的一致性校验处理旧表缺列、单侧缺值和重跑差异。
     where = "WHERE trade_date <= ? " if end_date else ""
     params: list = [end_date] if end_date else []
     params.append(days)
     cols = {row[1] for row in conn.execute("PRAGMA table_info(market_timing_signal)")}
     if "trade_date" not in cols:
         return {"requested_days": days, "series": []}
-    resonance = "MAX(resonance_count)" if "resonance_count" in cols else "NULL"
-    amount = "MAX(amount_pctile_20d)" if "amount_pctile_20d" in cols else "NULL"
+    resonance = "resonance_count" if "resonance_count" in cols else "NULL"
+    amount = "amount_pctile_20d" if "amount_pctile_20d" in cols else "NULL"
     cur = conn.execute(
         f"SELECT trade_date, {resonance}, {amount} "
-        f"FROM market_timing_signal {where}GROUP BY trade_date "
-        "ORDER BY trade_date DESC LIMIT ?",
+        "FROM market_timing_signal WHERE trade_date IN ("
+        f"SELECT DISTINCT trade_date FROM market_timing_signal {where}"
+        "ORDER BY trade_date DESC LIMIT ?) ORDER BY trade_date",
         params,
     )
-    rows = cur.fetchall()
+    groups = {}
+    for day, count, pct in cur:
+        groups.setdefault(day, []).append({"resonance_count": count, "amount_pctile_20d": pct})
     series = [
-        {"date": d, "date_short": d[5:], "resonance_count": rc, "amount_pctile_20d": pct}
-        for (d, rc, pct) in reversed(rows)  # 升序便于折线时间轴
+        {"date": d, "date_short": d[5:], "resonance_count": _common(rows, "resonance_count"),
+         "amount_pctile_20d": _common(rows, "amount_pctile_20d")}
+        for d, rows in groups.items()
     ]
     return {"requested_days": days, "series": series}
