@@ -146,7 +146,7 @@ def _write_handwritten_day(
     perfect_trade: str = "早盘低吸核心",
 ) -> str:
     raw = (
-        f"{day} 手动复盘\n"
+        f"{day} 短线复盘\n"
         f"- 节点：{day} 不纳入节点。\n"
         f"- L1 情绪核心：保留 1 只（华胜天成）。\n"
         f"- L2 「最」：华胜天成、平安银行。\n"
@@ -244,11 +244,14 @@ def test_build_weekly_audit_pre_open_and_adj_returns(tmp_path):
     pt_1130 = next(p for p in audit["rollups"]["perfect_trades_vs_executions"] if p["date"] == "2026-11-30")
     assert pt_1130["perfect_trade"] == "早盘低吸核心"
     assert pt_1130["execution_count"] == 1
-    assert any("2026-12-02 手动复盘未归档" in g for g in audit["gaps"])
+    assert any("2026-12-02 短线复盘未归档" in g for g in audit["gaps"])
     assert any("晚于 2026-12-02 09:30" in g for g in audit["gaps"])
+    assert all("手动复盘" not in g for g in audit["gaps"])
 
     md = render_markdown_summary(audit)
     assert "2026-11-30 ~ 2026-12-02" in md
+    assert "周度短线复盘预聚合" in md
+    assert "手动复盘" not in md
     assert "事前可验 T+1：4/" in md
 
 
@@ -303,3 +306,123 @@ def test_cli_readonly_and_atomic_output(tmp_path):
     payload = json.loads(out_file.read_text(encoding="utf-8"))
     assert payload["schema"] == "weekly-handwritten-audit-v1"
     assert db_path.read_bytes() == db_before
+
+
+def test_new_v2_headers_late_revision_l2_isolation_and_void_executions(tmp_path):
+    """覆盖 12-11 起的新章节标题（3）跨日情绪核心 / 12）当日最票）、事后修订新增 L2 隔离、作废成交过滤。"""
+    db_path = tmp_path / "trade_v2.db"
+    archive = tmp_path / "handwritten_v2"
+    _make_test_db(db_path)
+
+    # 补齐 is_void / total_fees 列并写入一条作废拆单 + 新增股票 002104.SZ（用于测试事后修订隔离）
+    conn = sqlite3.connect(db_path)
+    conn.execute("ALTER TABLE broker_executions ADD COLUMN total_fees REAL DEFAULT 0.0")
+    conn.execute("ALTER TABLE broker_executions ADD COLUMN is_void INTEGER DEFAULT 0")
+    conn.execute(
+        "INSERT INTO broker_executions "
+        "(biz_date, exec_time, stock_code, stock_name, direction, shares, price, amount, net_amount, total_fees, is_void) "
+        "VALUES ('2026-11-30', '09:36:00', '600410.SH', '华胜天成', 'sell', 500, 10.6, 5300, 5300, 0.0, 1)"
+    )
+    conn.execute("INSERT INTO fact_entities VALUES ('stock', '002104.SZ', '恒宝股份')")
+    for d, close in (("2026-11-27", 10.0), ("2026-11-30", 11.0), ("2026-12-01", 12.1), ("2026-12-02", 13.31)):
+        row_db = conn.execute(
+            "SELECT id, payload_json FROM raw_interface_payloads WHERE interface_name='daily_basic' AND target_date=?",
+            (d,),
+        ).fetchone()
+        p_db = json.loads(row_db[1])
+        p_db["rows"].append({"ts_code": "002104.SZ", "close": close, "turnover_rate": 8.0})
+        conn.execute("UPDATE raw_interface_payloads SET payload_json=? WHERE id=?", (json.dumps(p_db), row_db[0]))
+        row_af = conn.execute(
+            "SELECT id, payload_json FROM raw_interface_payloads WHERE interface_name='adj_factor' AND target_date=?",
+            (d,),
+        ).fetchone()
+        p_af = json.loads(row_af[1])
+        p_af["rows"].append({"ts_code": "002104.SZ", "adj_factor": 1.0})
+        conn.execute("UPDATE raw_interface_payloads SET payload_json=? WHERE id=?", (json.dumps(p_af), row_af[0]))
+    conn.commit()
+    conn.close()
+
+    # 写 11-27 新格式短线复盘（无 source.txt L1/L2 确认行，全靠 supplement.md 新标题与 股票与代码/角色定位 表格抽取）
+    raw_v2 = "2026-11-27 短线复盘\n今日无 L1/L2 原文确认行。\n"
+    sup_v2 = (
+        f"## {SECTIONS[0]}\n"
+        f"### 11.27 复盘｜新模板格式验证\n"
+        f"成交额 `⬆️⬇️⬆️`\n"
+        f"> 1. **核心定性**：新标题解析验证。\n\n"
+        f"## {SECTIONS[1]}\n"
+        f"#### 1）11-26 当日最票、断板反包 PK 与连跌停反馈\n"
+        f"- 昨日最票反馈干扰项不应误识别为今日 L2。\n\n"
+        f"#### 2）节点（本轮新周期时间轴 · 既有 2 个）\n"
+        f"- `1117` ｜ 起点\n\n"
+        f"#### 3）跨日情绪核心（周期风向标 · 人工维护，已确认 1 只）\n"
+        f"| 股票与代码 | 节点与标签 | 11-27 表现[事实] | 状态与双线异动 |\n"
+        f"| --- | --- | --- | --- |\n"
+        f"| **华胜天成** `600410.SH` | 1117｜算力核心 | +10.00% | 保留 |\n\n"
+        f"#### 12）当日最票（各方向第一名 · 已确认 1 只）\n"
+        f"| 序号 | 角色定位 | 股票与代码 | 11-27 事实 | 11-30 核心观察点 |\n"
+        f"| --- | --- | --- | --- | --- |\n"
+        f"| **01** | 算力总龙 | **华胜天成** `600410.SH` | 涨停 | 看晋级 |\n\n"
+        f"**完美交易（已确认）**：**早盘低吸核心算力龙头**。\n\n"
+        f"## {SECTIONS[2]}\n"
+        f"> 观察日期：**2026-11-30**\n\n"
+        f"#### 市场级条件\n"
+        f"| ID | 验证项 | 满足标准 | 失效标准 |\n"
+        f"| --- | --- | --- | --- |\n"
+        f"| `H1127-01` | 量能 | ≥1.8万亿 | ≤1.5万亿 |\n\n"
+        f"## {SECTIONS[3]}\n"
+        f"1. 待核项。\n"
+    )
+    src = tmp_path / "1127.src.txt"
+    sup = tmp_path / "1127.sup.md"
+    src.write_text(raw_v2, encoding="utf-8")
+    sup.write_text(sup_v2, encoding="utf-8")
+    import_entry(archive, "2026-11-27", src, sup, "USER")
+    rcpt = archive / "2026-11-27" / "receipt.json"
+    meta = json.loads(rcpt.read_text(encoding="utf-8"))
+    meta["recorded_at"] = "2026-11-30T08:30:00+08:00"
+    rcpt.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # 事后修订（11-30 16:00）：在 12）当日最票 中新增第 2 只「恒宝股份」
+    sup_amended = sup_v2.replace(
+        "| **01** | 算力总龙 | **华胜天成** `600410.SH` | 涨停 | 看晋级 |\n",
+        "| **01** | 算力总龙 | **华胜天成** `600410.SH` | 涨停 | 看晋级 |\n"
+        "| **02** | 事后补入量子核心 | **恒宝股份** `002104.SZ` | 涨停 | 事后补录 |\n",
+    )
+    sup_late = tmp_path / "1127.late.md"
+    sup_late.write_text(sup_amended, encoding="utf-8")
+    amend_entry(archive, "2026-11-27", sup_late, meta["supplement_sha256"], "事后补入恒宝股份", "USER")
+    arcpt = archive / "2026-11-27" / "amendments" / "000001" / "receipt.json"
+    ameta = json.loads(arcpt.read_text(encoding="utf-8"))
+    ameta["recorded_at"] = "2026-11-30T16:00:00+08:00"
+    arcpt.write_text(json.dumps(ameta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # 再写 11-30 完美交易标「暂空」以验证 empty 识别
+    _write_handwritten_day(archive, "2026-11-30", "2026-12-01", "2026-11-30T23:00:00+08:00", cond_prefix="H1130", perfect_trade="暂空")
+
+    audit = build_weekly_audit("2026-11-30", "2026-12-02", db_path=db_path, archive_dir=archive)
+
+    # 1. 新标题解析成功（L1 华胜天成、L2 华胜天成，且完美交易（已确认）被提取）
+    entry_1127 = next(e for e in audit["daily_entries"] if e["date"] == "2026-11-27")
+    assert entry_1127["perfect_trade"] == "早盘低吸核心算力龙头"
+    assert entry_1127["perfect_trade_status"] == "present"
+    assert [s["name"] for s in entry_1127["l1_stocks"]] == ["华胜天成"]
+    assert [x["name"] for x in audit["rollups"]["l1_evolution"]] == ["华胜天成"]
+    assert any(s["name"] == "华胜天成" and s["role"] == "算力总龙" for s in entry_1127["l2_stocks"])
+
+    # 2. 事后修订新增的恒宝股份必须被严格隔离，绝不计入事前统计
+    calls_1127 = [c for c in audit["rollups"]["l2_calls"] if c["call_date"] == "2026-11-27"]
+    hs = next(c for c in calls_1127 if c["ts_code"] == "600410.SH")
+    hb = next(c for c in calls_1127 if c["ts_code"] == "002104.SZ")
+    assert hs["pre_open_for_t1"] is True and hs["late_revision_only"] is False
+    assert hb["pre_open_for_t1"] is False and hb["late_revision_only"] is True
+    assert audit["rollups"]["l2_summary"]["late_revision_excluded_count"] == 1
+    # 事前可验仅包含 11-27 华胜(1) + 11-30 华胜/平安(2) = 3，恒宝不计入
+    assert audit["rollups"]["l2_summary"]["t1_pre_open_verified_count"] == 3
+    assert audit["rollups"]["l2_summary"]["t1_eligible_calls"] == 3
+    assert any("事后修订新增 L2「恒宝股份」已排除出事前统计" in g for g in audit["gaps"])
+
+    # 3. 11-30「暂空」识别为 empty，且 is_void=1 的作废成交被过滤（仅剩 1 笔有效成交）
+    pt_1130 = next(p for p in audit["rollups"]["perfect_trades_vs_executions"] if p["date"] == "2026-11-30")
+    assert pt_1130["perfect_trade"] is None and pt_1130["perfect_trade_status"] == "empty"
+    assert audit["trading_context"]["executions_count"] == 1
+    assert pt_1130["execution_count"] == 1

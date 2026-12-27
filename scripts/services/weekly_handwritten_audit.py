@@ -1,4 +1,4 @@
-"""周度综合复盘的只读预聚合服务：校验并关联手动复盘档案与本地行情事实层。
+"""周度综合复盘的只读预聚合服务：校验并关联短线复盘档案与本地行情事实层。
 
 职责边界：
 - 严格只读 `data/handwritten-review/` 与 `data/trade.db`，不发起网络请求、不写库、不推送。
@@ -185,9 +185,9 @@ def _extract_l1_l2_from_raw(raw_text: str) -> tuple[list[str], list[str], dict[s
         plain = _plain(line)
         if not plain:
             continue
-        if re.match(r"^[-*•]?\s*完美交易\s*[：:]", plain):
+        if re.match(r"^[-*•]?\s*完美交易(?:\s*[（(][^）)\n]{1,20}[）)])?\s*[：:]", plain):
             val = re.split(r"[：:]", plain, maxsplit=1)[1].strip()
-            if not val or any(k in val for k in ("未填写", "留空", "无", "暂缺")):
+            if not val or any(k in val for k in ("未填写", "留空", "无", "暂缺", "暂空")):
                 meta_notes["perfect_trade"] = None
                 meta_notes["perfect_trade_status"] = "empty"
             else:
@@ -255,9 +255,9 @@ def _extract_stocks_from_section(section_body: str, kind: str) -> list[dict[str,
         stock_col = None
         role_col = None
         for idx, h in enumerate(headers):
-            if h in ("股票", "标的", "股票名称", "对象", "核心股票", "新增股票"):
+            if h in ("股票", "股票与代码", "标的", "股票名称", "对象", "核心股票", "新增股票"):
                 stock_col = idx
-            elif h in ("角色", "节点与标签", "定位", "观察组", "核心属性标签") and role_col is None:
+            elif h in ("角色", "角色定位", "节点与标签", "定位", "观察组", "核心属性标签") and role_col is None:
                 role_col = idx
         if stock_col is None:
             continue
@@ -305,7 +305,7 @@ def _extract_stocks_from_section(section_body: str, kind: str) -> list[dict[str,
 
 
 def parse_handwritten_entry(entry: dict[str, Any], *, target_day: str | None = None) -> dict[str, Any]:
-    """解析单日已校验手写复盘为结构化只读字典。"""
+    """解析单日已校验短线复盘为结构化只读字典。"""
     meta = entry["meta"]
     raw = entry["raw"]
     sections = entry["sections"]
@@ -328,17 +328,20 @@ def parse_handwritten_entry(entry: dict[str, Any], *, target_day: str | None = N
     # 2. source.txt 确认字段（L1/L2/节点/完美交易）
     raw_l1, raw_l2, raw_notes = _extract_l1_l2_from_raw(raw)
     if raw_notes["perfect_trade_status"] == "not_mentioned":
-        pt_m = re.search(r"完美交易\s*[：:]\s*([^\n]+)", _plain(sec_fb))
+        pt_m = re.search(r"完美交易(?:\s*[（(][^）)\n]{1,20}[）)])?\s*[：:]\s*([^\n]+)", _plain(sec_fb))
         if pt_m:
             val = pt_m.group(1).strip(" 。")
-            if val and not any(k in val for k in ("未填写", "留空")):
+            if not val or any(k in val for k in ("未填写", "留空", "暂空", "暂缺")):
+                raw_notes["perfect_trade"] = None
+                raw_notes["perfect_trade_status"] = "empty"
+            else:
                 raw_notes["perfect_trade"] = val
                 raw_notes["perfect_trade_status"] = "present"
 
     # 3. 节点、L1 情绪核心、L2 最
     _, node_body = _extract_subsection(sec_fb, r"节点")
     node_lines = [_plain(ln.lstrip("-*• ")) for ln in node_body.splitlines() if ln.strip() and not ln.strip().startswith(">")]
-    l1_heading, l1_body = _extract_subsection(sec_fb, r"情绪核心")
+    l1_heading, l1_body = _extract_subsection(sec_fb, r"(?:^|[)）.\s])(?:跨日)?情绪核心(?:\s*[（(]|$)")
     l1_stocks = _extract_stocks_from_section(l1_body, "L1")
     if not l1_stocks and raw_l1:
         for tok in raw_l1:
@@ -346,7 +349,7 @@ def parse_handwritten_entry(entry: dict[str, Any], *, target_day: str | None = N
             if name:
                 l1_stocks.append({"name": name, "code_hint": code, "role": "", "tier": "L1", "source": "raw_confirm"})
 
-    l2_heading, l2_body = _extract_subsection(sec_fb, r"(?:^|[)）.\s])最\s*[（(]|^最\b")
+    l2_heading, l2_body = _extract_subsection(sec_fb, r"(?:^|[)）.\s])(?:当日最票|最)(?:\s*[（(]|$)")
     l2_stocks = _extract_stocks_from_section(l2_body, "L2")
     if not l2_stocks and raw_l2:
         for tok in raw_l2:
@@ -764,11 +767,19 @@ def _extract_market_week(conn: sqlite3.Connection, open_days: list[str], gaps: l
 
 
 def _load_trading_and_teacher_context(conn: sqlite3.Connection, start_date: str, end_date: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    exec_cols = {r["name"] for r in conn.execute("PRAGMA table_info(broker_executions)").fetchall()}
+    select_cols = [
+        "id", "biz_date", "exec_time", "stock_code", "stock_name",
+        "direction", "shares", "price", "amount", "net_amount",
+    ]
+    if "total_fees" in exec_cols:
+        select_cols.append("total_fees")
+    where_void = " AND COALESCE(is_void, 0) = 0" if "is_void" in exec_cols else ""
     exec_rows = [
         dict(r)
         for r in conn.execute(
-            "SELECT id, biz_date, exec_time, stock_code, stock_name, direction, shares, price, amount, net_amount "
-            "FROM broker_executions WHERE biz_date BETWEEN ? AND ? ORDER BY biz_date, exec_time, id",
+            f"SELECT {', '.join(select_cols)} "
+            f"FROM broker_executions WHERE biz_date BETWEEN ? AND ?{where_void} ORDER BY biz_date, exec_time, id",
             (start_date, end_date),
         ).fetchall()
     ]
@@ -807,7 +818,7 @@ def _load_trading_and_teacher_context(conn: sqlite3.Connection, start_date: str,
         (start_date, end_date),
     ).fetchall()
     teacher_context = {
-        "source_boundary": "老师观点独立于用户手动复盘，不混算命中率",
+        "source_boundary": "老师观点独立于用户短线复盘，不混算命中率",
         "total_notes": sum(int(r["cnt"]) for r in teacher_rows),
         "by_teacher": [{"teacher_name": r["teacher_name"], "count": int(r["cnt"])} for r in teacher_rows],
     }
@@ -857,7 +868,7 @@ def build_weekly_audit(
     finally:
         conn.close()
 
-    # 1. 读取本周及前边界日手写复盘（own entries）
+    # 1. 读取本周及前边界日短线复盘（own entries）
     daily_entries: dict[str, dict[str, Any]] = {}
     own_present = 0
     own_missing = 0
@@ -870,9 +881,9 @@ def build_weekly_audit(
             daily_entries[day] = {"date": day, "role": "week_day" if is_week_day else "prior_boundary", "status": "missing"}
             if is_week_day:
                 own_missing += 1
-                gaps.append(f"{day} 手动复盘未归档")
+                gaps.append(f"{day} 短线复盘未归档")
             else:
-                gaps.append(f"{day}（周前上一开放日）手动复盘未归档，周一 {open_days[0]} 无法做前日锚点回验")
+                gaps.append(f"{day}（周前上一开放日）短线复盘未归档，周一 {open_days[0]} 无法做前日锚点回验")
             continue
         try:
             loaded = load_entry(folder)
@@ -891,11 +902,13 @@ def build_weekly_audit(
             }
             if is_week_day:
                 own_failed += 1
-            gaps.append(f"{day} 手动复盘来源链校验失败: {exc}")
+            gaps.append(f"{day} 短线复盘来源链校验失败: {exc}")
 
     # 2. 按严格 P -> D 核验事前版本（09:30 开盘前截止）
     verification_slots: list[dict[str, Any]] = []
     conditions_index: list[dict[str, Any]] = []
+    pre_open_entries_by_source: dict[str, dict[str, Any]] = {}
+    late_revisions_by_source: dict[str, list[int]] = {}
     slots_pre_open = 0
     slots_post_open = 0
     slots_missing = 0
@@ -933,6 +946,10 @@ def build_weekly_audit(
             slot["supplement_sha256"] = selected["meta"]["supplement_sha256"]
             slots_pre_open += 1
             parsed_for_day = parse_handwritten_entry(selected, target_day=day)
+            parsed_for_day["status"] = "ok"
+            pre_open_entries_by_source[prev_day] = parsed_for_day
+            if ignored:
+                late_revisions_by_source[prev_day] = ignored
         except ValueError as exc:
             if "开盘后录入" in str(exc):
                 # 整条链有效，但原稿在开盘后录入：仍展示内容但显式标 post_open_late，不计入事前命中率
@@ -944,7 +961,7 @@ def build_weekly_audit(
                     slot["source_sha256"] = latest["meta"]["source_sha256"]
                     slot["supplement_sha256"] = latest["meta"]["supplement_sha256"]
                     slots_post_open += 1
-                    gaps.append(f"{prev_day} 手动复盘录入时间晚于 {day} 09:30（不计入事前命中率）")
+                    gaps.append(f"{prev_day} 短线复盘录入时间晚于 {day} 09:30（不计入事前命中率）")
                     parsed_for_day = parse_handwritten_entry(latest, target_day=day)
                 except (OSError, ValueError, KeyError, TypeError) as inner_exc:
                     slot["timing_status"] = "source_failed"
@@ -966,7 +983,7 @@ def build_weekly_audit(
             continue
 
         if parsed_for_day["condition_date_match"] is False:
-            gaps.append(f"{prev_day} 手动复盘的「次日具体条件」观察日期与 {day} 不匹配")
+            gaps.append(f"{prev_day} 短线复盘的「次日具体条件」观察日期与 {day} 不匹配")
 
         slot["market_conditions"] = parsed_for_day["market_conditions"]
         enriched_stock_conds = []
@@ -1010,7 +1027,7 @@ def build_weekly_audit(
             })
         verification_slots.append(slot)
 
-    # 3. 汇总 L2 「最」点名后 T+1 / T+2 / 周末收益
+    # 3. 汇总 L2 「最」点名后 T+1 / T+2 / 周末收益（存在事后修订时严格以盘前版本为准，晚修订新增项独立隔离）
     l2_calls: list[dict[str, Any]] = []
     week_end = open_days[-1]
     all_open_seq = ([prev_session] if prev_session else []) + open_days
@@ -1024,7 +1041,28 @@ def build_weekly_audit(
         slot_for_t1 = next((s for s in verification_slots if s["verify_date"] == t1_day), None)
         pre_open_for_t1 = bool(slot_for_t1 and slot_for_t1["pre_open_valid"]) if t1_day else None
 
-        for stk in entry_data.get("l2_stocks") or []:
+        pre_open_entry = pre_open_entries_by_source.get(call_day)
+        if pre_open_for_t1 is True and pre_open_entry is not None:
+            primary_stocks = pre_open_entry.get("l2_stocks") or []
+            stock_pairs: list[tuple[dict[str, Any], bool, bool | None]] = [
+                (stk, False, True) for stk in primary_stocks
+            ]
+            if late_revisions_by_source.get(call_day):
+                pre_keys: set[str] = set()
+                for stk in primary_stocks:
+                    c_pre, _ = stock_index.resolve_code(stk["name"], stk.get("code_hint"))
+                    pre_keys.add(c_pre or stk["name"])
+                for stk in entry_data.get("l2_stocks") or []:
+                    c_lat, _ = stock_index.resolve_code(stk["name"], stk.get("code_hint"))
+                    if (c_lat or stk["name"]) not in pre_keys:
+                        stock_pairs.append((stk, True, False))
+                        gaps.append(f"{call_day} 事后修订新增 L2「{stk['name']}」已排除出事前统计")
+        else:
+            stock_pairs = [
+                (stk, False, pre_open_for_t1) for stk in (entry_data.get("l2_stocks") or [])
+            ]
+
+        for stk, late_revision_only, call_pre_open in stock_pairs:
             code, code_source = stock_index.resolve_code(stk["name"], stk.get("code_hint"))
             if not code:
                 gaps.append(f"{call_day} L2「{stk['name']}」代码状态={code_source}")
@@ -1042,19 +1080,26 @@ def build_weekly_audit(
                 "ts_code": code,
                 "code_source": code_source,
                 "role": stk.get("role", ""),
-                "pre_open_for_t1": pre_open_for_t1,
+                "pre_open_for_t1": call_pre_open,
+                "late_revision_only": late_revision_only,
                 "t1": t1_snap,
                 "t2": (dict(t2_snap, cum_from_call_pct=t2_cum) if t2_snap else None),
                 "week_end_date": week_end if call_day != week_end else None,
                 "week_end_cum_pct": we_cum,
             })
 
-    t1_eligible = [c for c in l2_calls if c["t1"] is not None]
+    t1_eligible = [c for c in l2_calls if c["t1"] is not None and not c.get("late_revision_only")]
+    late_excluded = [c for c in l2_calls if c.get("late_revision_only")]
     t1_verified = [c for c in t1_eligible if c["t1"]["pct_chg"] is not None and c["pre_open_for_t1"] is True]
     t1_pcts = [c["t1"]["pct_chg"] for c in t1_verified]
-    we_verified = [c["week_end_cum_pct"] for c in l2_calls if c["week_end_cum_pct"] is not None and c["pre_open_for_t1"] is True]
+    we_verified = [
+        c["week_end_cum_pct"]
+        for c in l2_calls
+        if c["week_end_cum_pct"] is not None and c["pre_open_for_t1"] is True and not c.get("late_revision_only")
+    ]
     l2_summary = {
-        "total_calls": len(l2_calls),
+        "total_calls": len(l2_calls) - len(late_excluded),
+        "late_revision_excluded_count": len(late_excluded),
         "t1_eligible_calls": len(t1_eligible),
         "t1_pre_open_verified_count": len(t1_verified),
         "t1_up_count": sum(1 for v in t1_pcts if v > 0),
@@ -1068,10 +1113,10 @@ def build_weekly_audit(
         "week_end_median_pct": round(float(median(we_verified)), 2) if we_verified else None,
     }
 
-    # 4. 汇总 L1 情绪核心一周演变
+    # 4. 汇总 L1 情绪核心一周演变（存在事后修订时沿用盘前版本）
     l1_map: dict[str, dict[str, Any]] = {}
     for day in all_open_seq:
-        entry_data = daily_entries.get(day)
+        entry_data = pre_open_entries_by_source.get(day) or daily_entries.get(day)
         if not entry_data or entry_data.get("status") != "ok":
             continue
         for stk in entry_data.get("l1_stocks") or []:
@@ -1168,11 +1213,11 @@ def render_markdown_summary(audit: dict[str, Any]) -> str:
     period = audit["period"]
     cov = audit.get("handwritten_coverage") or {}
     lines = [
-        f"# 周度手动复盘预聚合 · {period['start_date']} ~ {period['end_date']}",
+        f"# 周度短线复盘预聚合 · {period['start_date']} ~ {period['end_date']}",
         "",
         f"- 状态：`{audit['status']}`｜开放日：{len(period.get('open_days') or [])} 天"
         f"（周前边界：{period.get('prev_session') or '未核验'}）",
-        f"- 本周手动复盘归档：{cov.get('own_entries_present', 0)}/{cov.get('week_open_days', 0)}"
+        f"- 本周短线复盘归档：{cov.get('own_entries_present', 0)}/{cov.get('week_open_days', 0)}"
         f"（缺失 {cov.get('own_entries_missing', 0)}，损坏 {cov.get('own_entries_failed', 0)}）",
         f"- T+1 事前验证槽位：{cov.get('verification_slots_pre_open_valid', 0)}/{cov.get('verification_slots_total', 0)}"
         f"（晚录 {cov.get('verification_slots_post_open', 0)}，缺失 {cov.get('verification_slots_missing', 0)}）",

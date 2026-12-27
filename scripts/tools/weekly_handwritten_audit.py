@@ -1,4 +1,4 @@
-"""周度综合复盘只读预聚合 CLI：关联手动复盘档案与本地 trade.db 事实层。"""
+"""周度综合复盘只读预聚合 CLI：关联短线复盘档案与本地 trade.db 事实层。"""
 from __future__ import annotations
 
 import argparse
@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--start-date", required=True, help="周起始日期 YYYY-MM-DD")
     parser.add_argument("--end-date", required=True, help="周结束日期 YYYY-MM-DD")
     parser.add_argument("--db-path", type=Path, default=DEFAULT_DB, help="只读 SQLite 路径")
-    parser.add_argument("--archive-dir", type=Path, default=DEFAULT_ARCHIVE, help="手写/手动复盘档案目录")
+    parser.add_argument("--archive-dir", type=Path, default=DEFAULT_ARCHIVE, help="短线复盘档案目录（默认 data/handwritten-review/）")
     parser.add_argument("--format", choices=("json", "markdown"), default="json", help="输出格式")
     parser.add_argument("--output", type=Path, default=None, help="可选：原子写入文件路径")
     args = parser.parse_args(argv)
