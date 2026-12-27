@@ -30,6 +30,10 @@ def due(family: str, now: datetime) -> str | None:
     return None
 
 
+def local_now() -> datetime:
+    return datetime.now().astimezone()
+
+
 def run(root: Path, family: str, instant: datetime) -> int:
     now = instant.astimezone(SHANGHAI)
     prefix = f"[{now.isoformat()}] {family}"
@@ -51,15 +55,30 @@ def run(root: Path, family: str, instant: datetime) -> int:
     except FileExistsError:
         print(prefix, mode, "skip already started")
         return 0
+
+    def still_due(local: datetime) -> bool:
+        current = local.astimezone(SHANGHAI)
+        return (local.utcoffset() == current.utcoffset() and current.date() == now.date()
+                and due(family, current) == mode)
+
     with log:
+        # 独占建档和日志刷新都可能跨过时窗。保留原占用，不改投下一期。
+        start = local_now()
+        prefix = f"[{start.astimezone(SHANGHAI).isoformat()}] {family}"
+        if not still_due(start):
+            print(prefix, mode, "expired before start", file=log)
+            return 2
         print(prefix, mode, "starting", flush=True)
         print(prefix, mode, "starting", file=log, flush=True)
         args = [root / "deploy/launchd" / f"{family}-runner.sh"]
         if mode:
             args.append(mode)
+        env = {**os.environ, "TZ": SHANGHAI.key, "TRADE_METER_ID": f"{now.date()}.{family}"}
+        if not still_due(local_now()):
+            print("runner failed to start outside original window", file=log)
+            return 2
         try:
-            code = subprocess.run(args, cwd=root, env={**os.environ, "TZ": SHANGHAI.key,
-                                                 "TRADE_METER_ID": f"{now.date()}.{family}"}).returncode
+            code = subprocess.run(args, cwd=root, env=env).returncode
         except OSError as exc:
             print("runner failed to start", exc, file=log)
             raise
@@ -72,4 +91,4 @@ def run(root: Path, family: str, instant: datetime) -> int:
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in FAMILIES:
         raise SystemExit("expected one report family")
-    raise SystemExit(run(Path(__file__).resolve().parents[2], sys.argv[1], datetime.now().astimezone()))
+    raise SystemExit(run(Path(__file__).resolve().parents[2], sys.argv[1], local_now()))
