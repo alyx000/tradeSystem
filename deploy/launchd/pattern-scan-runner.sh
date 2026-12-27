@@ -42,6 +42,12 @@ echo "[env] DINGTALK_WEBHOOK_TOKEN=${DINGTALK_WEBHOOK_TOKEN:+set} DINGTALK_WEBHO
 # 原扫描独立完成，保留其推送逻辑和退出码。六组试点只消费各自归档。
 scan_status=0
 weak_auction_date="$(TZ=Asia/Shanghai date +%F)"
+# 低位分型只在本机原时钟运行。与原形态扫描并行，保留原扫描退出码。
+fractal_pid=""
+if [[ "$#" == 0 && "${XPC_SERVICE_NAME:-}" == "com.alyx.tradesystem.pattern-scan" ]]; then
+    ./scripts/project-python -B scripts/tools/julei_fractal.py --date "$weak_auction_date" --input-by launchd --push &
+    fractal_pid=$!
+fi
 (exec ./scripts/project-python scripts/main.py pattern-scan daily) || scan_status=$?
 # 同一晚间入口核对今日 0408 竞价，并准备严格下一开放日样本。与形态复核相互独立。
 ./scripts/project-python -B scripts/tools/course_0408_auction.py close --date "$weak_auction_date" --save --input-by launchd --no-push &
@@ -73,4 +79,7 @@ fi
 ./scripts/project-python -B scripts/tools/course_0323.py --tick "$weak_auction_date" --slot review \
     --save --input-by launchd --no-push ${review_0323:+--astra} \
     || echo "[course-0323] 形态复核有缺口，原名单保留，查本地回执"
+if [[ -n "$fractal_pid" ]]; then
+    wait "$fractal_pid" || echo "[pattern-scan] 低位分型存在缺口，检查两组归档与发送回执"
+fi
 exit "$scan_status"
