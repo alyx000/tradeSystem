@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -22,8 +22,7 @@ vi.mock('../lib/api', () => ({
   },
 }))
 
-function renderPage(date = '2026-04-10') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderPage(date = '2026-04-10', qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[`/plans/${date}`]}>
@@ -109,6 +108,20 @@ beforeEach(() => {
   vi.mocked(api.updatePlan).mockResolvedValue(mockPlan)
 })
 
+async function confirmGeneratedDraft() {
+  fireEvent.click(screen.getByText('生成草稿'))
+  await screen.findByText('草稿详情')
+  fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+  fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+}
+
+async function openSavedPlan(watchItems: string, status = 'confirmed') {
+  vi.mocked(api.listPlans).mockResolvedValue([{ ...mockPlan, status, watch_items_json: watchItems }])
+  vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
+  renderPage()
+  fireEvent.click(await screen.findByText(mockPlan.title))
+}
+
 describe('PlanWorkbench', () => {
   it('renders 草稿 step heading and form on initial load', () => {
     renderPage()
@@ -135,6 +148,312 @@ describe('PlanWorkbench', () => {
     })
     expect(screen.getByText('2026-04-10 次日计划草稿')).toBeInTheDocument()
     expect(screen.getByText('draft_test1')).toBeInTheDocument()
+  })
+
+  it('keeps unsaved edits in both directions and confirms only a manually saved version', async () => {
+    vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
+    vi.mocked(api.confirmPlan).mockResolvedValue(mockPlan)
+    vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
+    vi.mocked(api.updatePlanDraft).mockImplementation(async (_, input) => ({
+      ...mockDraft,
+      summary: input.summary,
+      watch_items_json: JSON.stringify(input.watch_items),
+      fact_check_candidates_json: JSON.stringify(input.fact_check_candidates),
+      judgement_check_candidates_json: JSON.stringify(input.judgement_check_candidates),
+    }))
+    renderPage()
+    fireEvent.click(screen.getByText('生成草稿'))
+    await screen.findByText('草稿详情')
+    expect(screen.queryByText(/重新查看草稿/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '确认计划' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByDisplayValue(mockDraft.summary), { target: { value: '新摘要' } })
+    fireEvent.change(screen.getByLabelText('draft-watch-item-reason-0'), { target: { value: '新的观察理由' } })
+    fireEvent.change(screen.getByLabelText('draft-fact-check-0-value'), { target: { value: '6' } })
+    fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+    expect(screen.getByDisplayValue('新摘要')).toBeInTheDocument()
+    expect(screen.getByLabelText('draft-watch-item-reason-0')).toHaveValue('新的观察理由')
+    expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('draft-judgement-check-notes-0'), { target: { value: '人工核对' } })
+    fireEvent.click(screen.getByRole('button', { name: '1. 草稿' }))
+    expect(screen.getByLabelText('draft-judgement-check-notes-0')).toHaveValue('人工核对')
+    expect(screen.getByLabelText('draft-fact-check-0-value')).toHaveValue('6')
+    expect(api.updatePlanDraft).not.toHaveBeenCalled()
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+    const confirm = screen.getByRole('button', { name: '确认计划' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    expect(api.updatePlanDraft).toHaveBeenCalledExactlyOnceWith(mockDraft.draft_id, {
+      summary: '新摘要', input_by: 'web',
+      watch_items: [expect.objectContaining({ reason: '新的观察理由' })],
+      fact_check_candidates: [expect.objectContaining({ params: expect.objectContaining({ value: 6 }) })],
+      judgement_check_candidates: [expect.objectContaining({ notes: '人工核对' })],
+    })
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    await screen.findByText('诊断面板')
+    expect(api.confirmPlan).toHaveBeenCalledExactlyOnceWith(mockDraft.draft_id, {
+      trade_date: mockDraft.trade_date, input_by: 'web',
+    })
+  })
+
+  it('keeps advanced edits and invalid text across steps without confirming a stale version', async () => {
+    vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
+    renderPage()
+    fireEvent.click(screen.getByText('生成草稿'))
+    fireEvent.click(await screen.findByText('高级 JSON 编辑'))
+    const raw = JSON.stringify([{ subject_name: '原名称', reason: '手工修改', subject_type: 'sector' }])
+    fireEvent.change(screen.getByLabelText('Draft Watch Items JSON'), { target: { value: raw } })
+    fireEvent.change(screen.getByLabelText('Fact Check Candidates JSON'), { target: { value: '[{' } })
+    fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+    expect(screen.getByLabelText('Draft Watch Items JSON')).toHaveValue(raw)
+    expect(screen.getByLabelText('Fact Check Candidates JSON')).toHaveValue('[{')
+    expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('draft-watch-item-name-0'), { target: { value: '新名称' } })
+    fireEvent.click(screen.getByRole('button', { name: '1. 草稿' }))
+    expect(screen.getByLabelText('draft-watch-item-reason-0')).toHaveValue('手工修改')
+    expect(screen.getByLabelText('Fact Check Candidates JSON')).toHaveValue('[{')
+    expect(api.updatePlanDraft).not.toHaveBeenCalled()
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+  })
+
+  it('ignores an older in-flight list after saving a draft and switching back to it', async () => {
+    const qc = new QueryClient()
+    const other = { ...mockDraft, draft_id: 'other', title: '草稿乙' }
+    const saved = { ...mockDraft, summary: '最新已保存的内容' }
+    const stale = [mockDraft, other]
+    qc.setQueryData(['plan-drafts', mockDraft.trade_date], stale)
+    let reply!: (records: typeof stale) => void
+    vi.mocked(api.listPlanDrafts).mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+    vi.mocked(api.updatePlanDraft).mockResolvedValue(saved)
+    renderPage(mockDraft.trade_date, qc)
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    await waitFor(() => expect(api.listPlanDrafts).toHaveBeenCalled())
+    fireEvent.change(screen.getByLabelText('草稿摘要'), { target: { value: saved.summary } })
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeEnabled())
+    await act(async () => { reply(stale) })
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+    expect(qc.getQueryData(['plan-drafts', mockDraft.trade_date])).toContainEqual(saved)
+    fireEvent.click(screen.getByText(other.title))
+    fireEvent.click(screen.getByText(mockDraft.title))
+    expect(screen.getByLabelText('草稿摘要')).toHaveValue(saved.summary)
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+  })
+
+  it('locks conflicting actions until a formal edit and diagnostic refresh complete', async () => {
+    let finish!: (plan: typeof mockPlan) => void
+    vi.mocked(api.updatePlan).mockReturnValueOnce(new Promise<typeof mockPlan>(resolve => { finish = resolve }))
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([mockDraft])
+    await openSavedPlan('[]')
+    await waitFor(() => expect(api.getPlanDiagnostics).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+    await screen.findByText('保存中...')
+    await waitFor(() => expect(screen.getByLabelText('交易日')).toBeDisabled())
+    expect(screen.getByText('进入复盘 →')).toBeDisabled()
+    expect(screen.getByRole('button', { name: /4\. 复盘/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /次日计划草稿 ready_for_confirm/ })).toBeDisabled()
+    finish(mockPlan)
+    await waitFor(() => expect(screen.getByText('进入复盘 →')).toBeEnabled())
+    expect(api.getPlanDiagnostics).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a slow initial diagnosis after the plan is saved', async () => {
+    let reply!: (data: typeof mockDiagnostics) => void
+    vi.mocked(api.getPlanDiagnostics).mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+    await openSavedPlan('[]')
+    await screen.findByText('诊断加载中...')
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+    await waitFor(() => expect(api.getPlanDiagnostics).toHaveBeenCalledTimes(2))
+    await act(async () => { reply({ ...mockDiagnostics, generated_at: '修改前的诊断' }) })
+    await screen.findByText('诊断面板')
+    expect(screen.queryByText(/修改前的诊断/)).toBeNull()
+  })
+
+  it('keeps a decimal point and trailing zeros while entering a threshold', async () => {
+    await openSavedPlan('[{"fact_checks":[{"check_type":"ret_5d_gte","params":{"value":2}}]}]')
+    const input = screen.getByLabelText('fact-check-0-0-value') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '' } })
+    for (const key of '1.05') fireEvent.change(input, { target: { value: input.value + key } })
+    expect(input).toHaveValue('1.05')
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+    await waitFor(() => expect(api.updatePlan).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.updatePlan).mock.calls[0][1].watch_items?.[0].fact_checks?.[0].params?.value).toBe(1.05)
+  })
+
+  it('isolates review inputs and locks edits until submission ends', async () => {
+    const first = { ...mockPlan, status: 'reviewed' }
+    const second = { ...first, plan_id: 'plan_B', title: '另一份正式计划' }
+    vi.mocked(api.listPlans).mockResolvedValue([first, second])
+    let finish!: (result: { review_id: string; plan_id: string }) => void
+    vi.mocked(api.reviewPlan).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    renderPage()
+    fireEvent.click(await screen.findByText(first.title))
+    fireEvent.change(screen.getByPlaceholderText(/计划整体执行情况/), { target: { value: '第一份计划的复盘' } })
+    fireEvent.click(screen.getByText(second.title))
+    expect(screen.getByPlaceholderText(/计划整体执行情况/)).toHaveValue('')
+    fireEvent.click(screen.getByText('提交复盘'))
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存计划' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: /交易计划 reviewed/ })).toBeDisabled()
+    finish({ review_id: 'review_B', plan_id: second.plan_id })
+    await waitFor(() => expect(screen.getByLabelText('交易日')).toBeEnabled())
+    fireEvent.click(screen.getByText(first.title))
+    expect(screen.getByPlaceholderText(/计划整体执行情况/)).toHaveValue('')
+  })
+
+  it('retains numeric priority strings and rejects invalid explicit numeric thresholds', async () => {
+    const check = { priority: '3', check_type: 'ret_1d_gte', params: { value: '2' } }
+    const original = [{ priority: '2', fact_checks: [check] }]
+    await openSavedPlan(JSON.stringify(original))
+    const editor = screen.getByLabelText('Watch Items JSON')
+    expect(JSON.parse((editor as HTMLTextAreaElement).value)).toEqual(original)
+    const button = screen.getByRole('button', { name: '保存计划' })
+    fireEvent.change(screen.getByLabelText('fact-check-0-0-value'), { target: { value: 'abc' } })
+    expect(button).toBeDisabled()
+    for (const value of ['', '  ', null, '1e999', false, '0xff']) {
+      const items = [{ fact_checks: [{ ...check, params: { value } }] }]
+      fireEvent.change(editor, { target: { value: JSON.stringify(items) } })
+      expect(button).toBeDisabled()
+    }
+    expect(api.updatePlan).not.toHaveBeenCalled()
+    fireEvent.change(editor, { target: { value: JSON.stringify(original) } })
+    fireEvent.click(button)
+    await waitFor(() => expect(api.updatePlan).toHaveBeenCalledWith(
+      mockPlan.plan_id, expect.objectContaining({ watch_items: original }),
+    ))
+  })
+
+  it('requires manually saving legacy judgements and valid thresholds before confirming', async () => {
+    const legacy = { ...mockDraft, watch_items_json: '[{"judgement_checks":["主线确认"]}]' }
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([legacy])
+    vi.mocked(api.updatePlanDraft).mockResolvedValue({
+      ...legacy, watch_items_json: '[{"judgement_checks":[{"label":"主线确认","notes":""}]}]',
+    })
+    renderPage()
+    fireEvent.click(await screen.findByText(legacy.title))
+    const confirm = screen.getByRole('button', { name: '确认计划' })
+    const save = screen.getByRole('button', { name: '保存草稿' })
+    expect(confirm).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('旧版主观判断')
+    const threshold = screen.getByLabelText('draft-fact-check-0-value')
+    fireEvent.change(threshold, { target: { value: '' } })
+    expect(save).toBeDisabled()
+    fireEvent.change(threshold, { target: { value: '2' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(confirm).toBeEnabled())
+    expect(api.updatePlanDraft).toHaveBeenCalledWith(legacy.draft_id, expect.objectContaining({
+      watch_items: [{ judgement_checks: [{ label: '主线确认', notes: '' }] }],
+    }))
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+  })
+
+  it('waits for a manual save to finish and reopens the saved version from recent drafts', async () => {
+    const other = { ...mockDraft, draft_id: 'draft_other', title: '另一份草稿' }
+    const saved = { ...mockDraft, summary: '已更新的摘要' }
+    let finishSave!: (draft: typeof saved) => void
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([mockDraft, other])
+    vi.mocked(api.updatePlanDraft).mockReturnValueOnce(new Promise<typeof saved>(resolve => { finishSave = resolve }))
+    renderPage()
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    fireEvent.change(screen.getByDisplayValue(mockDraft.summary), { target: { value: saved.summary } })
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await screen.findByText('保存中...')
+    const otherDraft = screen.getByRole('button', { name: /另一份草稿/ })
+    await waitFor(() => expect(otherDraft).toBeDisabled())
+    fireEvent.click(otherDraft)
+    expect(screen.getByDisplayValue(saved.summary)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '1. 草稿' }))
+    fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+    expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    finishSave(saved)
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeEnabled())
+    await waitFor(() => expect(otherDraft).toBeEnabled())
+    fireEvent.click(otherDraft)
+    fireEvent.click(screen.getByText(mockDraft.title))
+    expect(screen.getByDisplayValue(saved.summary)).toBeInTheDocument()
+    expect(api.updatePlanDraft).toHaveBeenCalledTimes(1)
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+  })
+
+  it('prevents a second selection or a date change while confirming the saved draft', async () => {
+    let finishConfirm!: (plan: typeof mockPlan) => void
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([mockDraft])
+    vi.mocked(api.listPlans).mockResolvedValue([mockPlan])
+    vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
+    vi.mocked(api.confirmPlan).mockReturnValueOnce(new Promise<typeof mockPlan>(resolve => { finishConfirm = resolve }))
+    renderPage()
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    const confirm = screen.getByRole('button', { name: '确认计划' })
+    fireEvent.click(confirm)
+    await screen.findByText('确认中...')
+    await waitFor(() => expect(screen.getByLabelText('交易日')).toBeDisabled())
+    expect(screen.getByRole('button', { name: /交易计划 confirmed/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /次日计划草稿 ready_for_confirm/ })).toBeDisabled()
+    expect(confirm).toBeDisabled()
+    finishConfirm(mockPlan)
+    await screen.findByText('诊断面板')
+    await waitFor(() => expect(screen.getByLabelText('交易日')).toBeEnabled())
+    expect(api.confirmPlan).toHaveBeenCalledTimes(1)
+    expect(api.updatePlanDraft).not.toHaveBeenCalled()
+  })
+
+  it('keeps a malformed watch item editable as text without wiping the rest of the draft', async () => {
+    vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
+    renderPage()
+    fireEvent.click(screen.getByText('生成草稿'))
+    const raw = await screen.findByLabelText('Draft Watch Items JSON')
+    const invalid = '[{"subject_name":{"value":"测试"}}]'
+    fireEvent.change(raw, { target: { value: invalid } })
+    fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('观察清单')
+    expect(screen.getByLabelText('Draft Watch Items JSON')).toHaveValue(invalid)
+    expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled()
+    fireEvent.change(raw, { target: { value: '[]' } })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled()
+    expect(api.updatePlanDraft).not.toHaveBeenCalled()
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+  })
+
+  it('preserves unsupported checks and blocks invalid candidate JSON before confirmation', async () => {
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([mockDraft])
+    renderPage()
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    fireEvent.click(screen.getByText('高级 JSON 编辑'))
+    const raw = screen.getByLabelText('Fact Check Candidates JSON')
+    for (const invalid of ['[{}]', '[{"check_type":"unknown"}]', '[{"check_type":"x","label":"原文","params":[]}]']) {
+      fireEvent.change(raw, { target: { value: invalid } })
+      expect(raw).toHaveValue(invalid)
+      expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    }
+    fireEvent.change(raw, { target: { value: '[{"check_type":"constructor","label":"历史条件"}]' } })
+    expect(screen.getByLabelText('draft-fact-check-type-0')).toHaveValue('constructor')
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled()
+    expect(api.updatePlanDraft).not.toHaveBeenCalled()
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+  })
+
+  it('retains edits after a failed save and isolates different draft IDs', async () => {
+    const other = { ...mockDraft, draft_id: 'draft_other', title: '另一份草稿', summary: '另一份摘要' }
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([mockDraft, other])
+    vi.mocked(api.updatePlanDraft).mockRejectedValueOnce(new Error('草稿保存失败'))
+    renderPage()
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    fireEvent.change(screen.getByDisplayValue(mockDraft.summary), { target: { value: '待保存的摘要' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await screen.findByText('草稿保存失败')
+    fireEvent.click(screen.getByRole('button', { name: '1. 草稿' }))
+    fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+    expect(screen.getByDisplayValue('待保存的摘要')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    fireEvent.click(screen.getByText(other.title))
+    expect(screen.getByDisplayValue(other.summary)).toBeInTheDocument()
+    expect(screen.queryByDisplayValue('待保存的摘要')).not.toBeInTheDocument()
+    expect(api.confirmPlan).not.toHaveBeenCalled()
   })
 
   it('shows recent draft and plan cards from list endpoints', async () => {
@@ -203,10 +522,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByText('确认计划')).toBeInTheDocument())
-
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
     await waitFor(() => {
       expect(screen.getByText('诊断面板')).toBeInTheDocument()
     })
@@ -227,9 +543,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => {
       expect(screen.getByText('需人工判断')).toBeInTheDocument()
@@ -251,9 +565,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByText('进入复盘 →')).toBeInTheDocument())
     fireEvent.click(screen.getByText('进入复盘 →'))
@@ -437,9 +749,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByRole('button', { name: '保存计划' })).toBeInTheDocument())
     fireEvent.change(screen.getByDisplayValue('2026-04-10 交易计划'), {
@@ -456,6 +766,106 @@ describe('PlanWorkbench', () => {
         market_bias: '分歧',
       }))
     })
+  })
+
+  it('keeps structured and advanced editing in draft, diagnosis and review', async () => {
+    vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
+    vi.mocked(api.confirmPlan).mockResolvedValue({ ...mockPlan, watch_items_json: mockDraft.watch_items_json })
+    vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
+    renderPage()
+    fireEvent.click(screen.getByText('生成草稿'))
+    expect(await screen.findByLabelText('Draft Watch Items JSON')).toBeInTheDocument()
+    expect(screen.getByText('高级 JSON 编辑')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '2. 确认计划' }))
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+
+    await screen.findByRole('button', { name: '保存计划' })
+    expect(screen.getByText('高级 JSON 编辑')).toBeInTheDocument()
+    expect(screen.getByLabelText('Watch Items JSON')).toBeInTheDocument()
+    expect(screen.getByLabelText('观察对象类型')).toHaveValue('stock')
+    fireEvent.click(screen.getByText('进入复盘 →'))
+    expect(screen.getByRole('button', { name: '提交复盘' })).toBeInTheDocument()
+    expect(screen.getByText('高级 JSON 编辑')).toBeInTheDocument()
+    expect(screen.getByLabelText('Watch Items JSON')).toBeInTheDocument()
+    expect(screen.getByLabelText('观察对象类型')).toHaveValue('stock')
+    expect(api.confirmPlan).toHaveBeenCalledTimes(1)
+    expect(api.updatePlan).not.toHaveBeenCalled()
+    expect(api.reviewPlan).not.toHaveBeenCalled()
+  })
+
+  it('saves the selected subject type with the latest form edits and existing conditions', async () => {
+    const item = {
+      subject_type: 'market', subject_code: 'test', subject_name: '观察示例',
+      reason: '原理由', priority: 1,
+      fact_checks: [{ check_type: 'sector_change_positive', label: '板块上涨', params: { sector_name: '示例' }, priority: 1 }],
+      judgement_checks: [{ label: '主线确认', notes: '人工核对', source: 'legacy' }],
+      trigger_conditions: ['条件一'], invalidations: ['条件二'],
+      source_id: 'original',
+    }
+    await openSavedPlan(JSON.stringify([item]))
+    const type = screen.getByLabelText('观察对象类型')
+    expect(type).toHaveValue('market')
+    for (const name of ['个股', '板块', '市场', '指数']) {
+      expect(screen.getByRole('option', { name })).toBeInTheDocument()
+    }
+    fireEvent.change(screen.getByLabelText('watch-item-reason-0'), { target: { value: '新理由' } })
+    fireEvent.change(type, { target: { value: 'sector' } })
+    fireEvent.change(screen.getByLabelText('watch-item-priority-0'), { target: { value: '2' } })
+    expect(api.updatePlan).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+
+    await waitFor(() => expect(api.updatePlan).toHaveBeenCalledExactlyOnceWith(mockPlan.plan_id, {
+      title: mockPlan.title, market_bias: mockPlan.market_bias, input_by: 'web',
+      watch_items: [{ ...item, subject_type: 'sector', reason: '新理由', priority: 2 }],
+    }))
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+    expect(api.updatePlanDraft).not.toHaveBeenCalled()
+  })
+
+  it('preserves an unrecognized historical subject type when another item changes in review', async () => {
+    const oldCheck = { check_type: 'unknown_check', label: '历史检查', params: { key: 'original' }, priority: 1 }
+    await openSavedPlan(JSON.stringify([
+      { subject_type: 'legacy_topic', subject_name: '旧条目', fact_checks: [oldCheck] },
+      { subject_type: 'sector', subject_name: '第二条' },
+    ]), 'reviewed')
+    const [oldType, nextType] = screen.getAllByLabelText('观察对象类型')
+    expect(oldType).toHaveValue('legacy_topic')
+    expect(nextType).toHaveValue('sector')
+    expect(screen.getByLabelText('fact-check-type-0-0')).toHaveValue('unknown_check')
+    fireEvent.change(nextType, { target: { value: 'index' } })
+    fireEvent.click(screen.getByLabelText('watch-item-move-up-1'))
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+    await waitFor(() => expect(api.updatePlan).toHaveBeenCalledWith(mockPlan.plan_id, expect.objectContaining({
+      watch_items: [
+        expect.objectContaining({ subject_type: 'index', subject_name: '第二条' }),
+        expect.objectContaining({ subject_type: 'legacy_topic', subject_name: '旧条目', fact_checks: [oldCheck] }),
+      ],
+    })))
+    expect(api.reviewPlan).not.toHaveBeenCalled()
+  })
+
+  it('reopens the saved form from recent plans after switching plans', async () => {
+    const first = { ...mockPlan, watch_items_json: JSON.stringify([{ subject_type: 'stock' }]) }
+    const second = { ...mockPlan, plan_id: 'plan_test2', title: '第二份计划' }
+    vi.mocked(api.listPlans).mockResolvedValue([first, second])
+    vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
+    vi.mocked(api.updatePlan).mockImplementation(async (_, data) => ({
+      ...first, title: data.title, watch_items_json: JSON.stringify(data.watch_items),
+    }))
+    renderPage()
+    fireEvent.click(await screen.findByText(first.title))
+    fireEvent.change(screen.getByLabelText('观察对象类型'), { target: { value: 'market' } })
+    fireEvent.change(screen.getByLabelText('watch-item-reason-0'), { target: { value: '更新后的理由' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+    await waitFor(() => expect(api.updatePlan).toHaveBeenCalledTimes(1))
+    await screen.findByRole('button', { name: '保存计划' })
+    fireEvent.click(screen.getByText(second.title))
+    expect(screen.queryByLabelText('观察对象类型')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText(first.title))
+    expect(screen.getByLabelText('观察对象类型')).toHaveValue('market')
+    expect(screen.getByLabelText('watch-item-reason-0')).toHaveValue('更新后的理由')
+    expect(api.updatePlan).toHaveBeenCalledTimes(1)
   })
 
   it('saves edited watch_items json in plan editor', async () => {
@@ -489,10 +899,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
-
+    await confirmGeneratedDraft()
     await waitFor(() => expect(screen.getByLabelText('Watch Items JSON')).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('Watch Items JSON'), {
       target: {
@@ -520,6 +927,27 @@ describe('PlanWorkbench', () => {
     })
   })
 
+  it('shows validation error when watch_items json is invalid', async () => {
+    vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
+    vi.mocked(api.updatePlanDraft).mockResolvedValue(mockDraft)
+    vi.mocked(api.confirmPlan).mockResolvedValue(mockPlan)
+    vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
+
+    renderPage()
+
+    await confirmGeneratedDraft()
+    await waitFor(() => expect(screen.getByLabelText('Watch Items JSON')).toBeInTheDocument())
+    fireEvent.change(screen.getByLabelText('Watch Items JSON'), {
+      target: { value: '{invalid json' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('watch_items JSON 格式无效')).toBeInTheDocument()
+    })
+    expect(api.updatePlan).not.toHaveBeenCalled()
+  })
+
   it('saves edited watch item reason from structured editor', async () => {
     vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
     vi.mocked(api.updatePlanDraft).mockResolvedValue(mockDraft)
@@ -540,9 +968,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByLabelText('watch-item-reason-0')).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('watch-item-reason-0'), {
@@ -573,12 +999,11 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByRole('button', { name: '新增条目' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '新增条目' }))
+    expect(screen.getByLabelText('观察对象类型')).toHaveValue('stock')
     fireEvent.change(screen.getByLabelText('watch-item-code-0'), {
       target: { value: '002594.SZ' },
     })
@@ -594,6 +1019,7 @@ describe('PlanWorkbench', () => {
       expect(api.updatePlan).toHaveBeenCalledWith('plan_test1', expect.objectContaining({
         watch_items: [
           expect.objectContaining({
+            subject_type: 'stock',
             subject_code: '002594.SZ',
             subject_name: '比亚迪',
             reason: '趋势观察',
@@ -632,9 +1058,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByLabelText('watch-item-move-up-1')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('watch-item-move-up-1'))
@@ -678,9 +1102,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByRole('button', { name: '新增检查项' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '新增检查项' }))
@@ -735,9 +1157,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByLabelText('fact-check-move-up-0-1')).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('fact-check-move-up-0-1'))
@@ -785,9 +1205,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByRole('button', { name: '新增判断项' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '新增判断项' }))
@@ -835,9 +1253,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByRole('button', { name: '新增检查项' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '新增检查项' }))
@@ -893,9 +1309,7 @@ describe('PlanWorkbench', () => {
 
     renderPage()
 
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
+    await confirmGeneratedDraft()
 
     await waitFor(() => expect(screen.getByRole('button', { name: '新增触发条件' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: '新增触发条件' }))
@@ -920,27 +1334,18 @@ describe('PlanWorkbench', () => {
     })
   })
 
-  it('shows validation error when watch_items json is invalid', async () => {
-    vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
-    vi.mocked(api.updatePlanDraft).mockResolvedValue(mockDraft)
-    vi.mocked(api.confirmPlan).mockResolvedValue(mockPlan)
-    vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
-
-    renderPage()
-
-    fireEvent.click(screen.getByText('生成草稿'))
-    await waitFor(() => expect(screen.getByRole('button', { name: '确认计划' })).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: '确认计划' }))
-
-    await waitFor(() => expect(screen.getByLabelText('Watch Items JSON')).toBeInTheDocument())
-    fireEvent.change(screen.getByLabelText('Watch Items JSON'), {
-      target: { value: '{invalid json' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
-
-    await waitFor(() => {
-      expect(screen.getByText('watch_items JSON 格式无效')).toBeInTheDocument()
-    })
+  it.each([
+    '{invalid', '{}', '[null]',
+    '[{"subject_type":{"key":"sector"}}]',
+    '[{"fact_checks":[null]}]',
+    '[{"judgement_checks":[42]}]',
+    '[{"trigger_conditions":[{"label":"原条件"}]}]',
+    '[{"invalidations":[{}]}]',
+  ])('protects unreadable saved watch items (%s)', async (source) => {
+    await openSavedPlan(source)
+    expect(screen.getByRole('alert')).toHaveTextContent('无法读取观察清单')
+    expect(screen.queryByRole('button', { name: '保存计划' })).not.toBeInTheDocument()
+    expect(screen.getByText('进入复盘 →')).toBeInTheDocument()
     expect(api.updatePlan).not.toHaveBeenCalled()
   })
 })

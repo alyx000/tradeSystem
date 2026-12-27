@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { localDateString } from '../lib/date'
 import type {
@@ -19,6 +19,8 @@ import type {
 
 type Step = 'draft' | 'confirm' | 'diagnose' | 'review'
 
+const planWriteKey = (date: string) => ['plan-write', date]
+
 const STEPS: { key: Step; label: string }[] = [
   { key: 'draft', label: '草稿' },
   { key: 'confirm', label: '确认计划' },
@@ -27,6 +29,12 @@ const STEPS: { key: Step; label: string }[] = [
 ]
 
 const BIAS_OPTIONS = ['主升', '震荡', '分歧', '退潮', '混沌']
+const SUBJECT_TYPE_OPTIONS = [
+  { value: 'stock', label: '个股' },
+  { value: 'sector', label: '板块' },
+  { value: 'market', label: '市场' },
+  { value: 'index', label: '指数' },
+]
 const FACT_CHECK_OPTIONS = [
   'price_above_ma5',
   'price_above_ma10',
@@ -110,9 +118,13 @@ const FACT_CHECK_META: Record<
   },
 }
 
+function factCheckMeta(type: string) {
+  return Object.hasOwn(FACT_CHECK_META, type) ? FACT_CHECK_META[type] : { defaultLabel: '', paramFields: [] }
+}
+
 function normalizeFactCheck(check: Partial<PlanFactCheck> | undefined, nextType?: string): PlanFactCheck {
   const type = nextType || check?.check_type || 'ret_1d_gte'
-  const meta = FACT_CHECK_META[type] || { defaultLabel: '', paramFields: [] }
+  const meta = factCheckMeta(type)
   const params: Record<string, string | number> = { ...(check?.params || {}) }
   for (const field of meta.paramFields) {
     if (!(field.key in params)) {
@@ -127,19 +139,63 @@ function normalizeFactCheck(check: Partial<PlanFactCheck> | undefined, nextType?
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isNumeric(value: unknown) {
+  if (typeof value === 'number') return Number.isFinite(value)
+  return typeof value === 'string' && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim()) &&
+    Number.isFinite(Number(value))
+}
+
+function invalidThreshold(check: PlanFactCheck) {
+  return factCheckMeta(check.check_type).paramFields.some(field =>
+    field.type === 'number' && check.params != null && Object.hasOwn(check.params, field.key) &&
+      !isNumeric(check.params[field.key])
+  )
+}
+
+function hasInvalidThreshold(items: PlanWatchItem[]) {
+  return items.some(item => item.fact_checks?.some(invalidThreshold))
+}
+
+// 高级编辑可直接粘贴 JSON。表单无法表示的条件不能当成空值或默认检查保存。
+function canEditWatchItem(item: unknown) {
+  if (!isRecord(item)) return false
+  const {
+    subject_type: type, fact_checks: facts = [], judgement_checks: judgements = [],
+    trigger_conditions: triggers = [], invalidations = [],
+  } = item
+  return [type, item.subject_code, item.subject_name, item.reason].every(value => value == null || typeof value === 'string') &&
+    (item.priority == null || isNumeric(item.priority)) &&
+    [triggers, invalidations].every(list => Array.isArray(list) && list.every(value => typeof value === 'string')) &&
+    Array.isArray(facts) && facts.every(check =>
+      isRecord(check) && typeof check.check_type === 'string' && check.check_type.length > 0 &&
+      (check.label == null || typeof check.label === 'string') &&
+      (check.priority == null || isNumeric(check.priority)) &&
+      (check.params == null || isRecord(check.params))
+    ) &&
+    Array.isArray(judgements) && judgements.every(check =>
+      typeof check === 'string' || (isRecord(check) && typeof check.label === 'string' &&
+        (check.notes == null || typeof check.notes === 'string'))
+    )
+}
+
 function normalizeWatchItems(items: PlanWatchItem[]): PlanWatchItem[] {
   return items.map((item, index) => ({
     ...item,
-    priority: Number(item?.priority || index + 1),
+    subject_type: item.subject_type || 'stock',
+    priority: item.priority || index + 1,
     fact_checks: (item?.fact_checks || []).map((check, checkIndex: number) => ({
       ...normalizeFactCheck(check),
-      priority: Number(check?.priority || checkIndex + 1),
+      priority: check.priority || checkIndex + 1,
     })),
     judgement_checks: (item?.judgement_checks || []).map((check) =>
-      typeof check === 'string' ? { label: check, notes: '' } : { label: check.label || '', notes: check.notes || '' }
+      typeof check === 'string' ? { label: check, notes: '' } : { ...check, label: check.label || '', notes: check.notes || '' }
     ),
-    trigger_conditions: (item?.trigger_conditions || []).map((condition) => String(condition ?? '')),
-    invalidations: (item?.invalidations || []).map((condition) => String(condition ?? '')),
+    trigger_conditions: item.trigger_conditions || [],
+    invalidations: item.invalidations || [],
   }))
 }
 
@@ -159,7 +215,7 @@ function FactCheckFields({
   check: PlanFactCheck
   onChange: (next: PlanFactCheck) => void
 }) {
-  const meta = FACT_CHECK_META[check.check_type] || { paramFields: [] }
+  const meta = factCheckMeta(check.check_type)
   if (meta.paramFields.length === 0) return null
 
   return (
@@ -174,12 +230,10 @@ function FactCheckFields({
               ...check,
               params: {
                 ...(check.params || {}),
-                [field.key]:
-                  field.type === 'number'
-                    ? e.target.value === ''
-                      ? ''
-                      : Number(e.target.value)
-                    : e.target.value,
+                // 键入 1.05 时需要保留 1. 和 1.0，直到数值转换不再改变输入。
+                [field.key]: field.type === 'number' && isNumeric(e.target.value) &&
+                  String(Number(e.target.value)) === e.target.value
+                  ? Number(e.target.value) : e.target.value,
               },
             })
           }
@@ -244,6 +298,7 @@ function DraftStep({
   const [error, setError] = useState<string | null>(null)
 
   const createMutation = useMutation({
+    mutationKey: planWriteKey(date),
     mutationFn: () =>
       api.createPlanDraft({
         trade_date: date,
@@ -324,24 +379,72 @@ function DraftStep({
   )
 }
 
+function formatList(value?: string) {
+  try {
+    return JSON.stringify(JSON.parse(value ?? '[]'), null, 2)
+  } catch {
+    return value ?? '[]'
+  }
+}
+
+function draftFields(draft: PlanDraftRecord) {
+  return {
+    summary: draft.summary ?? '',
+    watchItemsText: formatList(draft.watch_items_json),
+    factCandidatesText: formatList(draft.fact_check_candidates_json),
+    judgementCandidatesText: formatList(draft.judgement_check_candidates_json),
+  }
+}
+
+function parseList<T>(text: string, valid: (row: Record<string, unknown>) => boolean): T[] | null {
+  try {
+    const items: unknown = JSON.parse(text)
+    return Array.isArray(items) && items.every(item => isRecord(item) && valid(item)) ? items : null
+  } catch {
+    return null
+  }
+}
+
 function DraftView({
   draft,
+  step,
   onConfirm,
   onUpdated,
 }: {
   draft: PlanDraftRecord
+  step: Step
   onConfirm: (plan: PlanRecord) => void
-  onUpdated: (draft: PlanDraftRecord) => void
+  onUpdated: (draft: PlanDraftRecord) => Promise<void>
 }) {
   const [error, setError] = useState<string | null>(null)
-  const [summary, setSummary] = useState(draft.summary || '')
-  const initialWatchItems: PlanWatchItem[] = (() => {
-    try {
-      return JSON.parse(draft.watch_items_json || '[]') as PlanWatchItem[]
-    } catch {
-      return []
-    }
-  })()
+  const saved = useMemo(() => draftFields(draft), [draft])
+  const [form, setForm] = useState(saved)
+  const { summary, watchItemsText, factCandidatesText, judgementCandidatesText } = form
+  const dirty = summary !== saved.summary || watchItemsText !== saved.watchItemsText ||
+    factCandidatesText !== saved.factCandidatesText || judgementCandidatesText !== saved.judgementCandidatesText
+  const watchItems = useMemo(
+    () => parseList<PlanWatchItem>(watchItemsText, canEditWatchItem),
+    [watchItemsText],
+  )
+  const factCandidates = useMemo(
+    () => parseList<PlanFactCheck>(factCandidatesText, item =>
+      typeof item.check_type === 'string' && item.check_type.length > 0 &&
+      typeof item.label === 'string' && (item.params == null || isRecord(item.params))
+    ),
+    [factCandidatesText],
+  )
+  const judgementCandidates = useMemo(
+    () => parseList<PlanJudgementCheck>(judgementCandidatesText, item =>
+      typeof item.label === 'string' && (item.notes == null || typeof item.notes === 'string')
+    ),
+    [judgementCandidatesText],
+  )
+  const invalidList = !watchItems ? '观察清单'
+    : !factCandidates ? '候选客观检查项'
+    : !judgementCandidates ? '候选主观判断项' : null
+  const invalidNumber = hasInvalidThreshold(watchItems ?? []) || factCandidates?.some(invalidThreshold)
+  const legacyJudgements = watchItems?.some(item => item.judgement_checks?.some(check => typeof check === 'string'))
+
   const marketView: PlanMarketView = (() => {
     try {
       return JSON.parse(draft.market_view_json || '{}') as PlanMarketView
@@ -356,61 +459,20 @@ function DraftView({
       return {}
     }
   })()
-  const [watchItemsText, setWatchItemsText] = useState(() => {
-    try {
-      return JSON.stringify(initialWatchItems, null, 2)
-    } catch {
-      return draft.watch_items_json || '[]'
-    }
-  })
-  const initialFactCandidates: PlanFactCheck[] = (() => {
-    try {
-      return JSON.parse(draft.fact_check_candidates_json || '[]') as PlanFactCheck[]
-    } catch {
-      return []
-    }
-  })()
-  const [factCandidatesText, setFactCandidatesText] = useState(() => {
-    try {
-      return JSON.stringify(initialFactCandidates, null, 2)
-    } catch {
-      return draft.fact_check_candidates_json || '[]'
-    }
-  })
-  const initialJudgementCandidates: PlanJudgementCheck[] = (() => {
-    try {
-      return JSON.parse(draft.judgement_check_candidates_json || '[]') as PlanJudgementCheck[]
-    } catch {
-      return []
-    }
-  })()
-  const [judgementCandidatesText, setJudgementCandidatesText] = useState(() => {
-    try {
-      return JSON.stringify(initialJudgementCandidates, null, 2)
-    } catch {
-      return draft.judgement_check_candidates_json || '[]'
-    }
-  })
-  const [watchItems, setWatchItems] = useState<PlanWatchItem[]>(initialWatchItems)
-  const [factCandidates, setFactCandidates] = useState<PlanFactCheck[]>(initialFactCandidates)
-  const [judgementCandidates, setJudgementCandidates] = useState<PlanJudgementCheck[]>(initialJudgementCandidates)
-
-  function syncDraftWatchItems(nextItems: PlanWatchItem[]) {
-    setWatchItems(nextItems)
-    setWatchItemsText(JSON.stringify(nextItems, null, 2))
+  function syncDraftWatchItems(next: PlanWatchItem[]) {
+    setForm({ ...form, watchItemsText: JSON.stringify(next, null, 2) })
   }
 
-  function syncFactCandidates(nextItems: PlanFactCheck[]) {
-    setFactCandidates(nextItems)
-    setFactCandidatesText(JSON.stringify(nextItems, null, 2))
+  function syncFactCandidates(next: PlanFactCheck[]) {
+    setForm({ ...form, factCandidatesText: JSON.stringify(next, null, 2) })
   }
 
-  function syncJudgementCandidates(nextItems: PlanJudgementCheck[]) {
-    setJudgementCandidates(nextItems)
-    setJudgementCandidatesText(JSON.stringify(nextItems, null, 2))
+  function syncJudgementCandidates(next: PlanJudgementCheck[]) {
+    setForm({ ...form, judgementCandidatesText: JSON.stringify(next, null, 2) })
   }
 
   const confirmMutation = useMutation({
+    mutationKey: planWriteKey(draft.trade_date),
     mutationFn: () =>
       api.confirmPlan(draft.draft_id, {
         trade_date: draft.trade_date,
@@ -424,58 +486,37 @@ function DraftView({
   })
 
   const updateMutation = useMutation({
+    mutationKey: planWriteKey(draft.trade_date),
     mutationFn: () => {
-      let parsedWatchItems
-      let parsedFactCandidates
-      let parsedJudgementCandidates
-      try {
-        parsedWatchItems = JSON.parse(watchItemsText || '[]')
-      } catch {
-        throw new Error('draft watch_items JSON 格式无效')
-      }
-      try {
-        parsedFactCandidates = JSON.parse(factCandidatesText || '[]')
-      } catch {
-        throw new Error('draft fact_check_candidates JSON 格式无效')
-      }
-      try {
-        parsedJudgementCandidates = JSON.parse(judgementCandidatesText || '[]')
-      } catch {
-        throw new Error('draft judgement_check_candidates JSON 格式无效')
-      }
+      if (!watchItems || !factCandidates || !judgementCandidates || invalidNumber) throw new Error('请先修正草稿格式')
       return api.updatePlanDraft(draft.draft_id, {
         summary,
-        watch_items: parsedWatchItems,
-        fact_check_candidates: parsedFactCandidates,
-        judgement_check_candidates: parsedJudgementCandidates,
+        watch_items: watchItems.map(item => item.judgement_checks ? {
+          ...item,
+          judgement_checks: item.judgement_checks.map(check =>
+            typeof check === 'string' ? { label: check, notes: '' } : check
+          ),
+        } : item),
+        fact_check_candidates: factCandidates,
+        judgement_check_candidates: judgementCandidates,
         input_by: 'web',
       })
     },
     onSuccess: (nextDraft) => {
       setError(null)
-      try {
-        setWatchItems(JSON.parse(nextDraft.watch_items_json || '[]'))
-      } catch {
-        setWatchItems([])
-      }
-      try {
-        setFactCandidates(JSON.parse(nextDraft.fact_check_candidates_json || '[]'))
-      } catch {
-        setFactCandidates([])
-      }
-      try {
-        setJudgementCandidates(JSON.parse(nextDraft.judgement_check_candidates_json || '[]'))
-      } catch {
-        setJudgementCandidates([])
-      }
-      onUpdated(nextDraft)
+      setForm(draftFields(nextDraft))
+      return onUpdated(nextDraft)
     },
     onError: (e: Error) => setError(e.message),
   })
 
+  // 切换步骤时保留当前草稿的输入，只有换草稿才按 draft_id 重建编辑器。
+  if (step !== 'draft' && step !== 'confirm') return null
+  const busy = updateMutation.isPending || confirmMutation.isPending
+
   return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-semibold text-gray-800">草稿详情</h2>
+    <fieldset className="min-w-0 space-y-4" disabled={busy}>
+      <h2 className="text-lg font-semibold text-gray-800">{step === 'draft' ? '草稿详情' : '确认前核对'}</h2>
       <div className="bg-gray-50 rounded-lg p-4 space-y-2">
         <p className="text-sm">
           <span className="font-medium text-gray-600">标题：</span>
@@ -485,7 +526,8 @@ function DraftView({
           <label className="block text-sm font-medium text-gray-600 mb-1">摘要：</label>
           <textarea
             value={summary}
-            onChange={e => setSummary(e.target.value)}
+            aria-label="草稿摘要"
+            onChange={e => setForm({ ...form, summary: e.target.value })}
             rows={3}
             className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
@@ -503,24 +545,9 @@ function DraftView({
           <code className="text-xs bg-white px-1 py-0.5 rounded border">{draft.draft_id}</code>
         </p>
       </div>
-      {watchItems.length > 0 && (
-        <div>
-          <p className="text-sm font-medium text-gray-700 mb-2">观察清单（{watchItems.length} 项）</p>
-          <ul className="space-y-1">
-            {watchItems.map((item, i: number) => (
-              <li key={i} className="text-sm text-gray-700 bg-white border rounded px-3 py-2">
-                {item.subject_name || item.subject_code || `条目 ${i + 1}`}
-                {item.reason && (
-                  <span className="text-gray-500 ml-2">— {item.reason}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <div className="border rounded-lg bg-white p-3 space-y-3">
+      {watchItems && <div className="border rounded-lg bg-white p-3 space-y-3">
         <div className="flex items-center justify-between">
-          <p className="text-sm font-medium text-gray-700">草稿观察清单</p>
+          <p className="text-sm font-medium text-gray-700">草稿观察清单（{watchItems.length} 项）</p>
           <button
             type="button"
             onClick={() =>
@@ -586,8 +613,8 @@ function DraftView({
         {watchItems.length === 0 && (
           <p className="text-xs text-gray-400">暂无草稿观察项</p>
         )}
-      </div>
-      <div className="border rounded-lg bg-white p-3 space-y-3">
+      </div>}
+      {factCandidates && <div className="border rounded-lg bg-white p-3 space-y-3">
         <div className="flex items-center justify-between">
           <p className="text-sm font-medium text-gray-700">候选客观检查项</p>
           <button
@@ -603,7 +630,7 @@ function DraftView({
             新增候选项
           </button>
         </div>
-                {factCandidates.map((check, index: number) => (
+        {factCandidates.map((check, index: number) => (
           <div key={index} className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2 items-start">
             <select
               aria-label={`draft-fact-check-type-${index}`}
@@ -615,6 +642,9 @@ function DraftView({
               }}
               className="border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
+              {!FACT_CHECK_OPTIONS.includes(check.check_type) && (
+                <option value={check.check_type}>原有检查（{check.check_type}）</option>
+              )}
               {FACT_CHECK_OPTIONS.map(opt => (
                 <option key={opt} value={opt}>
                   {opt}
@@ -653,8 +683,8 @@ function DraftView({
         {factCandidates.length === 0 && (
           <p className="text-xs text-gray-400">暂无候选客观检查项</p>
         )}
-      </div>
-      <div className="border rounded-lg bg-white p-3 space-y-3">
+      </div>}
+      {judgementCandidates && <div className="border rounded-lg bg-white p-3 space-y-3">
         <div className="flex items-center justify-between">
           <p className="text-sm font-medium text-gray-700">候选主观判断项</p>
           <button
@@ -723,7 +753,7 @@ function DraftView({
         {judgementCandidates.length === 0 && (
           <p className="text-xs text-gray-400">暂无候选主观判断项</p>
         )}
-      </div>
+      </div>}
       <details className="border rounded-lg bg-gray-50 p-3">
         <summary className="cursor-pointer text-sm font-medium text-gray-700">
           高级 JSON 编辑
@@ -734,7 +764,7 @@ function DraftView({
             <textarea
               aria-label="Draft Watch Items JSON"
               value={watchItemsText}
-              onChange={e => setWatchItemsText(e.target.value)}
+              onChange={e => setForm({ ...form, watchItemsText: e.target.value })}
               rows={8}
               className="w-full border border-gray-300 rounded-md px-3 py-2 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
@@ -744,7 +774,7 @@ function DraftView({
             <textarea
               aria-label="Fact Check Candidates JSON"
               value={factCandidatesText}
-              onChange={e => setFactCandidatesText(e.target.value)}
+              onChange={e => setForm({ ...form, factCandidatesText: e.target.value })}
               rows={6}
               className="w-full border border-gray-300 rounded-md px-3 py-2 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
@@ -754,31 +784,48 @@ function DraftView({
             <textarea
               aria-label="Judgement Check Candidates JSON"
               value={judgementCandidatesText}
-              onChange={e => setJudgementCandidatesText(e.target.value)}
+              onChange={e => setForm({ ...form, judgementCandidatesText: e.target.value })}
               rows={6}
               className="w-full border border-gray-300 rounded-md px-3 py-2 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
         </div>
       </details>
+      {invalidList ? (
+        <p role="alert" className="text-red-600 text-sm">请在「高级 JSON 编辑」中修正{invalidList}的格式。</p>
+      ) : invalidNumber ? (
+        <p role="alert" className="text-red-600 text-sm">请将客观检查的阈值填写为有效数字。</p>
+      ) : legacyJudgements ? (
+        <p role="status" className="text-amber-700 text-sm">旧版主观判断是纯文本。请手动保存草稿，原文将保留为判断项标题，再核对确认。</p>
+      ) : dirty ? (
+        <p role="status" className="text-amber-700 text-sm">有未保存的修改，请先手动保存草稿。</p>
+      ) : (
+        <p className="text-sm text-gray-600">
+          {step === 'draft'
+            ? '草稿已保存。请进入下方「2. 确认计划」核对。'
+            : `确认后将生成 ${draft.trade_date} 的正式计划。同日已有的已确认计划将退回草稿状态。`}
+        </p>
+      )}
       {error && <p className="text-red-600 text-sm">{error}</p>}
       <div className="flex gap-2">
         <button
           onClick={() => updateMutation.mutate()}
-          disabled={updateMutation.isPending}
+          disabled={busy || !!invalidList || invalidNumber}
           className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:border-gray-400 disabled:opacity-50"
         >
           {updateMutation.isPending ? '保存中...' : '保存草稿'}
         </button>
-        <button
-          onClick={() => confirmMutation.mutate()}
-          disabled={confirmMutation.isPending}
-          className="px-4 py-2 bg-green-600 text-white rounded-md text-sm font-medium hover:bg-green-700 disabled:opacity-50"
-        >
-          {confirmMutation.isPending ? '确认中...' : '确认计划'}
-        </button>
+        {step === 'confirm' && (
+          <button
+            onClick={() => confirmMutation.mutate()}
+            disabled={busy || dirty || !!invalidList || invalidNumber || legacyJudgements}
+            className="px-4 py-2 bg-green-600 text-white rounded-md text-sm font-medium hover:bg-green-700 disabled:opacity-50"
+          >
+            {confirmMutation.isPending ? '确认中...' : '确认计划'}
+          </button>
+        )}
       </div>
-    </div>
+    </fieldset>
   )
 }
 
@@ -787,57 +834,47 @@ function PlanEditor({
   onUpdated,
 }: {
   plan: PlanRecord
-  onUpdated: (plan: PlanRecord) => void
+  onUpdated: (plan: PlanRecord) => Promise<void>
 }) {
-  const initialWatchItems = normalizeWatchItems((() => {
-    try {
-      return JSON.parse(plan.watch_items_json || '[]')
-    } catch {
-      return []
-    }
-  })())
   const [title, setTitle] = useState(plan.title || '')
   const [marketBias, setMarketBias] = useState(plan.market_bias || '混沌')
-  const [watchItems, setWatchItems] = useState<PlanWatchItem[]>(initialWatchItems)
-  const [watchItemsText, setWatchItemsText] = useState(() => {
-    try {
-      return JSON.stringify(initialWatchItems, null, 2)
-    } catch {
-      return plan.watch_items_json || '[]'
-    }
-  })
+  const [initialText] = useState(() => formatList(plan.watch_items_json))
+  const [watchItemsText, setWatchItemsText] = useState(initialText)
+  const items = useMemo(
+    () => parseList<PlanWatchItem>(watchItemsText, canEditWatchItem),
+    [watchItemsText],
+  )
   const [error, setError] = useState<string | null>(null)
 
   function syncWatchItems(nextItems: PlanWatchItem[]) {
-    const normalized = normalizeWatchItems(nextItems)
-    setWatchItems(normalized)
-    setWatchItemsText(JSON.stringify(normalized, null, 2))
+    setWatchItemsText(JSON.stringify(normalizeWatchItems(nextItems), null, 2))
   }
 
   const updateMutation = useMutation({
-    mutationFn: () => {
-      let watchItems
-      try {
-        watchItems = JSON.parse(watchItemsText || '[]')
-      } catch {
-        throw new Error('watch_items JSON 格式无效')
-      }
-      return api.updatePlan(plan.plan_id, {
+    mutationKey: planWriteKey(plan.trade_date),
+    mutationFn: (items: PlanWatchItem[]) =>
+      api.updatePlan(plan.plan_id, {
         title,
         market_bias: marketBias,
-        watch_items: watchItems,
+        watch_items: items,
         input_by: 'web',
-      })
-    },
+      }),
     onSuccess: (nextPlan) => {
       setError(null)
-      onUpdated(nextPlan)
+      setWatchItemsText(formatList(nextPlan.watch_items_json))
+      return onUpdated(nextPlan)
     },
     onError: (e: Error) => setError(e.message),
   })
 
+  if (!items && watchItemsText === initialText) {
+    return <p role="alert" className="text-sm text-red-600">无法读取观察清单，已停用本次编辑，原计划保持不变。</p>
+  }
+
+  const watchItems = items ? normalizeWatchItems(items) : []
+  const invalidNumber = items && hasInvalidThreshold(items)
   return (
-    <div className="bg-gray-50 rounded-lg p-4 space-y-3">
+    <fieldset disabled={updateMutation.isPending} className="min-w-0 bg-gray-50 rounded-lg p-4 space-y-3">
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">计划标题</label>
         <input
@@ -860,9 +897,9 @@ function PlanEditor({
           ))}
         </select>
       </div>
-      <div>
+      <div hidden={!items}>
         <div className="flex items-center justify-between mb-2">
-          <label className="block text-sm font-medium text-gray-700">Watch Items</label>
+          <h3 className="text-sm font-medium text-gray-700">观察清单</h3>
           <button
             type="button"
             onClick={() =>
@@ -888,7 +925,7 @@ function PlanEditor({
         </div>
         <div className="space-y-3">
           {watchItems.length === 0 && (
-            <p className="text-xs text-gray-500">暂无 watch item，可新增后再细化。</p>
+            <p className="text-xs text-gray-500">暂无观察对象，可新增条目。</p>
           )}
           {watchItems.map((item, index: number) => (
             <div key={index} className="border border-gray-200 rounded-lg bg-white p-3 space-y-2">
@@ -940,7 +977,26 @@ function PlanEditor({
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 md:grid-cols-3 md:items-end gap-2">
+                <label className="flex min-w-0 flex-col gap-1 text-xs text-gray-600">
+                  观察对象类型
+                  <select
+                    value={item.subject_type}
+                    onChange={e => {
+                      const next = [...watchItems]
+                      next[index] = { ...item, subject_type: e.target.value }
+                      syncWatchItems(next)
+                    }}
+                    className="min-w-0 border border-gray-300 rounded-md px-3 py-2 text-sm text-gray-800 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {item.subject_type && !SUBJECT_TYPE_OPTIONS.some(option => option.value === item.subject_type) && (
+                      <option value={item.subject_type}>原有类型（{item.subject_type}）</option>
+                    )}
+                    {SUBJECT_TYPE_OPTIONS.map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
                 <input
                   aria-label={`watch-item-code-${index}`}
                   value={item.subject_code || ''}
@@ -1017,6 +1073,9 @@ function PlanEditor({
                       }}
                       className="border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
+                      {!FACT_CHECK_OPTIONS.includes(check.check_type) && (
+                        <option value={check.check_type}>原有检查（{check.check_type}）</option>
+                      )}
                       {FACT_CHECK_OPTIONS.map(opt => (
                         <option key={opt} value={opt}>
                           {opt}
@@ -1324,25 +1383,28 @@ function PlanEditor({
           </p>
         </div>
       </details>
+      {!items && <p role="alert" className="text-red-600 text-sm">watch_items JSON 格式无效</p>}
+      {invalidNumber && <p role="alert" className="text-red-600 text-sm">请将客观检查的阈值填写为有效数字。</p>}
       {error && <p className="text-red-600 text-sm">{error}</p>}
       <button
-        onClick={() => updateMutation.mutate()}
-        disabled={updateMutation.isPending}
+        onClick={() => items && updateMutation.mutate(items)}
+        disabled={updateMutation.isPending || !items || !!invalidNumber}
         className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:border-gray-400 disabled:opacity-50"
       >
         {updateMutation.isPending ? '保存中...' : '保存计划'}
       </button>
-    </div>
+    </fieldset>
   )
 }
 
 function DiagnoseView({ plan }: { plan: PlanRecord }) {
-  const { data: diagnostics, isLoading } = useQuery({
+  const { data: diagnostics, isFetching, isError } = useQuery({
     queryKey: ['plan-diagnostics', plan.plan_id],
     queryFn: () => api.getPlanDiagnostics(plan.plan_id),
   })
 
-  if (isLoading) return <p className="text-sm text-gray-500">诊断加载中...</p>
+  if (isFetching) return <p className="text-sm text-gray-500">诊断加载中...</p>
+  if (isError) return <p role="alert">诊断查询失败，请稍后重试。</p>
   if (!diagnostics) return <p className="text-sm text-gray-500">无诊断数据</p>
 
   const items: PlanDiagnosticsItem[] = diagnostics.items_json || []
@@ -1457,13 +1519,14 @@ function ReviewStep({
   onReviewed,
 }: {
   plan: PlanRecord
-  onReviewed: (review: PlanReviewRecord) => void
+  onReviewed: (review: PlanReviewRecord) => Promise<void>
 }) {
   const [summary, setSummary] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
 
   const reviewMutation = useMutation({
+    mutationKey: planWriteKey(plan.trade_date),
     mutationFn: () =>
       api.reviewPlan(plan.plan_id, {
         trade_date: plan.trade_date,
@@ -1473,7 +1536,7 @@ function ReviewStep({
     onSuccess: (review) => {
       setError(null)
       setDone(true)
-      onReviewed(review)
+      return onReviewed(review)
     },
     onError: (e: Error) => setError(e.message),
   })
@@ -1601,12 +1664,14 @@ function ObservationEditor({
 function RecentObjectsPanel({
   date,
   enabled,
+  selectionLocked,
   onSelectDraft,
   onSelectPlan,
   onObservationUpdated,
 }: {
   date: string
   enabled: boolean
+  selectionLocked: boolean
   onSelectDraft: (draft: PlanDraftRecord) => void
   onSelectPlan: (plan: PlanRecord) => void
   onObservationUpdated: (observation: PlanObservationRecord) => void
@@ -1666,6 +1731,7 @@ function RecentObjectsPanel({
           {(drafts || []).map((item) => (
             <button
               key={item.draft_id}
+              disabled={selectionLocked}
               onClick={() => onSelectDraft(item)}
               className="w-full text-left text-xs bg-white border rounded px-3 py-2 hover:border-blue-400 hover:bg-blue-50"
             >
@@ -1683,6 +1749,7 @@ function RecentObjectsPanel({
           {(plans || []).map((item) => (
             <button
               key={item.plan_id}
+              disabled={selectionLocked}
               onClick={() => onSelectPlan(item)}
               className="w-full text-left text-xs bg-white border rounded px-3 py-2 hover:border-green-400 hover:bg-green-50"
             >
@@ -1698,10 +1765,14 @@ function RecentObjectsPanel({
 
 export default function PlanWorkbench() {
   const { date } = useParams<{ date: string }>()
+  const activeDate = date || localDateString()
+  return <PlanWorkbenchDay key={activeDate} activeDate={activeDate} />
+}
+
+function PlanWorkbenchDay({ activeDate }: { activeDate: string }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const today = localDateString()
-  const activeDate = date || today
+  const writePending = useIsMutating({ mutationKey: planWriteKey(activeDate) }) > 0
 
   const [step, setStep] = useState<Step>('draft')
   const [draft, setDraft] = useState<PlanDraftRecord | null>(null)
@@ -1737,21 +1808,41 @@ export default function PlanWorkbench() {
     queryClient.invalidateQueries({ queryKey: ['plan-drafts', activeDate] })
   }
 
+  // 先取消可能迟到的旧列表请求，再以保存回执更新当前表单与最近列表。
+  async function handleDraftUpdated(updated: PlanDraftRecord) {
+    const queryKey = ['plan-drafts', updated.trade_date]
+    await queryClient.cancelQueries({ queryKey, exact: true })
+    setDraft(current => current?.draft_id === updated.draft_id ? updated : current)
+    queryClient.setQueryData<PlanDraftRecord[]>(queryKey, (rows = []) =>
+      [updated, ...rows.filter(item => item.draft_id !== updated.draft_id)].slice(0, 8)
+    )
+  }
+
   function handleConfirmed(p: PlanRecord) {
     setPlan(p)
     setStep('diagnose')
     queryClient.invalidateQueries({ queryKey: ['plans', activeDate] })
   }
 
-  function handleReviewed() {
-    // 计划已复盘，留在 review 步骤展示完成提示
+  async function handlePlanUpdated(updated: PlanRecord) {
+    const queryKey = ['plans', updated.trade_date]
+    await queryClient.cancelQueries({ queryKey, exact: true })
+    setPlan(current => current?.plan_id === updated.plan_id ? updated : current)
+    queryClient.setQueryData<PlanRecord[]>(queryKey, (rows = []) =>
+      [updated, ...rows.filter(item => item.plan_id !== updated.plan_id)].slice(0, 8)
+    )
+    const diagnosis = { queryKey: ['plan-diagnostics', updated.plan_id], exact: true }
+    await queryClient.cancelQueries(diagnosis)
+    await queryClient.invalidateQueries(diagnosis)
   }
 
-  function goToDate(d: string) {
-    navigate(`/plans/${d}`)
-    setDraft(null)
-    setPlan(null)
-    setStep('draft')
+  async function handleReviewed(review: PlanReviewRecord) {
+    const queryKey = ['plans', activeDate]
+    await queryClient.cancelQueries({ queryKey, exact: true })
+    const markReviewed = (item: PlanRecord) =>
+      item.plan_id === review.plan_id ? { ...item, status: 'reviewed' } : item
+    setPlan(current => current && markReviewed(current))
+    queryClient.setQueryData<PlanRecord[]>(queryKey, rows => rows?.map(markReviewed))
   }
 
   return (
@@ -1762,8 +1853,12 @@ export default function PlanWorkbench() {
           <label className="text-sm text-gray-600">交易日：</label>
           <input
             type="date"
+            aria-label="交易日"
+            disabled={writePending}
             value={activeDate}
-            onChange={e => goToDate(e.target.value)}
+            onChange={e => {
+              if (!writePending && e.target.value) navigate(`/plans/${e.target.value}`)
+            }}
             className="border border-gray-300 rounded-md px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>
@@ -1772,36 +1867,17 @@ export default function PlanWorkbench() {
       <StepIndicator current={step} planId={plan?.plan_id} />
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-6">
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
+        <fieldset disabled={writePending} className="min-w-0 bg-white rounded-lg border border-gray-200 p-6">
           {step === 'draft' && !draft && (
             <DraftStep date={activeDate} onDraftCreated={handleDraftCreated} />
           )}
-          {step === 'draft' && draft && (
-            <div className="space-y-4">
-              <DraftView
-                key={draft.draft_id}
-                draft={draft}
-                onUpdated={setDraft}
-                onConfirm={(p) => {
-                  handleConfirmed(p)
-                }}
-              />
-              <button
-                onClick={() => setStep('confirm')}
-                className="text-sm text-blue-600 hover:underline"
-              >
-                重新查看草稿 →
-              </button>
-            </div>
-          )}
-          {step === 'confirm' && draft && (
+          {draft && (
             <DraftView
               key={draft.draft_id}
               draft={draft}
-              onUpdated={setDraft}
-              onConfirm={(p) => {
-                handleConfirmed(p)
-              }}
+              step={step}
+              onUpdated={handleDraftUpdated}
+              onConfirm={handleConfirmed}
             />
           )}
           {step === 'confirm' && !draft && (
@@ -1811,7 +1887,7 @@ export default function PlanWorkbench() {
           )}
           {step === 'diagnose' && plan && (
             <div className="space-y-4">
-              <PlanEditor key={plan.plan_id} plan={plan} onUpdated={setPlan} />
+              <PlanEditor key={plan.plan_id} plan={plan} onUpdated={handlePlanUpdated} />
               <DiagnoseView plan={plan} />
               <button
                 onClick={() => setStep('review')}
@@ -1826,19 +1902,20 @@ export default function PlanWorkbench() {
           )}
           {step === 'review' && plan && (
             <div className="space-y-4">
-              <PlanEditor key={plan.plan_id} plan={plan} onUpdated={setPlan} />
-              <ReviewStep plan={plan} onReviewed={handleReviewed} />
+              <PlanEditor key={plan.plan_id} plan={plan} onUpdated={handlePlanUpdated} />
+              <ReviewStep key={`review-${plan.plan_id}`} plan={plan} onReviewed={handleReviewed} />
             </div>
           )}
           {step === 'review' && !plan && (
             <p className="text-sm text-gray-500">请先确认计划后再提交复盘。</p>
           )}
-        </div>
+        </fieldset>
 
         <div ref={sidebarRef}>
           <RecentObjectsPanel
             date={activeDate}
             enabled={loadSidebar}
+            selectionLocked={writePending}
             onObservationUpdated={() => {
               queryClient.invalidateQueries({ queryKey: ['plan-observations', activeDate] })
             }}
@@ -1867,7 +1944,7 @@ export default function PlanWorkbench() {
             <button
               key={s.key}
               onClick={() => canGo && setStep(s.key)}
-              disabled={!canGo}
+              disabled={!canGo || writePending}
               className={`text-xs px-3 py-1 rounded border transition-colors ${
                 step === s.key
                   ? 'border-blue-500 text-blue-600 bg-blue-50'
