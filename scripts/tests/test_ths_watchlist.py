@@ -505,3 +505,83 @@ def test_emotion_calendar_open_days_only():
     rows.pop()
     with pytest.raises(ValueError):
         anchors(pro, day, now)
+
+
+@pytest.mark.parametrize("outcome", ["ok", "timeout", "no_session", "bad_session", "unknown", "unusable"])
+def test_qr_login_isolated_and_verified(tmp_path, monkeypatch, outcome):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "PROFILE", tmp_path)
+    old = tmp_path / "account.session"
+    old.write_text("old")
+    old.chmod(0o600)
+
+    def scan():
+        assert Path.cwd().parent == tmp_path
+        session = Path("account.session")
+        assert not session.exists()
+        if outcome in ("timeout", "unknown"):
+            cause = RuntimeError("private-value")
+            cause.code = "timeout" if outcome == "timeout" else "private-value"
+            raise RuntimeError("private-value") from cause
+        if outcome != "no_session":
+            session.write_text("new")
+            session.chmod(0o644 if outcome == "bad_session" else 0o600)
+        return True
+
+    def verify():
+        assert old.read_text() == "old"
+        assert Path("account.session").read_text() == "new"
+        if outcome == "unusable":
+            raise cli.WatchlistError("会话无法复用")
+
+    monkeypatch.setattr(cli, "verify_session", verify)
+    if outcome == "ok":
+        cli.fresh_login(SimpleNamespace(auth_qrcode=scan))
+    else:
+        with pytest.raises(cli.WatchlistError) as exc:
+            cli.fresh_login(SimpleNamespace(auth_qrcode=scan))
+        assert "private-value" not in str(exc.value)
+        if outcome == "timeout":
+            assert "超时" in str(exc.value)
+    assert Path.cwd() == tmp_path
+    assert old.read_text() == ("new" if outcome == "ok" else "old")
+    assert list(tmp_path.iterdir()) == [old]
+
+
+def test_refuse_login_without_terminal(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setitem(cli.sys.modules, "thsdk", SimpleNamespace(_temporary_accounts=None))
+    with pytest.raises(cli.WatchlistError, match="本地终端"):
+        cli.with_account(args("login", "--input-by", "USER"))
+
+
+@pytest.mark.parametrize("case", ["ok", "guest", "denied", "timeout", "early_exit", "exit_marker"])
+def test_session_probe_rejects_guest_errors_and_timeouts(case, monkeypatch):
+    def fake_run(command, **kw):
+        assert command[:3] == [cli.sys.executable, "-I", "-c"]
+        assert kw["stdin"] == kw["stdout"] == kw["stderr"] == cli.subprocess.DEVNULL
+        assert set(kw["env"]) == {"PATH", "TMPDIR"}
+        if case == "timeout":
+            raise cli.subprocess.TimeoutExpired(command, kw["timeout"])
+        temporary = SimpleNamespace(acquire_temporary_account=lambda: pytest.fail("禁止游客回退"))
+
+        def auth():
+            if case in ("early_exit", "exit_marker"):
+                raise SystemExit(0 if case == "early_exit" else 42)
+            if case == "guest":
+                return temporary.acquire_temporary_account()
+            return case == "ok"
+
+        monkeypatch.setitem(cli.sys.modules, "thsdk", SimpleNamespace(
+            auth=auth, _temporary_accounts=temporary,
+        ))
+        with pytest.raises(SystemExit) as stopped:
+            exec(command[3], {})
+        return SimpleNamespace(returncode=stopped.value.code)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    if case == "ok":
+        cli.verify_session()
+    else:
+        with pytest.raises(cli.WatchlistError, match="原会话未替换"):
+            cli.verify_session()

@@ -246,6 +246,7 @@ scripts/project-python scripts/tools/ths_watchlist.py login --input-by USER
 scripts/project-python scripts/tools/ths_watchlist.py list --json
 ```
 
+- 请本人在本机交互终端运行 `login`。程序检查标准输入和输出是否连接终端。新会话先写入独立临时目录，通过独立进程复验后才替换原会话。扫码、权限检查或复验失败时保留原会话。
 - `remove-from-group --group-id ID --code THSCODE --input-by USER`：预览从指定分组移出证券。
 - `remove-global --code THSCODE --input-by USER`：预览从全局自选删除证券（移出分组与全局删除相互独立）。
 - 核对预览后，用相同参数加 `--confirm` 和预览返回的确认值执行；CLI 写后自动回读状态。

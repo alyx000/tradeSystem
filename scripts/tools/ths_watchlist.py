@@ -15,6 +15,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -460,6 +461,71 @@ def require_scan():
     raise WatchlistError("会话已失效，请在本地终端重新运行 login")
 
 
+def verify_session():
+    # 单独进程验证磁盘会话。当前进程已认证，直接调用 auth 会命中内存状态。
+    probe = """
+import sys
+def stop():
+    sys.exit(3)
+try:
+    import thsdk
+    from thsdk import _temporary_accounts
+    _temporary_accounts.acquire_temporary_account = stop
+    verified = bool(thsdk.auth())
+except SystemExit:
+    sys.exit(3)
+# 普通退出 0 也可能是 SDK 中途退出。仅在明确复验成功后发送约定状态。
+sys.exit(42 if verified else 3)
+"""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", probe], timeout=70, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": "/tmp"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise WatchlistError("新会话复验未完成，原会话未替换") from None
+    if result.returncode != 42:
+        raise WatchlistError("新会话无法在独立进程复用，原会话未替换")
+
+
+def fresh_login(sdk):
+    # 显式 login 从空目录开始，避免旧会话干扰扫码。只在复验成功后原子替换。
+    with tempfile.TemporaryDirectory(dir=PROFILE) as staging:
+        os.chdir(staging)
+        try:
+            try:
+                ok = sdk.auth_qrcode()
+            except Exception as exc:
+                # APIError 及其上下文可能含有登录链接或账号，只返回固定文案。
+                cause = exc.__cause__ or exc
+                code = getattr(cause, "code", None)
+                message = str(cause).lower()
+                if code in ("timeout", "deadline_exceeded") or any(
+                        k in message for k in ("超时", "timed out", "timeout", "deadline exceeded")):
+                    reason = "认证超时"
+                elif code == "rate_limited":
+                    reason = "请求过于频繁，请稍后再试"
+                elif any(k in message for k in ("dial tcp", "connection", "network", "no such host", "tls handshake")):
+                    reason = "认证服务连接失败"
+                elif any(k in message for k in ("expired", "过期", "失效")):
+                    reason = "二维码或授权已过期"
+                elif any(k in message for k in ("cancel", "取消", "拒绝")):
+                    reason = "授权取消或被拒绝"
+                else:
+                    reason = "认证未完成，未取得可用会话"
+                raise WatchlistError(f"同花顺扫码失败（{reason}），原会话未替换") from None
+            session = Path("account.session")
+            if not ok or not session_exists(session) or not session.stat().st_size:
+                raise WatchlistError("扫码未生成可复用会话")
+            verify_session()
+            if not session_exists(session) or not session.stat().st_size:
+                raise WatchlistError("新会话复验后不可用")
+            session.replace(PROFILE / "account.session")
+        finally:
+            os.chdir(PROFILE)
+
+
 def with_account(args):
     import thsdk
     from thsdk import _temporary_accounts
@@ -477,8 +543,7 @@ def with_account(args):
         session = Path("account.session")
         exists = session_exists(session)
         if args.command == "login":
-            if not thsdk.auth_qrcode() or not session_exists(session):
-                raise WatchlistError("扫码未生成可复用会话")
+            fresh_login(thsdk)
             return {"status": "logged_in", "input_by": args.input_by}
         if not exists:
             raise WatchlistError("没有同花顺账号会话，请先运行 login")
