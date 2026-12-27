@@ -55,13 +55,14 @@ def test_installed_contract(family, expected):
     ("monthly-pattern-monitor", "2026-12-25T19:25+08:00", None),
     ("monthly-pattern-monitor", "2026-12-26T19:10+08:00", None),
 ])
-def test_dispatch(tmp_path, family, stamp, mode):
+def test_dispatch(tmp_path, family, stamp, mode, monkeypatch):
     deploy = tmp_path / "deploy/launchd"
     deploy.mkdir(parents=True)
     runner = deploy / (family + "-runner.sh")
     runner.write_text('#!/bin/sh\necho "$# $* $TZ" >> called\nexit 12\n')
     runner.chmod(0o700)
     now = datetime.fromisoformat(stamp)
+    monkeypatch.setattr(slot, "local_now", lambda: now)
     assert slot.run(tmp_path, family, now) == (0 if mode is None else 12)
     assert slot.run(tmp_path, family, now) == 0
     if mode is None:
@@ -73,7 +74,7 @@ def test_dispatch(tmp_path, family, stamp, mode):
         ]
 
 
-def test_distinct_windows_on_same_sunday(tmp_path):
+def test_distinct_windows_on_same_sunday(tmp_path, monkeypatch):
     deploy = tmp_path / "deploy/launchd"
     deploy.mkdir(parents=True)
     runner = deploy / "cognition-digest-runner.sh"
@@ -81,6 +82,7 @@ def test_distinct_windows_on_same_sunday(tmp_path):
     runner.chmod(0o700)
     for hour in (9, 20, 20):
         now = datetime.fromisoformat(f"2026-11-01T{hour:02}:00+08:00")
+        monkeypatch.setattr(slot, "local_now", lambda fixed=now: fixed)
         assert slot.run(tmp_path, "cognition-digest", now) == 0
     assert (tmp_path / "called").read_text().splitlines() == ["monthly", "weekly"]
 
@@ -95,9 +97,76 @@ def test_mismatched_host_clock_never_claims(tmp_path, family, local):
     assert not (tmp_path / "data").exists()
 
 
-def test_start_failure_is_auditable(tmp_path):
+def test_start_failure_is_auditable(tmp_path, monkeypatch):
     now = datetime.fromisoformat("2026-12-25T07:10+08:00")
+    monkeypatch.setattr(slot, "local_now", lambda: now)
     with pytest.raises(FileNotFoundError):
         slot.run(tmp_path, "recommend", now)
     log = tmp_path / "data/runs/report-slots/recommend/2026-12-25-daily.log"
     assert "runner failed to start" in log.read_text()
+
+
+@pytest.mark.parametrize("family,before,after,mode", [
+    ("recommend", "2026-12-25T07:24:59+08:00", "2026-12-25T07:25:00+08:00", "daily"),
+    ("recommend", "2026-12-27T20:01+08:00", "2026-12-27T20:16+08:00", "weekly"),
+    ("cognition-digest", "2026-11-01T09:01+08:00", "2026-11-01T20:00+08:00", "monthly"),
+    ("cognition-digest", "2026-12-01T18:31+08:00", "2026-12-01T18:45+08:00", "recent3d"),
+    ("monthly-pattern-monitor", "2026-12-24T19:10+08:00", "2026-12-25T19:10+08:00", "monitor"),
+    ("recommend", "2026-12-25T07:10+08:00", "2026-12-24T23:11+00:00", "daily"),
+])
+def test_recheck_after_claim_rejects_stale_dispatch(tmp_path, monkeypatch, family, before, after, mode):
+    instant = datetime.fromisoformat(before)
+    current = instant
+    original = Path.open
+    claim = tmp_path / "data/runs/report-slots" / family / f"{instant.date()}-{mode}.log"
+
+    def delayed_open(path, *args, **kwargs):
+        nonlocal current
+        stream = original(path, *args, **kwargs)
+        if path == claim:
+            current = datetime.fromisoformat(after)
+        return stream
+
+    monkeypatch.setattr(Path, "open", delayed_open)
+    monkeypatch.setattr(slot, "local_now", lambda: current)
+    monkeypatch.setattr(slot.subprocess, "run", lambda *a, **kw: pytest.fail("启动了已过窗的业务"))
+    assert slot.run(tmp_path, family, instant) == 2
+    first = claim.read_text()
+    assert first.strip().endswith(" expired before start") and " starting" not in first
+    current = instant
+    assert slot.run(tmp_path, family, instant) == 0
+    assert claim.read_text() == first
+    assert list(claim.parent.iterdir()) == [claim]
+
+
+def test_window_closes_while_start_log_is_flushed(tmp_path, monkeypatch):
+    before = datetime.fromisoformat("2026-12-25T07:24:59+08:00")
+    after = datetime.fromisoformat("2026-12-25T07:25:00+08:00")
+    claim = tmp_path / "data/runs/report-slots/recommend/2026-12-25-daily.log"
+
+    def clock():
+        return after if claim.is_file() and claim.stat().st_size else before
+
+    monkeypatch.setattr(slot, "local_now", clock)
+    monkeypatch.setattr(slot.subprocess, "run", lambda *a, **kw: pytest.fail("写完启动记录后已过窗"))
+    assert slot.run(tmp_path, "recommend", before) == 2
+    assert claim.read_text().splitlines()[-1].startswith("runner failed to start ")
+
+
+def test_delayed_within_window_records_actual_start_and_exit(tmp_path, monkeypatch):
+    before = datetime.fromisoformat("2026-12-25T07:10:00+08:00")
+    after = datetime.fromisoformat("2026-12-25T07:24:59+08:00")
+    monkeypatch.setattr(slot, "local_now", lambda: after)
+    calls = []
+
+    def runner(args, cwd, env):
+        calls.append((args[-1], env["TRADE_METER_ID"]))
+        return slot.subprocess.CompletedProcess(args, 7)
+
+    monkeypatch.setattr(slot.subprocess, "run", runner)
+    assert slot.run(tmp_path, "recommend", before) == 7
+    assert slot.run(tmp_path, "recommend", after) == 0
+    assert calls == [("daily", "2026-12-25.recommend")]
+    lines = next(tmp_path.rglob("*.log")).read_text().splitlines()
+    assert lines[0] == f"[{after.isoformat()}] recommend daily starting"
+    assert lines[-1].endswith(" recommend daily exit 7")
