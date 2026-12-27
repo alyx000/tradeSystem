@@ -22,12 +22,14 @@ from contextlib import closing, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 DB_PATH = REPO_ROOT / "data" / "trade.db"
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def _load_env() -> None:
@@ -544,6 +546,307 @@ def _check_ath_and_business(pro, td_ymd: str, codes: list[str], name_map: dict[s
             print(f"  stock_company batch err: {e}")
 
 
+def _fmt_macro_val(v: float | None, *, digits: int = 2, suffix: str = "", signed: bool = False) -> str:
+    if v is None or isinstance(v, bool):
+        return "—"
+    try:
+        num = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    if num != num or num in (float("inf"), float("-inf")):
+        return "—"
+    return f"{num:{'+' if signed else ''}.{digits}f}{suffix}"
+
+
+def _fmt_macro_pctile(block: dict[str, Any] | None) -> str:
+    if not isinstance(block, dict) or not block.get("available"):
+        if isinstance(block, dict) and block.get("reason") == "zero_variance":
+            return "零波动"
+        return "样本不足"
+    return _fmt_macro_val(block.get("percentile"), digits=1, suffix="%")
+
+
+def _resolve_macro_cycle_dates(
+    *,
+    mode: str,
+    target_iso: str,
+    now_date: str | None = None,
+) -> tuple[str, str]:
+    """计算中美利率与美元周期锚点的截断截止日与参照今天（严格防未来数据泄露）。
+
+    - post(T): as_of = min(T, today), effective_today = today；
+    - pre(T): as_of = min(T - 1 自然日, today)（确保欧美与中债/A股全部严格 < T）；
+      当 T >= today（当日实时盘前或周末预演次日盘前）视为实时，历史回看 T < today 传 today
+      以触发月初 1..15 日 M-2 保守截断。
+    """
+    real_today = now_date or datetime.now(_SHANGHAI).date().isoformat()
+    if mode == "pre":
+        prev_cal = (datetime.strptime(target_iso, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+        as_of_iso = min(prev_cal, real_today)
+        effective_today = as_of_iso if target_iso >= real_today else real_today
+        return as_of_iso, effective_today
+    if mode == "post":
+        as_of_iso = min(target_iso, real_today)
+        return as_of_iso, real_today
+    raise ValueError(f"不支持的宏观锚模式: {mode!r}")
+
+
+def _format_macro_cycle_anchor_lines(
+    report: dict[str, Any],
+    *,
+    origin_label: str,
+) -> list[str]:
+    """将宏观参照卡结构化结果压缩为 5–7 行高信息密度只读摘要。"""
+    lines = [
+        f"  [来源: {origin_label} | 状态: {report.get('status')} | 截止日: {report.get('as_of_date')}]"
+    ]
+
+    dxy = report.get("dxy") or {}
+    if dxy.get("status") == "ok":
+        ret = dxy.get("returns_pct") or {}
+        pcts = dxy.get("percentiles") or {}
+        refs = "/".join(
+            f"{int(r['level'])}({r['diff_points']:+.2f})"
+            for r in (dxy.get("reference_levels") or [])
+        )
+        lines.append(
+            f"  [美元指数 DXY] dt={dxy.get('latest_date')} close={_fmt_macro_val(dxy.get('latest_close'))} "
+            f"(日{_fmt_macro_val(dxy.get('daily_change_pct'), suffix='%', signed=True)} "
+            f"20d{_fmt_macro_val(ret.get('20d'), suffix='%', signed=True)} "
+            f"60d{_fmt_macro_val(ret.get('60d'), suffix='%', signed=True)} "
+            f"250d{_fmt_macro_val(ret.get('250d'), suffix='%', signed=True)}) | "
+            f"分位 3Y={_fmt_macro_pctile(pcts.get('3y'))} 5Y={_fmt_macro_pctile(pcts.get('5y'))} 10Y={_fmt_macro_pctile(pcts.get('10y'))} | "
+            f"标尺差 {refs}"
+        )
+    else:
+        lines.append("  [美元指数 DXY] [missing]")
+
+    rates = report.get("rates") or {}
+    cn = rates.get("cn") or {}
+    us = rates.get("us") or {}
+    sp10 = rates.get("spread_10y_cn_minus_us") or {}
+    if rates.get("status") == "missing":
+        lines.append("  [中美国债与利差] [missing]")
+    else:
+        cn_txt = (
+            f"中债({cn.get('latest_date')}): 2Y={_fmt_macro_val(cn.get('y2_pct'), suffix='%')} "
+            f"10Y={_fmt_macro_val(cn.get('y10_pct'), suffix='%')}(5Y分位{_fmt_macro_pctile((cn.get('y10_percentiles') or {}).get('5y'))}) "
+            f"30Y={_fmt_macro_val(cn.get('y30_pct'), suffix='%')}"
+            if cn.get("status") == "ok"
+            else "中债: [missing]"
+        )
+        us_txt = (
+            f"美债({us.get('latest_date')}): 2Y={_fmt_macro_val(us.get('y2_pct'), suffix='%')} "
+            f"10Y={_fmt_macro_val(us.get('y10_pct'), suffix='%')}(5Y分位{_fmt_macro_pctile((us.get('y10_percentiles') or {}).get('5y'))}) "
+            f"30Y={_fmt_macro_val(us.get('y30_pct'), suffix='%')}"
+            if us.get("status") == "ok"
+            else "美债: [missing]"
+        )
+        if sp10.get("status") == "ok":
+            sch = sp10.get("changes_bp") or {}
+            sp_txt = (
+                f"中美10Y同日利差({sp10.get('latest_common_date')}): "
+                f"{_fmt_macro_val(sp10.get('spread_bp'), digits=1, suffix='bp', signed=True)} "
+                f"(5Y分位{_fmt_macro_pctile((sp10.get('percentiles') or {}).get('5y'))}, "
+                f"20d{_fmt_macro_val(sch.get('20d'), digits=1, suffix='bp', signed=True)} "
+                f"60d{_fmt_macro_val(sch.get('60d'), digits=1, suffix='bp', signed=True)})"
+            )
+            if sp10.get("date_mismatch_note"):
+                sp_txt += f" | 注:{sp10['date_mismatch_note']}"
+        else:
+            sp_txt = "中美10Y同日利差: [missing]"
+        lines.append(f"  [中美国债与利差] {cn_txt} | {us_txt} | {sp_txt}")
+
+    cm = report.get("china_macro") or {}
+    ms = cm.get("money_supply") or {}
+    cpi = cm.get("cpi") or {}
+    ppi = cm.get("ppi") or {}
+    if cm.get("status") == "missing":
+        lines.append("  [中国货币与通胀] [missing]")
+    else:
+        ms_txt = (
+            f"货币({ms.get('latest_month')}): M2={_fmt_macro_val(ms.get('m2_trillion_cny'), suffix='万亿')}"
+            f"({_fmt_macro_val(ms.get('m2_yoy_pct'), suffix='%', signed=True)}) "
+            f"M1({_fmt_macro_val(ms.get('m1_yoy_pct'), suffix='%', signed=True)}) "
+            f"M1-M2={_fmt_macro_val(ms.get('m1_minus_m2_pp'), suffix='pp', signed=True)}"
+            f"(1M{_fmt_macro_val(ms.get('scissors_change_1m_pp'), suffix='pp', signed=True)} "
+            f"3M{_fmt_macro_val(ms.get('scissors_change_3m_pp'), suffix='pp', signed=True)} "
+            f"5Y分位{_fmt_macro_pctile((ms.get('percentiles') or {}).get('5y'))})"
+            if ms.get("status") == "ok"
+            else "货币: [missing]"
+        )
+        cpi_txt = (
+            f"CPI({cpi.get('latest_month')})={_fmt_macro_val(cpi.get('cpi_yoy_pct'), suffix='%', signed=True)}"
+            if cpi.get("status") == "ok"
+            else "CPI=[missing]"
+        )
+        ppi_txt = (
+            f"PPI({ppi.get('latest_month')})={_fmt_macro_val(ppi.get('ppi_yoy_pct'), suffix='%', signed=True)}"
+            f"(生产{_fmt_macro_val(ppi.get('ppi_mp_yoy_pct'), suffix='%', signed=True)}/生活{_fmt_macro_val(ppi.get('ppi_cg_yoy_pct'), suffix='%', signed=True)})"
+            if ppi.get("status") == "ok"
+            else "PPI=[missing]"
+        )
+        trunc_txt = f" | {cm['historical_truncation_note']}" if cm.get("historical_truncation_note") else ""
+        lines.append(f"  [中国货币与通胀] {ms_txt} | {cpi_txt} | {ppi_txt}{trunc_txt}")
+
+    comm_items = (report.get("commodities") or {}).get("items") or []
+    comm_parts = []
+    for it in comm_items:
+        if it.get("status") == "ok":
+            r = it.get("returns_pct") or {}
+            comm_parts.append(
+                f"{it['name']}({it.get('latest_date')})={_fmt_macro_val(it.get('latest_close'))}"
+                f"(60d{_fmt_macro_val(r.get('60d'), suffix='%', signed=True)} "
+                f"5Y分位{_fmt_macro_pctile((it.get('percentiles') or {}).get('5y'))})"
+            )
+        else:
+            comm_parts.append(f"{it.get('name')}=[missing]")
+    if comm_parts:
+        lines.append(f"  [全球商品日线分位] {' | '.join(comm_parts)}")
+
+    ash = report.get("ashare_transmission") or {}
+    if ash.get("status") in ("ok", "partial"):
+        rel = ash.get("relative_spreads_pp") or {}
+        r_c = rel.get("resources_minus_consumption") or {}
+        r_p = rel.get("resources_minus_pro_cyclical") or {}
+        d_t = rel.get("dividend_minus_tech") or {}
+        grp_brief = " | ".join(
+            f"{g['name'].split('（')[0]} 60d={_fmt_macro_val((g.get('avg_returns_pct') or {}).get('60d'), suffix='%', signed=True)}"
+            f"(占比{_fmt_macro_val(g.get('total_share_pct'), suffix='%')})"
+            for g in (ash.get("groups") or [])
+        )
+        lines.append(
+            f"  [A股申万L1传导(截至{ash.get('latest_date')})] "
+            f"资源-消费 60d={_fmt_macro_val(r_c.get('60d'), suffix='pp', signed=True)}/250d={_fmt_macro_val(r_c.get('250d'), suffix='pp', signed=True)} | "
+            f"资源-顺周期 60d={_fmt_macro_val(r_p.get('60d'), suffix='pp', signed=True)} | "
+            f"红利-科技 60d={_fmt_macro_val(d_t.get('60d'), suffix='pp', signed=True)}/250d={_fmt_macro_val(d_t.get('250d'), suffix='pp', signed=True)}"
+        )
+        lines.append(f"    分组60d等权: {grp_brief}")
+        if ash.get("status") == "partial":
+            gap_parts = []
+            if ash.get("missing_sectors"):
+                gap_parts.append(f"缺失={','.join(ash['missing_sectors'])}")
+            if ash.get("stale_sectors"):
+                gap_parts.append(f"滞后剔除={','.join(ash['stale_sectors'])}")
+            if gap_parts:
+                lines.append(f"    [A股传导局部缺口] {' | '.join(gap_parts)}")
+    elif ash.get("status") == "skipped":
+        lines.append("  [A股申万L1传导] [skipped]")
+    else:
+        lines.append("  [A股申万L1传导] [missing]")
+
+    errs = report.get("errors") or []
+    if errs:
+        brief_errs = "; ".join(f"{e.get('panel')}:{e.get('error')}" for e in errs[:5])
+        if len(errs) > 5:
+            brief_errs += f" ...（共 {len(errs)} 项）"
+        lines.append(f"  [宏观采集缺口] {brief_errs}")
+    return lines
+
+
+def _latest_local_ashare_date(db_path: Path | str | None, as_of_iso: str) -> str | None:
+    """只读查询本地 `sector_crowding_daily` 截至 `as_of_iso` 的最新快照日（用于归档新鲜度核验）。"""
+    if db_path is None:
+        return None
+    p = Path(db_path)
+    if not p.exists():
+        return None
+    try:
+        from urllib.parse import quote
+
+        uri = f"file:{quote(str(p.resolve()), safe='/:')}?mode=ro"
+        with sqlite3.connect(uri, uri=True) as conn:
+            row = conn.execute(
+                "SELECT MAX(date) FROM sector_crowding_daily WHERE date <= ?",
+                (as_of_iso,),
+            ).fetchone()
+        return str(row[0]) if row and row[0] else None
+    except Exception:
+        return None
+
+
+def _print_macro_cycle_anchor(
+    *,
+    mode: str,
+    target_iso: str,
+    pro: Any,
+    skip: bool = False,
+    db_path: Path = DB_PATH,
+    archive_root: Path | None = None,
+    now_date: str | None = None,
+    loader: Any = None,
+    collector: Any = None,
+) -> None:
+    """只读输出「中美利率与美元周期」背景锚（优先已验新鲜本地归档，失败独立降级绝不中断主采集）。"""
+    if skip:
+        print("  [skipped] 已通过 --no-macro-cycle 跳过中美利率与美元周期背景锚")
+        return
+
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+
+    try:
+        from services.macro_cycle_card import (
+            DEFAULT_ARCHIVE_ROOT,
+            analyze_macro_cycle_card,
+            collect_macro_cycle_inputs,
+            load_archived_macro_cycle_card,
+        )
+        from services.macro_cycle_card.analyzer import all_ashare_sector_codes
+        from utils.network_env import without_standard_http_proxy
+
+        as_of_iso, effective_today = _resolve_macro_cycle_dates(
+            mode=mode,
+            target_iso=target_iso,
+            now_date=now_date,
+        )
+        root = archive_root if archive_root is not None else DEFAULT_ARCHIVE_ROOT
+        load_fn = loader if loader is not None else load_archived_macro_cycle_card
+        collect_fn = collector if collector is not None else collect_macro_cycle_inputs
+
+        report: dict[str, Any] | None = None
+        origin_label = "实时只读拉取"
+        expected_db_latest = _latest_local_ashare_date(db_path, as_of_iso)
+        try:
+            env = load_fn(as_of_iso, archive_root=root)
+            cand = env.get("report") if isinstance(env, dict) else None
+            ash_cand = (cand.get("ashare_transmission") or {}) if isinstance(cand, dict) else {}
+            lookback_ok = int(cand.get("lookback_years") or 0) >= 6 if isinstance(cand, dict) else False
+            freshness_ok = (
+                expected_db_latest is None
+                or ash_cand.get("latest_date") == expected_db_latest
+            )
+            if (
+                isinstance(cand, dict)
+                and cand.get("status") == "ok"
+                and lookback_ok
+                and ash_cand.get("status") == "ok"
+                and freshness_ok
+            ):
+                report = cand
+                origin_label = "本地已验归档"
+        except (FileNotFoundError, RuntimeError, ValueError, OSError, json.JSONDecodeError):
+            report = None
+
+        if report is None:
+            with without_standard_http_proxy():
+                inputs = collect_fn(
+                    as_of_date=as_of_iso,
+                    today_date=effective_today,
+                    lookback_years=6,
+                    db_path=db_path,
+                    include_local_db=True,
+                    tushare_pro=pro,
+                    sector_codes=all_ashare_sector_codes(),
+                )
+            report = analyze_macro_cycle_card(inputs, today_date=effective_today)
+
+        for line in _format_macro_cycle_anchor_lines(report, origin_label=origin_label):
+            print(line)
+    except Exception as exc:
+        print(f"  [source_failed] 中美利率与美元周期背景锚采集失败（已隔离，不影响短线主采集）: {exc}")
+
+
 def run_post(args: argparse.Namespace) -> None:
     td_iso = _ymd_to_iso(args.date)
     td_ymd = _iso_to_ymd(td_iso)
@@ -800,6 +1103,14 @@ def run_post(args: argparse.Namespace) -> None:
     if "601398.SH" in m_map.index:
         r = m_map.loc["601398.SH"]
         print(f"工行 601398.SH: close={r['close']:.2f} ({r['pct_chg']:+.2f}%)")
+
+    print(f"\n=== 5b. 中美利率与美元周期背景锚（只读，截至 {td_iso}） ===")
+    _print_macro_cycle_anchor(
+        mode="post",
+        target_iso=td_iso,
+        pro=pro,
+        skip=bool(getattr(args, "no_macro_cycle", False)),
+    )
 
     print("\n=== 6. 两融与开盘啦 ETF / 异动监控 ===")
     for dt in (prev_ymd, td_ymd):
@@ -1129,6 +1440,14 @@ def run_pre(args: argparse.Namespace) -> None:
                     print(f"    {sym:9s}: [no_data <= {end_d}]")
             except Exception as e:
                 print(f"    {sym:9s}: err={e}")
+
+    print(f"\n=== 1b. 中美利率与美元周期背景锚（只读，严格 < {td_iso} · 防未来数据截断） ===")
+    _print_macro_cycle_anchor(
+        mode="pre",
+        target_iso=td_iso,
+        pro=pro,
+        skip=bool(getattr(args, "no_macro_cycle", False)),
+    )
 
     print("\n=== 2. 最新两融披露对照 (Tushare margin) ===")
     for dt in (prev2_ymd, prev_ymd):
@@ -1652,12 +1971,14 @@ def main() -> int:
     p_post.add_argument("--l2", default="", help="可选：覆盖昨日 L2 代码，逗号分隔")
     p_post.add_argument("--extra", default="", help="可选：额外加入双线异动速查的代码，逗号分隔")
     p_post.add_argument("--cog-keywords", default="", help="可选：额外指定交易认知检索关键词，逗号分隔")
+    p_post.add_argument("--no-macro-cycle", action="store_true", help="可选：跳过中美利率与美元周期宏观背景锚采集")
     p_post.add_argument("--out", default="", help="可选：将完整输出写入指定文本文件")
 
     p_pre = sub.add_parser("pre", help="采集指定交易日盘前预案隔夜外盘、两融与持仓思路（只读，防未来数据截断）")
     p_pre.add_argument("--date", required=True, help="目标观察交易日 YYYY-MM-DD（或 YYYYMMDD）")
     p_pre.add_argument("--prev-date", default="", help="可选：显式指定严格上一开放日 YYYY-MM-DD")
     p_pre.add_argument("--cog-keywords", default="", help="可选：额外指定交易认知检索关键词，逗号分隔")
+    p_pre.add_argument("--no-macro-cycle", action="store_true", help="可选：跳过中美利率与美元周期宏观背景锚采集")
     p_pre.add_argument("--out", default="", help="可选：将完整输出写入指定文本文件")
 
     p_mid = sub.add_parser("midday", help="采集指定交易日午间复盘与午后预案数据（主源开盘啦 HTTP 直连 + 本地 20 日降级，只读）")

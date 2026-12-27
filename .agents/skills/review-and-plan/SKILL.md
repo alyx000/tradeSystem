@@ -19,9 +19,9 @@ description: 协助用户完成「每日短线复盘（支持指定任意交易�
 
 - **任意交易日指定**：用户说「生成 `12-11` 复盘」「补做 `2026-12-05` 复盘」「生成 `12-14` 预案」时，将日期规范化为 `YYYY-MM-DD` 传入 `--date`；未指定日期时，盘后默认取当前最近 SSE 开放日，盘前默认取当日（若为休市日则取下一开放日并显式说明）。
 - **防未来数据原则**：
-  - 盘后 `post --date YYYY-MM-DD`：严格按 SSE 开放日历定位上一开放日 `P`，所有行情、连板、两融、开盘啦 ETF、双线异动、2y/10y 新高、龙虎榜、老师观点、`trade_thesis` 与**已录入交易认知（`trading_cognitions` / `cognition_instances`）**均严格截至目标事实日 `T`；
+  - 盘后 `post --date YYYY-MM-DD`：严格按 SSE 开放日历定位上一开放日 `P`，所有行情、连板、两融、开盘啦 ETF、双线异动、2y/10y 新高、龙虎榜、中美利率与美元周期背景锚（截至 `T`，历史回看 1–15 日月度宏观保守截断至 M-2）、老师观点、`trade_thesis` 与**已录入交易认知（`trading_cognitions` / `cognition_instances`）**均严格截至目标事实日 `T`；
   - 同花顺 TZZB 历史日期查询：`queryMoneyHistory`、`queryDayProfitSummary`、`queryPnlSummary` 均传目标历史 `YYYYMMDD`；**注意 `queryStockPosition` 仅返回当前实时持仓，补做历史日期时不得把今日持仓冒充该日收盘持仓**，须明确标注口径或仅展示当日流水与盈亏；
-  - 盘前 `pre --date YYYY-MM-DD`：脚本对 `yfinance` 欧美隔夜资产严格截断 `< 目标日`、亚太早盘严格截断 `<= 目标日`，对 `trade_thesis` 仅取截至目标日盘前仍未关闭的持仓思路，对已录入交易认知严格截至上一开放日盘后，确保历史回溯零未来数据泄露。
+  - 盘前 `pre --date YYYY-MM-DD`：脚本对 `yfinance` 欧美隔夜资产严格截断 `< 目标日`、亚太早盘严格截断 `<= 目标日`，对中美利率与美元周期背景锚严格截断 `<= min(目标日 - 1 自然日, 今日)`，对 `trade_thesis` 仅取截至目标日盘前仍未关闭的持仓思路，对已录入交易认知严格截至上一开放日盘后，确保历史回溯零未来数据泄露（`post`/`pre` 均支持 `--no-macro-cycle` 显式跳过宏观锚）。
 
 ---
 
