@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>周复盘 · {{START_DATE}} ~ {{END_DATE}}（含短线复盘回验）</title>
+<style>
+  :root{
+    --bg:#f4f6fa; --card:#ffffff; --subtle:#f8fafd; --ink:#172130; --ink2:#334155; --muted:#64748b;
+    --up:#c0392b; --up-bg:#fdf1ef; --up-bd:#f5c6c0;
+    --down:#177a4a; --down-bg:#edf8f2; --down-bd:#b8e3cc;
+    --line:#e2e8f0; --line-soft:#edf2f7;
+    --accent:#1e3a68; --accent-bg:#edf3fc; --accent-bd:#c7daf5;
+    --warn:#925f00; --warn-bg:#fff8e6; --warn-bd:#f5dfa6;
+    --manual:#0f5f67; --manual-bg:#e8f6f7; --manual-bd:#b5e0e4;
+    --teacher:#573b9b; --teacher-bg:#f3edfd; --teacher-bd:#d6c4f7;
+    --radius:12px;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:14px; line-height:1.62; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px; margin:0 auto; padding:24px 20px 68px;}
+
+  /* Hero */
+  header.hero{
+    background:linear-gradient(135deg,#162b4d 0%,#234574 60%,#2c568c 100%);
+    color:#fff; border-radius:16px; padding:26px 28px 24px; margin-bottom:18px;
+    box-shadow:0 8px 24px rgba(22,43,77,.14);
+  }
+  .hero-top{display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap;}
+  header.hero h1{margin:0; font-size:23px; font-weight:700; letter-spacing:.4px;}
+  .hero-badge{
+    background:rgba(255,255,255,.16); border:1px solid rgba(255,255,255,.24);
+    border-radius:999px; padding:4px 12px; font-size:12px; white-space:nowrap;
+  }
+  header.hero .sub{margin-top:6px; opacity:.84; font-size:12.5px;}
+  header.hero .sub code{background:rgba(255,255,255,.14); color:#fff; padding:1px 6px; border-radius:4px;}
+  .kpi-row{display:grid; grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); gap:10px; margin-top:16px;}
+  .kpi{
+    background:rgba(255,255,255,.11); border:1px solid rgba(255,255,255,.14);
+    border-radius:11px; padding:11px 14px;
+  }
+  .kpi .v{font-size:18px; font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:-.2px;}
+  .kpi .k{font-size:11.5px; opacity:.84; margin-top:3px; line-height:1.35;}
+
+  /* Sticky TOC */
+  nav.toc{
+    position:sticky; top:0; z-index:20;
+    display:flex; gap:6px; flex-wrap:wrap;
+    background:rgba(244,246,250,.92); backdrop-filter:blur(8px);
+    padding:10px 0 12px; margin:0 0 14px; border-bottom:1px solid var(--line);
+  }
+  nav.toc a{
+    padding:5px 12px; background:var(--card); border:1px solid var(--line); border-radius:999px;
+    color:var(--accent); text-decoration:none; font-size:12.5px; font-weight:500; transition:all .15s;
+  }
+  nav.toc a:hover{background:var(--accent); color:#fff; border-color:var(--accent);}
+
+  /* Headings */
+  h2{
+    font-size:18px; font-weight:700; margin:32px 0 14px; padding:2px 0 2px 12px;
+    border-left:4px solid var(--accent); scroll-margin-top:62px;
+    display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  }
+  h3{font-size:14.5px; font-weight:700; margin:0 0 10px; color:var(--ink); display:flex; align-items:center; gap:6px; flex-wrap:wrap;}
+  h3.subsec{font-size:15.5px; margin:22px 0 10px; color:var(--accent); scroll-margin-top:62px;}
+
+  /* Cards & Grids */
+  .card{
+    background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+    padding:16px 18px; margin-bottom:14px; box-shadow:0 1px 3px rgba(15,23,42,.03);
+  }
+  .card.soft{background:var(--subtle);}
+  .card.accent-left{border-left:4px solid var(--accent);}
+  .card.manual-left{border-left:4px solid var(--manual);}
+  .card.good-left{border-left:4px solid var(--down);}
+  .card.warn-left{border-left:4px solid var(--warn);}
+  .grid2{display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:14px;}
+  .grid3{display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-bottom:14px;}
+  .grid4{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:14px;}
+  .grid2 > .card, .grid3 > .card, .grid4 > .card{margin-bottom:0;}
+  @media (max-width:960px){.grid3{grid-template-columns:1fr;} .grid4{grid-template-columns:1fr 1fr;}}
+  @media (max-width:740px){.grid2,.grid4{grid-template-columns:1fr;}}
+
+  /* Mini stat box */
+  .stat-box{
+    background:var(--subtle); border:1px solid var(--line); border-radius:10px; padding:12px 14px;
+  }
+  .stat-box .sv{font-size:18px; font-weight:700; font-variant-numeric:tabular-nums;}
+  .stat-box .sk{font-size:12px; color:var(--muted); margin-top:2px;}
+  .stat-box .sd{font-size:12px; color:var(--ink2); margin-top:4px;}
+
+  /* Clean Lists (No dense walls of text) */
+  ul.clean, ol.clean{margin:0; padding-left:18px;}
+  ul.clean li, ol.clean li{margin-bottom:7px; color:var(--ink2);}
+  ul.clean li:last-child, ol.clean li:last-child{margin-bottom:0;}
+  ul.bullet-cards{list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:8px;}
+  ul.bullet-cards li{
+    background:var(--subtle); border:1px solid var(--line-soft); border-radius:8px;
+    padding:8px 11px; font-size:13px; color:var(--ink2);
+  }
+
+  /* Day Timeline */
+  .day-flow{display:flex; flex-direction:column; gap:7px;}
+  .day-item{
+    display:grid; grid-template-columns:62px 1fr; gap:10px; align-items:baseline;
+    padding:7px 10px; border-radius:8px; background:var(--subtle); border:1px solid var(--line-soft);
+    font-size:13px;
+  }
+  .day-item.bad{background:#fef6f5; border-color:#f8d7d3;}
+  .day-item.good{background:#f2faf5; border-color:#cdebd9;}
+  .day-badge{font-weight:700; font-variant-numeric:tabular-nums; color:var(--accent); white-space:nowrap;}
+
+  /* Tables */
+  .scroll{overflow-x:auto;}
+  table{width:100%; border-collapse:collapse; font-size:12.8px;}
+  th{
+    background:#f1f5f9; color:var(--ink); text-align:left; padding:8px 9px;
+    font-weight:600; white-space:nowrap; border-bottom:1px solid var(--line);
+  }
+  td{padding:8px 9px; border-top:1px solid var(--line-soft); vertical-align:top;}
+  tr:hover td{background:#fafcff;}
+  .num{font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .up{color:var(--up); font-weight:600;}
+  .down{color:var(--down); font-weight:600;}
+  .flat{color:var(--muted);}
+  .row-crash td{background:#fef5f4;}
+  .row-good td{background:#f3faf6;}
+  .row-late td{background:#fffcf0;}
+  code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+    font-size:12px; background:#f1f5f9; color:#334155; padding:1px 5px; border-radius:4px;
+  }
+
+  /* Tags */
+  .tag{
+    display:inline-block; font-size:11px; line-height:1.5; padding:1px 8px;
+    border-radius:999px; font-weight:600; white-space:nowrap; vertical-align:middle;
+  }
+  .tag.fact{background:var(--accent-bg); color:var(--accent);}
+  .tag.judge{background:var(--warn-bg); color:var(--warn);}
+  .tag.manual{background:var(--manual-bg); color:var(--manual);}
+  .tag.teacher{background:var(--teacher-bg); color:var(--teacher);}
+  .tag.pass{background:var(--down-bg); color:var(--down);}
+  .tag.fail{background:var(--up-bg); color:var(--up);}
+  .tag.part,.tag.warn{background:var(--warn-bg); color:var(--warn);}
+  .tag.gap{background:#edf0f4; color:#475569;}
+
+  /* Bars */
+  .bar-row{display:flex; align-items:center; gap:8px; margin:7px 0;}
+  .bar-label{width:84px; flex:none; font-size:13px; color:var(--ink2);}
+  .bar-track{flex:1; background:#edf2f7; border-radius:6px; height:18px; overflow:hidden;}
+  .bar-fill{height:100%; border-radius:6px; background:linear-gradient(90deg,#e07a6a,#c0392b);}
+  .bar-fill.neg{background:linear-gradient(90deg,#52a87c,#177a4a);}
+  .bar-val{width:64px; flex:none; text-align:right; font-weight:700; font-size:13px; font-variant-numeric:tabular-nums;}
+
+  /* Callouts */
+  .callout{padding:10px 13px; border-radius:9px; font-size:13px; margin-top:10px; border:1px solid transparent;}
+  .callout.good{background:var(--down-bg); border-color:var(--down-bd); border-left:4px solid var(--down);}
+  .callout.warn{background:var(--warn-bg); border-color:var(--warn-bd); border-left:4px solid var(--warn);}
+  .callout.fail{background:var(--up-bg); border-color:var(--up-bd); border-left:4px solid var(--up);}
+  .callout.info{background:var(--accent-bg); border-color:var(--accent-bd); border-left:4px solid var(--accent);}
+
+  /* Teacher split block */
+  .topic-block{border:1px solid var(--line); border-radius:12px; background:var(--card); margin-bottom:14px; overflow:hidden;}
+  .topic-head{
+    background:#f8fafc; padding:10px 16px; border-bottom:1px solid var(--line);
+    font-weight:700; font-size:14px; color:var(--accent); display:flex; align-items:center; justify-content:space-between; gap:8px;
+  }
+  .topic-body{display:grid; grid-template-columns:5fr 7fr;}
+  .topic-col{padding:14px 16px;}
+  .topic-col + .topic-col{border-left:1px solid var(--line-soft); background:#fcfdff;}
+  .col-title{font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; margin-bottom:8px;}
+  @media (max-width:780px){.topic-body{grid-template-columns:1fr;} .topic-col + .topic-col{border-left:none; border-top:1px solid var(--line-soft);}}
+
+  /* Event timeline */
+  .event-list{display:flex; flex-direction:column; gap:8px;}
+  .event-row{
+    display:grid; grid-template-columns:76px 1fr; gap:10px;
+    padding:8px 10px; background:var(--subtle); border-radius:8px; border:1px solid var(--line-soft); font-size:13px;
+  }
+  .event-date{font-weight:700; color:var(--accent); font-variant-numeric:tabular-nums;}
+
+  /* Details */
+  details{
+    margin-top:12px; background:var(--subtle); border:1px solid var(--line);
+    border-radius:10px; padding:10px 14px;
+  }
+  summary{cursor:pointer; font-weight:600; font-size:13px; color:var(--accent);}
+  summary:hover{opacity:.85;}
+  .muted{color:var(--muted); font-size:12.5px;}
+
+  footer{
+    margin-top:38px; padding-top:14px; border-top:1px solid var(--line);
+    font-size:12px; color:var(--muted); line-height:1.7;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- HERO: 固定 6 格 KPI -->
+<header class="hero">
+  <div class="hero-top">
+    <h1>周复盘 · {{START_DATE}} ~ {{END_DATE}}（含短线复盘回验）</h1>
+    <span class="hero-badge">{{FRESHNESS_BADGE}}</span>
+  </div>
+  <div class="sub">
+    A 股一周市场结构 + 短线复盘事前判断闭环回验 · 更新于 {{GENERATED_DATE}} · 只读预聚合 <code>scripts/tools/weekly_handwritten_audit.py</code>
+  </div>
+  <div class="kpi-row">
+    <div class="kpi"><div class="v">{{KPI_INDEX_WEEK}}</div><div class="k">上证 / 创业板周涨幅（含科创50）</div></div>
+    <div class="kpi"><div class="v">{{KPI_AMOUNT_RANGE}}</div><div class="k">两市日成交额区间</div></div>
+    <div class="kpi"><div class="v">{{KPI_COVERAGE}}</div><div class="k">短线复盘覆盖与盘前槽位</div></div>
+    <div class="kpi"><div class="v">{{KPI_L2_WINRATE}}</div><div class="k">L2「最」事前 T+1 收红率</div></div>
+    <div class="kpi"><div class="v">{{KPI_L2_MEDIAN}}</div><div class="k">L2 T+1 中位 / 持至周五中位</div></div>
+    <div class="kpi"><div class="v">{{KPI_PORTFOLIO}}</div><div class="k">有效成交笔数与当前持仓/仓位</div></div>
+  </div>
+</header>
+
+<!-- STICKY TOC: 与下方所有 id 严格一一对应 -->
+<nav class="toc" aria-label="周复盘章节导航">
+  <a href="#s0">核心结论</a>
+  <a href="#s1">一、大盘与情绪</a>
+  <a href="#s2">二、短线复盘回验</a>
+  <a href="#s2-cond">2.1 事前条件</a>
+  <a href="#s2-l2">2.2 L2「最」准度</a>
+  <a href="#s2-l1">2.3 L1 情绪核心</a>
+  <a href="#s2-pt">2.4 节点与完美交易</a>
+  <a href="#s2-pending">2.6 待核收口</a>
+  <a href="#s3">三、老师观点</a>
+  <a href="#s4">四、实盘与持仓</a>
+  <a href="#s5">五、核心命题与下周</a>
+  <a href="#s6">六、口径声明</a>
+</nav>
+
+<!-- TOP SUMMARY: 双栏结构（左 5 日时间条，右 3 条 bullet-cards，严禁大段文字墙） -->
+<div id="s0" class="grid2" style="scroll-margin-top:62px;">
+  <div class="card accent-left">
+    <h3>本周市场演进：{{WEEK_THEME_TITLE}} <span class="tag judge">判断</span></h3>
+    <div class="day-flow">
+      <!-- 按实际开放日循环，单条 1-2 行，按强弱加 good / bad / 默认类 -->
+      <div class="day-item"><span class="day-badge">{{MM-DD 周X}}</span><span><b>{{DAY_TAG}}</b>：{{ONE_LINE_SUMMARY}}</span></div>
+    </div>
+  </div>
+  <div class="card manual-left">
+    <h3>短线复盘 × 实盘双闭环核心定性 <span class="tag judge">判断</span></h3>
+    <ul class="bullet-cards">
+      <li><span class="tag pass">{{BADGE_1}}</span> {{CORE_CONCLUSION_1}}</li>
+      <li><span class="tag part">{{BADGE_2}}</span> {{CORE_CONCLUSION_2}}</li>
+      <li><span class="tag fail">{{BADGE_3}}</span> {{CORE_CONCLUSION_3}}</li>
+    </ul>
+  </div>
+</div>
+
+<!-- SECTION 1: 大盘与情绪 -->
+<h2 id="s1">一、大盘与情绪：五日结构与指数周涨幅</h2>
+
+<div class="grid2">
+  <div class="card">
+    <h3>主要指数周涨幅（逐日复利合成 · 含平均股价） <span class="tag fact">事实</span></h3>
+    <!-- 每条 .bar-row：红涨用 .bar-fill / 绿跌用 .bar-fill.neg -->
+    <div class="bar-row"><div class="bar-label">上证综指</div><div class="bar-track"><div class="bar-fill" style="width:50%"></div></div><div class="bar-val up">{{SH_WEEK}}</div></div>
+    <div class="bar-row"><div class="bar-label">平均股价*</div><div class="bar-track"><div class="bar-fill neg" style="width:50%"></div></div><div class="bar-val down">{{AVG_WEEK}}</div></div>
+    <div class="muted" style="margin-top:8px;">口径：逐日复利合成；平均股价取 <code>880003.TDX</code>（缺失不补零并在此注明）。</div>
+  </div>
+
+  <div class="card">
+    <h3>关键均线位置与周末结构快照（{{END_DATE}} 收盘） <span class="tag fact">事实</span></h3>
+    <div class="grid2" style="margin-bottom:10px;">
+      <div class="stat-box"><div class="sv">{{SH_CLOSE}}</div><div class="sk">上证综指（5 周线 {{SH_WMA5}}）</div><div class="sd">{{SH_MA_NOTE}}</div></div>
+      <div class="stat-box"><div class="sv">{{CYB_CLOSE}}</div><div class="sk">创业板指（5 周线 {{CYB_WMA5}}）</div><div class="sd">{{CYB_MA_NOTE}}</div></div>
+      <div class="stat-box"><div class="sv">{{STAR_CLOSE}}</div><div class="sk">科创 50（5 周线 {{STAR_WMA5}}）</div><div class="sd">{{STAR_MA_NOTE}}</div></div>
+      <div class="stat-box"><div class="sv">{{AVG_CLOSE}}</div><div class="sk">平均股价（5 周线 {{AVG_WMA5}}）</div><div class="sd">{{AVG_MA_NOTE}}</div></div>
+    </div>
+    <div class="callout warn" style="margin-top:0;">
+      <b>结构特征</b> <span class="tag judge">判断</span>：{{STRUCTURE_CALLOUT}}
+    </div>
+  </div>
+</div>
+
+<div class="card scroll">
+  <h3>逐日市场与情绪结构（含当日短线复盘定性对照） <span class="tag fact">事实</span> <span class="tag manual">短线复盘</span></h3>
+  <table>
+    <tr>
+      <th>日期</th><th>上证</th><th>创业板</th><th>科创50</th><th>平均股价</th><th>两市成交(亿)</th>
+      <th>涨 / 跌</th><th>涨停 / 跌停(非ST)</th><th>连跌停</th><th>炸板率</th><th>最高板</th><th>热门题材前二</th><th>短线复盘当日定性</th>
+    </tr>
+    <tr>
+      <td class="num">{{MM-DD}}</td><td class="num">{{SH}}</td><td class="num">{{CYB}}</td><td class="num">{{STAR}}</td><td class="num">{{AVG}}</td>
+      <td class="num">{{AMT}}</td><td class="num">{{ADV_DEC}}</td><td class="num">{{LU_LD}}</td><td class="num">{{CLD}}</td>
+      <td class="num">{{BRK}}</td><td class="num">{{HIGH}}</td><td>{{THEMES}}</td><td>{{DAILY_HEADLINE}}</td>
+    </tr>
+  </table>
+</div>
+
+<!-- 补充事实固定拆为 3 列结构化卡片，禁止写单块长段文字墙 -->
+<div class="grid3">
+  <div class="card soft">
+    <h3>{{SUPP_CARD_1_TITLE}} <span class="tag fact">事实</span></h3>
+    <ul class="clean" style="font-size:13px;">
+      <li><b>{{POINT_1}}</b>：{{DETAIL_1}}</li>
+    </ul>
+  </div>
+  <div class="card soft">
+    <h3>非 ST 连续跌停一周轨迹 <span class="tag fact">事实</span></h3>
+    <div style="font-size:13px; background:#fff; border:1px solid var(--line-soft); border-radius:8px; padding:8px 10px; margin-bottom:10px; font-variant-numeric:tabular-nums;">
+      {{CLD_TRAJECTORY}}
+    </div>
+    <ul class="clean" style="font-size:13px;">
+      <li><b>{{CLD_TIER}}</b>：{{CLD_STOCKS}}</li>
+    </ul>
+  </div>
+  <div class="card soft">
+    <h3>资金面结构（两融 × ETF） <span class="tag fact">事实</span></h3>
+    <ul class="clean" style="font-size:13px;">
+      <li><b>两融</b>：{{MARGIN_SUMMARY}}</li>
+      <li><b>ETF 申赎</b>：{{ETF_SUMMARY}}</li>
+    </ul>
+  </div>
+</div>
+
+<!-- SECTION 2: 短线复盘的复盘 -->
+<h2 id="s2">二、短线复盘的复盘（本周事前判断闭环回验）</h2>
+
+<div class="card manual-left">
+  <h3>数据可信度与防马后炮核验 <span class="tag fact">事实</span></h3>
+  <ul class="clean" style="font-size:13.2px;">
+    <li><b>盘前纪律</b>：{{PLAIN_LANGUAGE_COVERAGE}}</li>
+    <li><b>事后修订隔离</b>：{{PLAIN_LANGUAGE_AMENDMENTS}}</li>
+    <li><b>复权完整性</b>：{{PLAIN_LANGUAGE_ADJ}}</li>
+  </ul>
+  <details>
+    <summary>查看技术核验明细（录入时间戳、SHA-256 修订链与校验方式）</summary>
+    <ul class="clean muted" style="margin-top:8px;">
+      <li>{{TECH_AUDIT_DETAILS}}</li>
+    </ul>
+  </details>
+</div>
+
+<h3 id="s2-cond" class="subsec">2.1 事前条件 ID 逐日回验（市场级默认展开 · 重点股明细折叠）</h3>
+
+<div class="card scroll">
+  <table>
+    <tr><th>验证日</th><th>条件 ID</th><th>核心验证项（事前标准）</th><th>当日已核验事实</th><th>回验结果</th><th>复盘价值 <span class="tag judge">判断</span></th></tr>
+    <tr>
+      <td class="num">{{MM-DD}}</td><td><code>{{COND_ID}}</code></td><td>{{CRITERIA}}</td><td>{{FACT}}</td>
+      <td><span class="tag pass">{{OUTCOME}}</span></td><td>{{TAKEAWAY}}</td>
+    </tr>
+  </table>
+  <div class="callout good">
+    <b>条件复盘结论</b> <span class="tag judge">判断</span>：{{CONDITIONS_CONCLUSION}}
+  </div>
+  <details>
+    <summary>展开：重点股盘前收盘条件全量回验（{{STOCK_COND_SUMMARY}}）</summary>
+    <div class="scroll" style="margin-top:10px;">
+      <table>
+        <tr><th>验证日</th><th>ID / 标的</th><th>事前 15:00 强弱判定</th><th>当日实测收盘 / 涨跌</th><th>状态</th></tr>
+        <tr><td class="num">{{MM-DD}}</td><td><code>{{COND_ID}}</code> {{STOCK}}</td><td>{{RULE}}</td><td class="num">{{CLOSE_PCT}}</td><td><span class="tag pass">{{STATE}}</span></td></tr>
+      </table>
+    </div>
+  </details>
+</div>
+
+<h3 id="s2-l2" class="subsec">2.2 L2「最」点名准度复盘：{{L2_HEADLINE}}</h3>
+
+<div class="card">
+  <div class="grid2" style="margin-bottom:0;">
+    <div>
+      <h3>按点名日拆分（仅统计事前有效样本） <span class="tag fact">事实</span></h3>
+      <div class="scroll">
+        <table>
+          <tr><th>点名日（盘面特征）</th><th>只数</th><th>T+1 收红</th><th>涨/跌停</th><th>T+1 中位</th><th>至周五收红</th><th>至周五中位</th></tr>
+          <tr><td class="num">{{CALL_DAY}}</td><td class="num">{{N}}</td><td class="num">{{T1_UP}}</td><td class="num">{{LU_LD}}</td><td class="num">{{T1_MED}}</td><td class="num">{{WE_UP}}</td><td class="num">{{WE_MED}}</td></tr>
+        </table>
+      </div>
+      <div class="muted" style="margin-top:6px;">{{L2_FOOTNOTE}}</div>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:8px;">
+      <h3 style="margin-bottom:2px;">三条核心规律 <span class="tag judge">判断</span></h3>
+      <div class="callout good" style="margin-top:0;"><b>1. {{L2_RULE_1_TITLE}}</b>：{{L2_RULE_1_BODY}}</div>
+      <div class="callout fail" style="margin-top:0;"><b>2. {{L2_RULE_2_TITLE}}</b>：{{L2_RULE_2_BODY}}</div>
+      <div class="callout warn" style="margin-top:0;"><b>3. {{L2_RULE_3_TITLE}}</b>：{{L2_RULE_3_BODY}}</div>
+    </div>
+  </div>
+  <details>
+    <summary>展开：L2 全量复权明细（晚录与事后增补行单独标出、不计入事前统计）</summary>
+    <div class="scroll" style="margin-top:10px;">
+      <table>
+        <tr><th>点名日</th><th>有效性</th><th>标的（已核验代码）</th><th>角色</th><th>T+1 涨跌</th><th>T+2 累计</th><th>至周五累计</th></tr>
+        <tr><td class="num">{{CALL_DAY}}</td><td><span class="tag pass">盘前</span></td><td>{{STOCK}} <code>{{TS_CODE}}</code></td><td>{{ROLE}}</td><td class="num">{{T1}}</td><td class="num">{{T2}}</td><td class="num">{{WE}}</td></tr>
+      </table>
+    </div>
+  </details>
+</div>
+
+<h3 id="s2-l1" class="subsec">2.3 L1 情绪核心一周演变：{{L1_HEADLINE}}</h3>
+
+<div class="card scroll">
+  <table>
+    <tr>
+      <th>标的（已核验代码）</th><th>本周变动动作 <span class="tag manual">短线复盘</span></th>
+      <th>D1</th><th>D2</th><th>D3</th><th>D4</th><th>D5</th><th>周累计 <span class="tag fact">事实</span></th><th>事后复盘 <span class="tag judge">判断</span></th>
+    </tr>
+    <tr>
+      <td><b>{{STOCK}}</b> <code>{{TS_CODE}}</code></td><td><span class="tag pass">{{ACTION}}</span></td>
+      <td class="num">{{D1}}</td><td class="num">{{D2}}</td><td class="num">{{D3}}</td><td class="num">{{D4}}</td><td class="num">{{D5}}</td>
+      <td class="num">{{WEEK_CUM}}</td><td>{{L1_REVIEW}}</td>
+    </tr>
+  </table>
+</div>
+
+<h3 id="s2-pt" class="subsec">2.4 节点演变、成交额箭头与 2.5「完美交易 vs 实际成交」</h3>
+
+<div class="grid2">
+  <div class="card">
+    <h3>周期节点与成交额箭头 <span class="tag manual">短线复盘</span></h3>
+    <ul class="clean" style="font-size:13px;">
+      <li><b>节点演变</b>：{{NODES_SUMMARY}}</li>
+      <li><b>成交额箭头</b>：<div class="muted" style="margin-top:4px; line-height:1.8;">{{VOLUME_ARROWS_LINES}}</div></li>
+      <li><b>节点预判</b> <span class="tag judge">判断</span>：{{NODES_JUDGEMENT}}</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>2.5「完美交易」vs 实际成交对照 <span class="tag manual">短线复盘</span> <span class="tag fact">事实</span></h3>
+    <div class="scroll">
+      <table>
+        <tr><th>日期</th><th>短线复盘写下的「完美交易」</th><th>实盘实际成交（有效清算行）</th></tr>
+        <tr><td class="num">{{MM-DD}}</td><td>{{PERFECT_TRADE}}</td><td>{{ACTUAL_EXEC}}</td></tr>
+      </table>
+    </div>
+    <div class="callout good"><b>知行评价</b> <span class="tag judge">判断</span>：{{EXECUTION_GAP_EVAL}}</div>
+  </div>
+</div>
+
+<h3 id="s2-pending" class="subsec">2.6 本周原文待核事项收口</h3>
+
+<div class="grid2">
+  <div class="card good-left">
+    <h3>本周已闭环收口 <span class="tag pass">已收口</span></h3>
+    <ul class="clean" style="font-size:13px;"><li>{{CLOSED_PENDING_ITEM}}</li></ul>
+  </div>
+  <div class="card soft">
+    <h3>剩余待补核与传闻隔离 <span class="tag gap">待核</span></h3>
+    <ul class="clean" style="font-size:13px;"><li>{{OPEN_PENDING_ITEM}}</li></ul>
+  </div>
+</div>
+
+<!-- SECTION 3: 老师观点（固定使用左共识 / 右分歧双栏议题块，不用大段密排表格） -->
+<h2 id="s3">三、老师观点共识与分歧（独立来源 · 共 {{TEACHER_NOTE_COUNT}} 条）</h2>
+
+<div class="muted" style="margin:-6px 0 12px;">{{TEACHER_SCOPE_LINE}}</div>
+
+<div class="topic-block">
+  <div class="topic-head"><span>1. 大势定性与节奏</span><span class="tag teacher">老师观点</span></div>
+  <div class="topic-body">
+    <div class="topic-col">
+      <div class="col-title">最大共识</div>
+      <ul class="clean" style="font-size:13px;"><li>{{TOPIC1_CONSENSUS}}</li></ul>
+    </div>
+    <div class="topic-col">
+      <div class="col-title">关键分歧</div>
+      <ul class="clean" style="font-size:13px;"><li>{{TOPIC1_DIVERGENCE}}</li></ul>
+    </div>
+  </div>
+</div>
+
+<div class="topic-block">
+  <div class="topic-head"><span>2. 主线方向与轮动</span><span class="tag teacher">老师观点</span></div>
+  <div class="topic-body">
+    <div class="topic-col">
+      <div class="col-title">最大共识</div>
+      <ul class="clean" style="font-size:13px;"><li>{{TOPIC2_CONSENSUS}}</li></ul>
+    </div>
+    <div class="topic-col">
+      <div class="col-title">关键分歧</div>
+      <ul class="clean" style="font-size:13px;"><li>{{TOPIC2_DIVERGENCE}}</li></ul>
+    </div>
+  </div>
+</div>
+
+<div class="topic-block">
+  <div class="topic-head"><span>3. 操作纪律与风控警示</span><span class="tag teacher">老师观点</span></div>
+  <div class="topic-body">
+    <div class="topic-col">
+      <div class="col-title">共性纪律</div>
+      <ul class="clean" style="font-size:13px;"><li>{{TOPIC3_CONSENSUS}}</li></ul>
+    </div>
+    <div class="topic-col">
+      <div class="col-title">针对性提示</div>
+      <ul class="clean" style="font-size:13px;"><li>{{TOPIC3_DIVERGENCE}}</li></ul>
+    </div>
+  </div>
+</div>
+
+<!-- SECTION 4: 个人交易与持仓快照（顶部 4 格 KPI + 闭环清算表 + 持仓/待办提示） -->
+<h2 id="s4">四、个人交易与当前持仓快照（已同步至 {{LEDGER_SYNC_TIME}}）</h2>
+
+<div class="grid4">
+  <div class="stat-box" style="border-left:4px solid var(--accent);">
+    <div class="sv">{{ACTIVE_HOLDINGS_KPI}}</div>
+    <div class="sk">当前活跃持仓与仓位</div>
+    <div class="sd">{{ACTIVE_HOLDINGS_SUB}}</div>
+  </div>
+  <div class="stat-box">
+    <div class="sv">{{EST_NAV_KPI}}</div>
+    <div class="sk">期末估算净资产 / 周回撤</div>
+    <div class="sd">{{EST_NAV_SUB}}</div>
+  </div>
+  <div class="stat-box">
+    <div class="sv">{{EXEC_COUNT_KPI}}</div>
+    <div class="sk">本周有效成交（已剔除作废拆单）</div>
+    <div class="sd">{{EXEC_COUNT_SUB}}</div>
+  </div>
+  <div class="stat-box" style="border-left:4px solid var(--down);">
+    <div class="sv">{{CLOSED_PNL_KPI}}</div>
+    <div class="sk">本周已闭环扣费净损益</div>
+    <div class="sd">{{CLOSED_PNL_SUB}}</div>
+  </div>
+</div>
+
+<div class="card scroll">
+  <h3>本周交易全量清算复盘（来源：<code>broker_executions</code> <code>is_void=0</code> + <code>trade_thesis</code>） <span class="tag fact">事实</span></h3>
+  <table>
+    <tr>
+      <th>标的 / 思路</th><th>买入 → 卖出</th><th>数量</th><th>双边费用</th><th>扣费净盈亏</th><th>离场后对照</th><th>执行评价与复盘要点 <span class="tag judge">判断</span></th>
+    </tr>
+    <tr>
+      <td><b>{{TRADE_STOCK}}</b> <code>{{CODE}}</code></td><td class="num">{{BUY_SELL}}</td><td class="num">{{SHARES}}</td>
+      <td class="num">{{FEES}}</td><td class="num">{{NET_PNL}}</td><td class="num">{{POST_EXIT}}</td><td>{{EXEC_REVIEW}}</td>
+    </tr>
+  </table>
+  <div class="callout info">
+    <b>当前持仓与复盘待办快照</b> <span class="tag fact">事实</span>：{{HOLDINGS_AND_TODO_SUMMARY}}
+  </div>
+</div>
+
+<!-- SECTION 5: 核心命题与下周观察清单 -->
+<h2 id="s5">五、本周核心命题与下周观察清单（{{NEXT_WEEK_RANGE}}）</h2>
+
+<div class="grid3">
+  <div class="card good-left">
+    <h3>命题一：{{PROP_1_TITLE}} <span class="tag judge">判断</span></h3>
+    <p style="margin:0; font-size:13px; color:var(--ink2);">{{PROP_1_BODY}}</p>
+  </div>
+  <div class="card warn-left">
+    <h3>命题二：{{PROP_2_TITLE}} <span class="tag judge">判断</span></h3>
+    <p style="margin:0; font-size:13px; color:var(--ink2);">{{PROP_2_BODY}}</p>
+  </div>
+  <div class="card accent-left">
+    <h3>命题三：{{PROP_3_TITLE}} <span class="tag judge">判断</span></h3>
+    <p style="margin:0; font-size:13px; color:var(--ink2);">{{PROP_3_BODY}}</p>
+  </div>
+</div>
+
+<div class="grid2">
+  <div class="card">
+    <h3>下周盘面与核心标的观察锚 <span class="tag judge">判断</span></h3>
+    <ul class="bullet-cards">
+      <li><b>{{WATCH_1_KEY}}</b>：{{WATCH_1_VAL}}</li>
+    </ul>
+  </div>
+  <div class="card">
+    <h3>未来 7 日核心事件时间轴（北京时间 · 来源 <code>calendar_events</code>） <span class="tag fact">事实</span></h3>
+    <div class="event-list">
+      <div class="event-row"><span class="event-date">{{MM-DD 周X}}</span><span>{{EVENT_DETAIL}}</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- SECTION 6: 数据缺口与口径声明 -->
+<h2 id="s6">六、数据缺口与口径声明</h2>
+
+<div class="card soft">
+  <ul class="clean" style="font-size:13px;">
+    <li><span class="tag fact">数据覆盖</span> {{DATA_COVERAGE_NOTE}}</li>
+    <li><span class="tag fact">隔离声明</span> {{ISOLATION_NOTE}}</li>
+    <li><span class="tag fact">账本核验</span> {{LEDGER_NOTE}}</li>
+    <li><span class="tag fact">只读红线</span> 全程仅只读本地数据库与归档，未发起网络请求、未写入业务表/观察池/交易计划、未触发任何推送，不含敏感账户标识。</li>
+  </ul>
+</div>
+
+<footer>
+  <b>红线声明</b>：本报告为只读周度复盘分析，严格区分 <span class="tag fact">事实</span>、<span class="tag manual">短线复盘</span>、<span class="tag teacher">老师观点</span> 与 <span class="tag judge">判断</span>。不构成具体买卖建议，不预测具体价格目标，不自动写入 <code>teacher_notes</code>、<code>leader_tracking</code>、<code>watchlist</code>、<code>TradeDraft</code> 或 <code>TradePlan</code>，不含敏感账户标识。
+</footer>
+
+</div>
+</body>
+</html>
