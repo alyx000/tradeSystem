@@ -86,7 +86,7 @@ launchctl list | grep tradesystem.calendar-sync
 
 ## 行业推荐、交易认知与月线日监控的定时入口
 
-三个独立服务分别为 `recommend`、`cognition-digest` 和 `monthly-pattern-monitor`，标签前缀为 `com.alyx.tradesystem.`。每个服务的 plist 通过项目解释器调用 `report_slot.py`，再按上海时间调用原 runner。每个时点从计划分钟起放行 15 分钟。月初同时遇到周日或工作日时，早晚两期分别运行。休眠错过窗口不补发。系统日历按本机时区唤醒，启动前核对上海时区。主机时区偏移不一致时退出码为 2，可能漏跑，不能按另一个周期发送。
+三个独立服务分别为 `recommend`、`cognition-digest` 和 `monthly-pattern-monitor`，标签前缀为 `com.alyx.tradesystem.`。每个服务的 plist 通过项目解释器调用 `report_slot.py`，再按上海时间调用原 runner。每个时点从计划分钟起放行 15 分钟。月初同时遇到周日或工作日时，早晚两期分别运行。系统日历按本机时区唤醒，主机时区偏移与上海不一致时返回 2。独占建档后和启动日志刷新后都要复核时区、上海日期及原报告周期。等待期间过窗、跨日或换期时保留原占用记录并返回 2，不启动、不补发，也不占用下一期。
 
 1. 备份运行文件及已安装 plist，确认原服务空闲。先卸载并移出旧的行业日、周报和认知三期共五个 plist，卸载旧月线日监控。保留备份，不并行加载新旧入口。
 2. 同步三个 runner、调度脚本和三个同名 plist。对每个 plist 执行 `plutil -lint` 后复制到 `~/Library/LaunchAgents/`，用 `launchctl bootstrap "gui/$(id -u)" <plist路径>` 加载。比对 `launchctl print` 的参数、全部日历时点，并确认旧标签已卸载。切换失败先卸载新入口，再恢复备份和原加载状态。
