@@ -85,6 +85,8 @@ make today-close # 跑今天的收盘后主流程
 
 ## 本地量化回测与形态复核
 
+- [低位分型 K 线](docs/julei-fractal.md)随工作日 22:45 形态入口独立检查。首阴和二阴分组推送、分组计分，二阴再逐日跟踪十个交易日。
+
 - **本地量化回测**：使用 `scripts/project-python -B scripts/main.py backtest list|inspect|scorecard|signals|run|optimize|compare`。23:20 原任务从[统一信号历史库](docs/backtest/signals.md)导入名单并计分，仅主项目 23:20 原任务收尾按开放日发一条[钉钉摘要](docs/backtest/scorecard.md#钉钉日报)；手工生成须 `--input-by USER --no-push`，本机看板位于 `data/reports/backtest/dashboard.html`。详见 [回测协议](docs/backtest/README.md)、[成绩单与固定看板](docs/backtest/scorecard.md)、[样本与限制](docs/backtest/score-validation.md) 与 [新增选股模型](docs/backtest/strategy-guide.md)。
 - **每周存储维护**：[存储维护](docs/storage-maintenance.md)保留最近 10 个已结束交易日原始文件并对较早快照透明压缩，巡检汇总见 `data/runs/storage-maintenance/latest.md`（不自动删除副本或清空外部缓存）。
 - **盘后六组形态复核**：[盘后形态复核](docs/shape-pilot.md)覆盖二波、宽幅震荡、堆量与缩量、串阳首阴、断板反包观察与均线突破后首次回踩（工作日 22:45 匿名量价复核，仅落本机 `data/reports/shape-pilot/index.html`、不推送，月预算上限 40 美元；只读查费用与覆盖用 `scripts/project-python -B scripts/tools/shape_pilot.py summary`）。

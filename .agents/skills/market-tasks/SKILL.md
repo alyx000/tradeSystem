@@ -88,6 +88,7 @@ metadata:
 | --- | --- |
 | 趋势主升、月线观察与历史验证 | `trend-leader`、`monthly-pattern` |
 | 串阳首阴、形态篇、均线二波 | `string-yang`、`pattern-scan`、`ma-breakout` |
+| 低位分型、突破后缩量首阴与二阴 | `julei_fractal.py`，先查两组正式日档和发送回执 |
 | 断板反包盘后 PK、尾盘、开盘复核 | `board-break daily`、`tail`、`open-review-5m`、`open-review` |
 | 情绪变化、核心生命周期、负反馈修复 | `emotion-leader`，另见下方固定流程 |
 | 尾盘强势股、每日最票候选与确认 | `tail-scan`、`daily-leaders` |

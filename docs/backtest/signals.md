@@ -20,6 +20,8 @@ scripts/project-python -B scripts/main.py backtest run --strategy new-high --sta
 
 ## 选股风险
 
+[低位分型](../julei-fractal.md)的 `julei-fractal-first`、`julei-fractal-second` 分别从正式日档导入当日新增信号。只读名单和时点证据，不将逐日跟踪当作新增候选。首阴和二阴分别核验，不依赖钉钉发送结果。
+
 [入库策略的过滤时点与证据](../selection-risk.md#选股信号入库)适用于四项日更收盘复算、宽幅震荡和前复权历史新高。R16 离线复算沿用同一过滤时点。查批次规则的 `selection-risk-v1` 标记。已封存的旧版信号和相应原件不变。风险来源缺口与技术数据缺口分开核对。
 
 ## 每日更新

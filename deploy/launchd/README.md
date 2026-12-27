@@ -34,6 +34,8 @@
 
 ## 文件
 
+工作日 22:45 原 `pattern-scan-runner.sh` 同时启动[低位分型监控](../../docs/julei-fractal.md)，与原扫描隔离。首阴、二阴各自去重，重点二阴逐日跟踪 10 个交易日。保留原扫描退出码，另看分组回执。手工预览不启动包装脚本。
+
 - `recommend-runner.sh` — 包装脚本：cd 仓库根 → source 项目 env → 调 `python3 main.py recommend`
 - `calendar-sync-runner.sh` — 包装脚本：每天预取未来 14 日宏观事件，原子更新 `tracking/calendar_auto.yaml` 并幂等同步 `calendar_events`
 - `com.alyx.tradesystem.calendar-sync.plist` — 每天 06:30 触发，早于 07:00 盘前任务；未来 7 日覆盖不足时非零退出并写 `/tmp/tradesystem-calendar-sync.log`

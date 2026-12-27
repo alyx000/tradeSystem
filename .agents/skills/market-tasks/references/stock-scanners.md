@@ -136,6 +136,10 @@ scripts/project-python scripts/main.py string-yang daily --date YYYY-MM-DD --dry
 - **守红线**：全标 `[判断]`，不出价位、不给买卖建议、不写交易计划层、不自动入关注池。
 - 依赖 env 同 volume-watch（`TUSHARE_TOKEN` + 钉钉），LLM 额外依赖 `ANTIGRAVITY_BIN`/`AGY_BIN`、可选 `LLM_MODEL`、`LLM_TIMEOUT_SECONDS`（默认 180）。
 
+## 低位分型 K 线（julei_fractal）
+
+按[低位分型](../../../../docs/julei-fractal.md)先查两组日档和送达回执。只读预览用 `scripts/project-python -B scripts/tools/julei_fractal.py --date YYYY-MM-DD --input-by USER --no-push`。工作日 22:45 复用形态入口。按突破日核对板块，首阴与二阴分别统计和推送，二阴逐日跟踪至 T+10。有效空组无反馈时静默，不能把缺口当作零命中。不得手动替代定时发送。
+
 ## 形态篇选股形态观察清单（pattern-scan）
 
 出处：`teacher_notes#444` 鞠磊《形态篇（第一节技术课程）· 牛市板块内选股形态标准》，认知 `cog_3b32e660`。

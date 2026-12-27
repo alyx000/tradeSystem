@@ -30,7 +30,7 @@
 
 ## 本地运行
 
-在主项目根目录执行。默认从信号历史库只读 27 个标准日更策略、36 个 SSE 开放日。补充选股另选。只有主项目的标准范围且截止日时槽已经入库，才会作为标准成绩参与首页选择。`--lookback` 可设 1 至 250，`--strategy` 可重复。默认不推送，没有开启推送的选项。自动任务由原服务传入 `launchd`，人工生成用 `USER`。
+在主项目根目录执行。默认从信号历史库只读 29 个标准日更策略、36 个 SSE 开放日。补充选股另选。只有主项目的标准范围且截止日时槽已经入库，才会作为标准成绩参与首页选择。`--lookback` 可设 1 至 250，`--strategy` 可重复。默认不推送，没有开启推送的选项。自动任务由原服务传入 `launchd`，人工生成用 `USER`。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest list --json
@@ -56,13 +56,14 @@ scripts/project-python -B scripts/main.py backtest run --engine rqalpha \
 
 用 `backtest inspect --strategy 名称 --start 起日 --end 止日 --source-root 数据根 --json` 检查单策略。需要原始条件或具体成交时，从独立实验的配置、批次、信号、订单、交易表和 HTML 核对。
 
-## 27 个策略、37 个原始时槽
+## 29 个策略、39 个原始时槽
 
 以下是固定目录。时槽表示同一个策略的不同观察时点或分组。相同代码可在不同策略、不同日期和不同观察时点重复出现。版本或断板原榜规则变化会拆行。不能混用旧版、人工样卡、补采与当时发布的名单。
 
 | 来源或目的 | 策略编号 | 入选范围与分组 |
 | --- | --- | --- |
 | 断板反包 | `board-break` | 09:35、09:40 和尾盘。核对父批次、名单和原排名。全候选与原榜前三分列，保留并列 |
+| [低位分型](../julei-fractal.md) | `julei-fractal-first`、`julei-fractal-second` | 突破后严格缩量首阴与二阴，两组独立，仅计正式日档新增 |
 | 盘后既有信号 | `daily-leaders`、`trend-leader`、`emotion-leader` | 依次为当时有完整候选稿的名单、当天启动、自动新增二连板。历史池状态不从今天倒推 |
 | 课程一 | `course-macd-cyq`、`course-macd-next` | 20:15 MACD 与筹码涨停，09:35、14:00 次日状态。跟踪原父池整体，核对严格上一开放日父池摘要 |
 | 课程二 | `course-amp-20cm` | 原 14:50 的 20cm 高振幅名单 |

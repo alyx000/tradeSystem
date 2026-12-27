@@ -77,6 +77,7 @@
 | `market-tasks` | `market-timing daily`、`market-timing signals`、`margin-index-correlation daily`、`margin-index-correlation signals` | 市场统计。两融联动补跑用 `--no-push` |
 | `market-tasks` | `value-watch daily`、`value-watch report`、`dram-price run`、`dram-price show` | 市场统计。区分观察、报价与归档 |
 | `market-tasks` | `trend-leader daily`、`trend-leader pool`、`string-yang daily`、`pattern-scan daily`、`ma-breakout daily` | 股票扫描。区分技术命中、验证和入池 |
+| `market-tasks` | `scripts/tools/julei_fractal.py` | [低位分型](../../docs/julei-fractal.md)按首阴、二阴核对归档、钉钉与 1/3/5/10 日统计。手工只读 |
 | `market-tasks` | `monthly-pattern daily`、`monthly-pattern pool`、`monthly-pattern backfill`、`monthly-pattern facts-backfill` | 股票扫描。历史正序回放与事实修复分开。事实修复先只读预演，收据哈希一致且无未决项、截断或漂移才写入 |
 | `market-tasks` | `monthly-pattern monitor`、`monthly-pattern monitor-daily` | 股票扫描。手工观察与定时编排分开 |
 | `market-tasks` | `board-break daily`、`board-break tail`、`board-break open-review-5m`、`board-break open-review`、`board-break minute-check` | 股票扫描。先核定时交接、正式父批次和回执 |
