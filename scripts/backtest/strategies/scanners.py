@@ -357,12 +357,14 @@ def replay(m, *, name, stages, reader, folder):
 
 def entries():
     from . import course_screens, derived, records, volume_c, yin_close
+    from .julei_fractal import entries as fractal_entries
 
     yield from course_screens.entries()
     yield from derived.entries()
     yield from volume_c.entries()
     yield from yin_close.entries()
     yield from records.entries()
+    yield from fractal_entries()
     for name, title in (
         ("volume-buildup", "持续堆量 · 最终 A"),
         ("limit-shrink", "涨停后缩量 · 最终 B"),

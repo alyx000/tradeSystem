@@ -83,6 +83,8 @@ def test_catalog_and_loopback_boundary(app):
         "ma-breakout",
         "string-yang",
         "pattern-scan",
+        "julei-fractal-first",
+        "julei-fractal-second",
         "tail-scan",
         "no-new-low",
         "opening-large-bearish",

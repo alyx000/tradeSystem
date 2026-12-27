@@ -65,6 +65,8 @@ SLOT = {
     "ma-breakout": "均线突破 · 历史龙头",
     "string-yang": "串阳首阴",
     "pattern-scan": "形态篇四条件共振",
+    "julei-fractal-first": "低位分型 · 首阴",
+    "julei-fractal-second": "低位分型 · 二阴",
     "tail-scan": "尾盘强势股",
     "no-new-low": "七天横盘 · 全候选",
     "opening-large-bearish": "开盘过大阴",

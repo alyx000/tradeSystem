@@ -347,3 +347,81 @@ def test_opening_entirely_unobserved_is_not_a_zero(source):
         },
     )
     assert not replay(source, "opening-large-bearish").batches[0]["verified"]
+
+
+def _fractal_sample(source, leg):
+    from services.board_break_intraday.data import digest
+    from services.julei_fractal import FOLDER, STAGES, VERSION
+
+    tag = dict(theme="板块", code="885517.TI", rank=2, count=12)
+    stage = STAGES[leg]
+    path = source / "data/reports" / FOLDER / D / stage / "report.json"
+    b = DAYS[-1 - leg]
+    row = dict(
+        code=A,
+        name="样本",
+        themes=[tag],
+        breakout=b,
+        base_close=10,
+        streak=6,
+        vs5=1.4,
+        vs13=1.3,
+        vs_break=0.5,
+        vol_ratio=0.8,
+        pivots=[f"2026-11-{i}" for i in range(16, 21)],
+    )
+    data = dict(
+        date=D,
+        version=VERSION,
+        input_by="launchd",
+        status="complete",
+        stage=stage,
+        breakout=b,
+        board={"active": [tag]},
+        rows=[row],
+        count=1,
+        universe=2,
+        unknown=0,
+        risk={},
+        gaps=[],
+        created_at=D + "T22:46:00+08:00",
+    )
+    doc = dict(data, sha256=digest(data))
+    save(path, doc, time="22:47")
+    return path, doc, stage
+
+
+@pytest.mark.parametrize("leg", [1, 2])
+def test_julei_two_fractal_groups_sealed_separately(source, leg):
+    from services.julei_fractal import STAGES
+
+    path, doc, stage = _fractal_sample(source, leg)
+    result = replay(source, stage)
+    assert len(result.signals) == 1 and result.signals[0].stage == stage
+    assert not replay(source, STAGES[3 - leg]).signals
+    doc["count"] = 0
+    save(path, doc, time="22:47")
+    assert replay(source, stage).batches[0]["status"] == "source_failed"
+
+
+def test_fractal_signal_history_isolated(source, tmp_path, monkeypatch):
+    import socket
+
+    from backtest.reports import archive
+    from backtest.scorecard import runner
+    from backtest.signals import query
+
+    stages = [_fractal_sample(source, i)[2] for i in (2, 1)]
+    out = tmp_path / "scores"
+    monkeypatch.setattr(socket.socket, "connect", lambda *args: pytest.fail("不许联网"))
+    monkeypatch.setattr(archive, "ROOT", source)
+    monkeypatch.setattr(archive, "OUTPUT", out)
+    monkeypatch.setattr(runner, "window", lambda *args: DAYS)
+    monkeypatch.setattr(archive, "code_identity", lambda: {"commit": "fixture"})
+    result = runner.run(
+        source, out, D, 36, "USER", now=local(D, "23:20"), sync_signals=True
+    )
+    assert result["signal_history"]["status"] == "complete"
+    for stage in stages:
+        rows = query.search(out, D, A, stage)["items"]
+        assert len(rows) == 1 and rows[0]["feedback"]["states"]["10"] == "pending"
