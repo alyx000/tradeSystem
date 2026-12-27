@@ -18,6 +18,7 @@
 
 - 历史天量：`scripts/project-python scripts/main.py volume-record daily --date YYYY-MM-DD --input-by USER [--metric both|volume|amount] [--no-push] [--dry-run] [--json]`，默认成交量/成交额分别核验上市以来严格新高，随20:00盘后既有调度归档并推钉钉；简洁名单、倍数与双创结果，一句缺口提示，详细诊断留本地。`volume-record push --date YYYY-MM-DD --input-by USER`只补发归档、相同内容去重。完整契约见`.agents/skills/market-tasks/SKILL.md`历史天量章节；只写`data/reports/volume-record/`报告/基线/回执，不写业务库或池计划。
 
+- R31 前复权历史新高只作市场观察，保留风险过滤及[旧版选股的历史研究](../../docs/backtest/signals.md#回测怎样取数)。历史天量独立选股不变。
 - `scripts/project-python scripts/main.py new-high daily|trend|backfill ...`（前复权历史新高统计：全市场当日日线 + `adj_factor` 计算 `high*adj_factor`，维护 `stock_adjusted_high_watermark` 历史水位，按申万二级聚合落 `daily_new_high_stats`；`daily` 默认落库+本地 MD/JSON 报告、不推送，`--push` 才推钉钉；`--dry-run` 不落库不落报告；`trend` 只读最近 N 日；`backfill` 默认近 5 年按日期正序建立水位和历史统计，报告每行业默认 Top10，完整明细保留 SQLite/JSON；生产入口随 `main.py post` / `cmd_post` 工作日 20:00 执行，复用 `today-post` 单一调度，不挂独立 launchd、不进 APScheduler；仅写两张业务表及仓库根 `data/reports/new-high/` 的目标日文件，不自动推钉钉；仅在 schema 完整、stats/watermark 尾日基线相等且尾日至目标日的自然日日历完整时，按 `trade_calendar` 开放日升序补缺；申万行业源必须成功且非空，行情/复权代码不得重复、有效 join 必须 100%、有效行情数≥4000、行情唯一代码/复权宇宙覆盖≥95%、行情代码/申万二级覆盖≥99%、相邻 canonical 市场数比率须在 98%～102%，否则失败且不推进水位；canonical 日只追加不原地覆盖，单日两表同事务，`BEGIN IMMEDIATE` 后二次查重并复核 stats/watermark 尾日 CAS，尾日变化动态重规划；成功前缀保留、失败日停止且下次续跑；报告先序列化并经同目录临时文件原子替换，`already_complete` 保留有效报告、自动修复缺失或损坏文件；失败隔离不影响 `cmd_post` 主流程及 margin；手工 `daily` 复用连续补缺协调器，`backfill` 强制刷新范围内年度交易日历、已有 canonical 日期只跳过，并拒绝任何跳过尾日后开放日的范围，任意历史更正必须从可信 checkpoint 重建后缀，禁止用未来水位原地重算；全 [事实] 守红线，不写计划层、不入池）
 
 ## 择时与创业板指权重

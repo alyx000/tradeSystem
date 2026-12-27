@@ -335,7 +335,7 @@ def test_0408_first_stock_event_not_theme_or_replay(source, monkeypatch):
     save(path, {}, d, "09:43")
     entries = [
         {"code": c, "mode": k, "slot": "09:42", "name": "甲"}
-        for c, k in [(A, "volume"), ("885728.TI", "mainline")]
+        for c, k in [(A, "volume"), (A, "string"), ("885728.TI", "mainline")]
     ]
     monkeypatch.setattr(
         courses.receipts,
@@ -353,6 +353,11 @@ def test_0408_first_stock_event_not_theme_or_replay(source, monkeypatch):
         result = courses.events(m, d, local(d, "23:00"), "0408")
         assert result["n"] == 1 and result["state"] == "partial"
         assert result["rows"][0]["code"] == A and result["slots"]["0942"] == "complete"
+        assert result["origin"] == "monitor"
+        assert {ev["label"] for ev in result["rows"][0]["events"]} == {
+            courses.MODES["volume"],
+            courses.MODES["string"],
+        }
 
 
 def test_pk_all_matches_verified():
@@ -465,7 +470,7 @@ def test_0408_frozen_list_not_limited_to_triggered_or_reviewed(source, monkeypat
             "models": {
                 "volume": [{"code": A, "name": "甲"}, {"code": B, "name": "乙"}],
                 "weak": [{"code": A, "name": "甲"}],
-                "string": [],
+                "string": [{"code": B, "name": "乙"}],
             },
             "coverage": {
                 k: {"status": "complete"}
@@ -476,23 +481,33 @@ def test_0408_frozen_list_not_limited_to_triggered_or_reviewed(source, monkeypat
     monkeypatch.setattr(courses.receipts, "read_plan", lambda *_: plan)
     with Market(source, DAY, d) as m:
         rows = courses.prepared(m, d, local(d, "23:20"))
-        assert [r["n"] for r in rows] == [1, 2, 0]
-        assert [r["origin"] for r in rows] == ["monitor", "supplement", "supplement"]
+        assert [r["n"] for r in rows] == [1, 2, 1]
+        assert [r["origin"] for r in rows] == ["monitor", "supplement", "monitor"]
         assert all(r["basis_day"] == DAYS[-2] and r["day"] == d for r in rows)
         assert rows[0]["prepared_by"] == "launchd"
         assert rows[0]["rows"][0]["code"] == A
         assert rows[0]["rows"][0]["available_at"] == local(d, "09:15").isoformat()
-        plan["signal"]["models"]["weak"] = []
-        empty = courses.prepared(m, d, local(d, "23:20"))[0]
-        assert empty["origin"] == "monitor"
-        assert empty["state"] == "complete" and empty["n"] == 0
+        assert rows[2]["rows"][0]["code"] == B
+        assert rows[2]["rows"][0]["available_at"] == local(d, "09:15").isoformat()
+        plan["signal"]["coverage"]["string"]["status"] = "partial"
+        partial = courses.prepared(m, d, local(d, "23:20"))[2]
+        assert (partial["origin"], partial["state"], partial["n"]) == ("monitor", "partial", 1)
+        plan["signal"]["coverage"]["string"]["status"] = "complete"
+        for mode in ("weak", "string"):
+            plan["signal"]["models"][mode] = []
+        weak, _, string = courses.prepared(m, d, local(d, "23:20"))
+        for empty in (weak, string):
+            assert empty["origin"] == "monitor"
+            assert empty["state"] == "complete" and empty["n"] == 0
         plan["input_by"] = "USER"
         manual = courses.prepared(m, d, local(d, "23:20"))
         assert all(r["origin"] == "monitor" for r in manual)
 
 
 @pytest.mark.parametrize("state", ["unarchived", "source_failed"])
-def test_0408_weak_missing_or_invalid_is_monitor_only(source, monkeypatch, state):
+def test_0408_weak_and_string_missing_or_invalid_stay_monitors(
+    source, monkeypatch, state
+):
     from backtest.data.point_in_time import Market
     from backtest.signals import courses
 
@@ -507,7 +522,7 @@ def test_0408_weak_missing_or_invalid_is_monitor_only(source, monkeypatch, state
         rows = [
             b for b in courses.read(m, local(d, "23:20")) if b["stage"] == "prepared"
         ]
-    assert [r["origin"] for r in rows] == ["monitor", "supplement", "supplement"]
+    assert [r["origin"] for r in rows] == ["monitor", "supplement", "monitor"]
     assert all(r["state"] == state and r["n"] is None for r in rows)
 
 
@@ -724,5 +739,8 @@ def test_shape_review_separate_and_0408_unchecked_keep_unknown(source):
         )
         checks = courses.opinions(m, d, local(d, "23:20"), "close")
         assert len(checks) == 2 and checks[0]["state"] == "partial"
+        string = next(b for b in checks if b["stage"] == "string")
+        assert string["origin"] == "review"
+        assert [r["ai"] for r in string["rows"]] == ["成立", None]
         assert [r["ai"] for r in checks[0]["rows"]] == ["成立", None]
         assert checks[0]["rows"][1]["review_status"] == "unverified"

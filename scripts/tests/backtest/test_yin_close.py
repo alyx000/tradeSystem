@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import contextmanager
 
 import pytest
+from backtest.data.calendar import local
 from backtest.data.point_in_time import Market
 from backtest.registry import strategy
 
@@ -201,6 +202,35 @@ def example(
 
 def matches(m, name="course-yin-close"):
     return [(s.day, s.stage, s.code) for s in strategy(name).replay(m).signals]
+
+
+def test_yin_pool_and_close_still_recompute_for_cross_check_only(source, monkeypatch):
+    from backtest.reports import archive
+    from backtest.signals import build, playback
+    from backtest.strategies.selection import RULE
+
+    monkeypatch.setattr(archive, "ROOT", source.parent)
+    pool, close = "course-yin-pool", "course-yin-close"
+    with example(source) as m:
+        books = playback.load(m, [pool, close])
+        assert m.signal_source == "legacy_archives"
+        batches = [
+            b
+            for name in (pool, close)
+            for b in build.project(m, strategy(name), books[name], local(T6, "23:20"))
+            if b["n"]
+        ]
+        assert [(b["day"], b["stage"], b["origin"]) for b in batches] == [
+            (T1, "yin-pool", "monitor"),
+            (T2, "yin-first", "monitor"),
+            (T2, "yin-variant", "monitor"),
+            (T3, "yin-doji", "monitor"),
+        ]
+        assert batches[0]["state"] == "complete" and batches[0]["rows"][0]["code"] == A
+        assert all(RULE in b["rule"] for b in batches)
+        assert [b["state"] for b in batches[1:]] == ["partial", "complete", "partial"]
+        assert "前置观察日" in batches[1]["reason"]
+        assert "前置观察日" in batches[3]["reason"]
 
 
 def test_t0_to_t3_no_repeated_first_or_unavailable_archive(source):

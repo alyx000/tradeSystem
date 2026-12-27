@@ -30,7 +30,7 @@
 
 ## 本地运行
 
-在主项目根目录执行。默认从信号历史库只读 29 个标准日更策略、36 个 SSE 开放日。补充选股另选。只有主项目的标准范围且截止日时槽已经入库，才会作为标准成绩参与首页选择。`--lookback` 可设 1 至 250，`--strategy` 可重复。默认不推送，没有开启推送的选项。自动任务由原服务传入 `launchd`，人工生成用 `USER`。
+在主项目根目录执行。默认从信号历史库只读 25 个标准日更策略、36 个 SSE 开放日。补充选股另选。只有主项目的标准范围且截止日时槽已经入库，才会作为标准成绩参与首页选择。`--lookback` 可设 1 至 250，`--strategy` 可重复。默认不推送，没有开启推送的选项。自动任务由原服务传入 `launchd`，人工生成用 `USER`。
 
 ```sh
 scripts/project-python -B scripts/main.py backtest list --json
@@ -45,8 +45,8 @@ scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 -
 
 ```sh
 scripts/project-python -B scripts/main.py backtest run --engine vectorbt \
-  --strategy course-yin-close --stage yin-first --cohort all --include-partial \
-  --start 2026-11-18 --end 2026-12-11 --source-root /Users/alyx/tradeSystem \
+  --strategy course-yin-break --stage yin-break-2015 --cohort all --include-partial \
+  --start 2026-12-14 --end 2026-12-25 --source-root /Users/alyx/tradeSystem \
   --input-by USER --no-push --json
 scripts/project-python -B scripts/main.py backtest run --engine rqalpha \
   --strategy volume-buildup --entry next-window --cohort all --hold 1 --include-partial \
@@ -56,7 +56,7 @@ scripts/project-python -B scripts/main.py backtest run --engine rqalpha \
 
 用 `backtest inspect --strategy 名称 --start 起日 --end 止日 --source-root 数据根 --json` 检查单策略。需要原始条件或具体成交时，从独立实验的配置、批次、信号、订单、交易表和 HTML 核对。
 
-## 29 个策略、39 个原始时槽
+## 25 个策略、32 个原始时槽
 
 以下是固定目录。时槽表示同一个策略的不同观察时点或分组。相同代码可在不同策略、不同日期和不同观察时点重复出现。版本或断板原榜规则变化会拆行。不能混用旧版、人工样卡、补采与当时发布的名单。
 
@@ -65,11 +65,9 @@ scripts/project-python -B scripts/main.py backtest run --engine rqalpha \
 | 断板反包 | `board-break` | 09:35、09:40 和尾盘。核对父批次、名单和原排名。全候选与原榜前三分列，保留并列 |
 | [低位分型](../julei-fractal.md) | `julei-fractal-first`、`julei-fractal-second` | 突破后严格缩量首阴与二阴，两组独立，仅计正式日档新增 |
 | 盘后既有信号 | `daily-leaders`、`trend-leader`、`emotion-leader` | 依次为当时有完整候选稿的名单、当天启动、自动新增二连板。历史池状态不从今天倒推 |
-| 课程一 | `course-macd-cyq`、`course-macd-next` | 20:15 MACD 与筹码涨停，09:35、14:00 次日状态。跟踪原父池整体，核对严格上一开放日父池摘要 |
-| 课程二 | `course-amp-20cm` | 原 14:50 的 20cm 高振幅名单 |
+| 课程一 | `course-macd-cyq` | R05 在 20:15 按 MACD 与筹码条件选股。次日 09:35、14:00 跟踪原名单，保留通知与[历史研究](signals.md#回测怎样取数)，R06 不再单独计分 |
+| 课程二 | `course-amp-20cm` | R07 在 14:50 选出的 20cm 高振幅正式名单，沿用原风险过滤和通知 |
 | 涨停次日放量大阴线突破 | `course-yin-break`、`course-yin-live`、`course-yin-variant`、`course-yin-doji` | 收盘首次突破、09:35 和 14:00 盘中待确认、三个时槽反包变体、盘后缩量十字星 |
-| 课程二复算 | `course-amp-close` | 昨日非一字 20cm 涨停，今日振幅大于 8%，涨跌幅大于 −5% 且不超过 3%，剔除收盘涨停。核对当天真实限价 |
-| 涨停次日放量大阴线突破复算 | `course-yin-pool`、`course-yin-close` | 当日新增的放量大阴线。收盘研究分为 `yin-first`、`yin-variant` 和 `yin-doji`，不与盘中名单合并 |
 | 持续堆量与涨停后缩量 | `volume-buildup`、`limit-shrink` | 使用同一归档中最终通过的 A 与 B 当日集合。历史出现、排除项、未核清项不并入。缺 B 的部分批次不证明市场上没有信号 |
 | 板后高量再缩量 C 组 | `limit-contraction` | [正式 C 组](../volume-buildup.md)仅取同日合并回执绑定的当日命中，近五日跟踪单列 |
 | 宽幅震荡 | `tgb-wide-range` | 读取已核验的 MA30 版当日名单。逐项核对规则、日期、覆盖和证据 |
@@ -79,7 +77,11 @@ scripts/project-python -B scripts/main.py backtest run --engine rqalpha \
 
 ### 复算与历史边界
 
-- 板后高量再缩量的 R16（`limit-contraction-close`）仅用于[历史回测与离线复算](signals.md#回测怎样取数)。不进入 23:20 新信号导入、标准成绩或日报。正式 C 组 R15 缺档时保留缺口，历史复算不能替代正式名单。
+- 课程二收盘复算 R14（`course-amp-close`）停止日更，不生成标准或自选成绩单，保留旧成绩、[历史回测与离线复算](signals.md#回测怎样取数)。R07 缺档时保留缺口。
+- 课程三的 R17 待突破名单复算（`course-yin-pool`）和 R18 突破、反包与回踩复算（`course-yin-close`）保留[每日交叉核验和历史研究](signals.md#回测怎样取数)，不生成标准或自选成绩单。原始待突破观察池、R08 至 R11 的筛选和跟踪保持原口径。复算发现差异时保留双方证据，不补入正式名单。
+- R31 前复权历史新高（`new-high`）退出独立选股，单独或与其他模型混合提交均不接受计分。每日新高统计、行业分布、趋势和风险过滤保留，见[观察记录与历史研究](signals.md#回测怎样取数)。历史天量（`volume-record`）仍按原规则计分。
+- R25 主线板块串阳首阴（`string-yang`）按原规则选股并计分。0408 串阳首阴事前名单 R37（`course-0408-string`）只作[盘中观察和历史研究](signals.md#回测怎样取数)，不接受单独或混合计分。R36 均量线自动准备名单仍可作为补充选股单独研究。
+- 板后高量再缩量的 R16（`limit-contraction-close`）保留[历史回测与离线复算](signals.md#回测怎样取数)。有完整凭据的旧批次仍可手动生成历史成绩单。不进入 23:20 新信号导入、标准成绩或日报。正式 C 组 R15 缺档时保留缺口，历史复算不能替代正式名单。
 
 - 正式课程名单只认原模型、参数、时槽、内容摘要、生成时刻和归档时刻。历史演练、试卡和次日补出的名单都不计入当时可用名单。缺筹码换手率序列时不构造课程一伪信号。
 - 涨停次日放量大阴线突破先核前一日 1 至 3 连板、非风险标识、非北交所和可核行情。市值不超过 200 亿元，阴线实体至少 3%，换手率按同口径至少为前日两倍。首次收盘越过复权阴线高点即消耗观察机会，当天仍需满足原阳线和涨幅条件才入选。次日变体按日内最高价越线另判，回踩十字星跟踪突破后 5 日。三个分组分别需要最多 40、1、45 个连续前置观察日。资料不足时保留部分或失败状态，前日已核名单可以独立于当日新池接受检验。

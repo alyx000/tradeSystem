@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 
 from ..data.calendar import stamp
 from ..data.sources import INVALID
-from ..registry import strategy
+from ..registry import strategy, validate_scorecard_strategies
 from ..reports.formatting import SLOT
 from ..strategies.post_sources import verified_limit_count
 from .context import BUCKETS, environment
@@ -336,6 +336,7 @@ def assemble(m, names, asof, *, books=None):
         or m.days[-1] != m.end
     ):
         raise ValueError("策略或成绩截止日有误")
+    validate_scorecard_strategies(names)
     if books is None:
         from ..signals import playback
 

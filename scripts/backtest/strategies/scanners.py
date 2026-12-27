@@ -15,7 +15,7 @@ from services.emotion_leader.history import normalize_code
 
 from ..data.calendar import TZ, local, stamp
 from ..data.sources import INVALID
-from ..registry import Playback, Strategy
+from ..registry import MONITOR_REPLAYS, Playback, Strategy
 from .post import _apply
 from .post_sources import Archive, Item
 from .selection import SCREENS, filter_archive
@@ -388,11 +388,12 @@ def strategies():
     return [
         Strategy(
             name,
-            title,
+            title + "（仅历史研究）" if name in MONITOR_REPLAYS else title,
             "screen-replay-1",
             stages,
             folder,
             partial(replay, name=name, stages=stages, reader=reader, folder=folder),
+            history_only=name in MONITOR_REPLAYS,
         )
         for name, title, folder, stages, reader in entries()
     ]

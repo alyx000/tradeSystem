@@ -233,7 +233,7 @@ describe('本地回测工作台', () => {
     const existing = fetchMock.getMockImplementation()!
     const models = [
       ...strategies.map((model) => ({ ...model, standard_scorecard: true })),
-      { name: 'new-high', title: '历史新高', version: 'v1', stages: ['close'], standard_scorecard: false },
+      { name: 'board-break-close', title: '断板反包 · 盘后', version: 'v1', stages: ['close'], standard_scorecard: false },
     ].map((model) => ({ ...model, signal_source: 'signals.sqlite3' }))
     fetchMock.mockImplementation(async (url: string, opt?: RequestInit) => {
       if (url.endsWith('/strategies')) return json({ strategies: models, frameworks: {} })
@@ -249,8 +249,9 @@ describe('本地回测工作台', () => {
     fireEvent.click(screen.getByRole('button', { name: /新建实验/ }))
     const form = within(screen.getByRole('form', { name: '新建回测' }))
     expect(form.getByText(/上海时间 · 统一信号历史库/)).toBeInTheDocument()
-    fireEvent.click(form.getByLabelText('历史新高'))
-    expect(form.getByText(/补充模型.*历史新高/)).toBeInTheDocument()
+    expect(form.queryByLabelText(/历史新高/)).toBeNull()
+    fireEvent.click(form.getByLabelText('断板反包 · 盘后'))
+    expect(form.getByText(/补充模型.*断板反包 · 盘后/)).toBeInTheDocument()
     expect(form.getByLabelText('盘后')).toBeInTheDocument()
   })
 
@@ -333,21 +334,21 @@ describe('本地回测工作台', () => {
     expect(block.getByText(/自选范围/)).toBeInTheDocument()
     expect(block.queryByText(/标准日更/)).toBeNull()
   })
-  it('筛选模型保留已有选择，复算时槽带中文名称和原阶段键', async () => {
+  it('筛选模型保留已有选择，反包时槽带中文名称和原阶段键', async () => {
     const existing = fetchMock.getMockImplementation()!
     const models = [
       ...strategies,
       {
-        name: 'course-yin-close',
-        title: '涨停次日放量大阴线突破 · 突破、反包与回踩复算',
+        name: 'course-yin-variant',
+        title: '涨停次日放量大阴线突破 · 次日反包',
         version: '1',
-        stages: ['yin-first', 'yin-doji'],
+        stages: ['yin-variant-0935', 'yin-variant-1400', 'yin-variant-2015'],
       },
       {
-        name: 'course-macd-next',
-        title: '课程一次日',
+        name: 'course-yin-live',
+        title: '大阴线盘中突破',
         version: '1',
-        stages: ['macd-next-0935'],
+        stages: ['yin-live-0935', 'yin-live-1400'],
       },
     ]
     fetchMock.mockImplementation(async (url: string, opt?: RequestInit) =>
@@ -360,24 +361,25 @@ describe('本地回测工作台', () => {
     fireEvent.click(screen.getByRole('button', { name: /新建实验/ }))
     const f = within(screen.getByRole('form', { name: '新建回测' }))
     const search = f.getByRole('searchbox', { name: '筛选模型' })
+    expect(f.queryByLabelText(/突破、反包与回踩复算/)).toBeNull()
     for (const text of ['0935', '09:35', '09：35']) {
       fireEvent.change(search, { target: { value: text } })
-      expect(f.getByLabelText('课程一次日')).not.toBeChecked()
+      expect(f.getByLabelText('大阴线盘中突破')).not.toBeChecked()
     }
-    fireEvent.change(search, { target: { value: 'yin-first' } })
+    fireEvent.change(search, { target: { value: 'yin-variant-2015' } })
     expect(f.queryByLabelText('每日最票候选稿')).toBeNull()
-    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 突破、反包与回踩复算'))
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 次日反包'))
     fireEvent.change(search, { target: { value: '' } })
     expect(f.getByLabelText('断板反包')).toBeChecked()
-    const first = f.getByLabelText('涨停次日放量大阴线突破 · 收盘首次突破最高价复算')
+    const first = f.getByLabelText('涨停次日放量大阴线突破 · 次日反包收盘')
     fireEvent.click(first)
     expect(f.getByText(/时段不匹配，未纳入.*断板反包/)).toBeInTheDocument()
-    expect(f.getByText(/生效时段.*收盘首次突破最高价复算/)).toBeInTheDocument()
-    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 突破、反包与回踩复算'))
+    expect(f.getByText(/生效时段.*次日反包收盘/)).toBeInTheDocument()
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 次日反包'))
     expect(f.queryByText(/时段不匹配/)).toBeNull()
-    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 突破、反包与回踩复算'))
-    expect(f.getByLabelText('涨停次日放量大阴线突破 · 收盘首次突破最高价复算')).not.toBeChecked()
-    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 收盘首次突破最高价复算'))
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 次日反包'))
+    expect(f.getByLabelText('涨停次日放量大阴线突破 · 次日反包收盘')).not.toBeChecked()
+    fireEvent.click(f.getByLabelText('涨停次日放量大阴线突破 · 次日反包收盘'))
     fireEvent.click(f.getByLabelText(/纳入部分批次/))
     fireEvent.click(f.getByRole('button', { name: '运行并归档' }))
     await waitFor(() =>
@@ -386,10 +388,10 @@ describe('本地回测工作台', () => {
     const posted = JSON.parse(
       fetchMock.mock.calls.find(([, opt]) => opt?.method === 'POST')![1].body,
     )
-    expect(posted.job.strategies).toEqual(['board-break', 'course-yin-close'])
+    expect(posted.job.strategies).toEqual(['board-break', 'course-yin-variant'])
     expect(posted.job.params).toMatchObject({
       cohort: 'all',
-      stages: ['yin-first'],
+      stages: ['yin-variant-2015'],
       include_partial: true,
     })
   })

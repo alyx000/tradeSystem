@@ -8,6 +8,7 @@ from services.shape_pilot import pilot, review, sources
 from ..config import parse_json
 from ..data.calendar import TZ, local, stamp
 from ..data.sources import INVALID
+from ..registry import MONITOR_0408
 from ..strategies.scanners import require
 from . import course_archives as receipts
 from . import store
@@ -529,7 +530,7 @@ def reviews(m, day, asof):
 
 def _prepared_origin(mode, actor="launchd", *, legacy=False):
     # 仅旧库升级核对已验证名单时沿用原身份，sync 仍会校验原件与旧批次一致。
-    if actor != "launchd" or (mode == "weak" and not legacy):
+    if actor != "launchd" or (mode in MONITOR_0408 and not legacy):
         return "monitor"
     return "supplement"
 

@@ -6,7 +6,7 @@ from itertools import groupby
 from ..config import parse_json
 from ..data.calendar import local
 from ..data.point_in_time import Market
-from ..registry import OFFLINE_REPLAYS, strategy
+from ..registry import MONITOR_REPLAYS, OFFLINE_REPLAYS, strategy
 from ..reports import home
 from ..scorecard import storage
 from ..scorecard.context import environment
@@ -86,9 +86,10 @@ def _collect(source, db, days, names, asof):
                     previous[key] = _identity(b)
             elif not b.get("provisional"):
                 sealed[key] = b
+        # 盘中跟踪和选股共用原件校验与封存，只有 names 参与成绩单和通知核对。
         missing = tuple(
             n
-            for n in names
+            for n in (*names, *MONITOR_REPLAYS)
             if any((day, n, t) not in sealed for t in strategy(n).stages)
         )
         extra = not stored or any(not sig or _key(b) not in sealed for b, sig in stored)

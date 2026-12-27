@@ -105,8 +105,16 @@ class Replay(Protocol):
     def __call__(self, market: Market) -> Playback: ...
 
 
-# 保留原适配器供独立旧档离线复算，标准日更不再生成这些策略的信号。
-OFFLINE_REPLAYS = frozenset({"limit-contraction-close"})
+# R14 仅供历史研究与离线复算，不允许生成自选成绩单。R16 保留手动历史计分。
+RESEARCH_ONLY_REPLAYS = frozenset({"course-amp-close"})
+# 两者均保留原适配器与已封存的批次，标准日更不再生成新信号。
+OFFLINE_REPLAYS = RESEARCH_ONLY_REPLAYS | {"limit-contraction-close"}
+# R06 盘中跟踪、R17 待突破池和 R18 三项收盘复算仍每日核验。新记录仅作观察，旧凭据可回放。
+MONITOR_REPLAYS = ("course-macd-next", "course-yin-pool", "course-yin-close")
+# 0408 事前名单由课程归档导入。R35 和 R37 只作观察，R36 仍可单独选股。
+MONITOR_0408 = {"weak": "弱转强", "string": "串阳首阴"}
+# R31 保留每日新高统计与历史选股回放，后续导入只作观察。
+MONITOR_SUPPLEMENTS = frozenset({"new-high"})
 
 
 @dataclass(frozen=True)
@@ -150,6 +158,10 @@ def strategies():
 
 def catalog():
     """当前可选策略，包括离线复算和补充选股。"""
+    return [model for model in _registered() if not model.history_only]
+
+
+def _registered():
     from .strategies import board_break, post, scanners
 
     return [
@@ -164,7 +176,27 @@ def catalog():
         *post.strategies(),
         *scanners.strategies(),
         *(
-            Strategy(name, title, "supplement-v1", slots, "signals.sqlite3", None)
+            Strategy(
+                f"course-0408-{mode}",
+                f"0408 · {title}事前名单（仅历史研究）",
+                "supplement-v1",
+                ("prepared",),
+                "signals.sqlite3",
+                None,
+                history_only=True,
+            )
+            for mode, title in MONITOR_0408.items()
+        ),
+        *(
+            Strategy(
+                name,
+                title + "（仅历史研究）" if name in MONITOR_SUPPLEMENTS else title,
+                "supplement-v1",
+                slots,
+                "signals.sqlite3",
+                None,
+                history_only=name in MONITOR_SUPPLEMENTS,
+            )
             for name, title, slots in (
                 ("board-break-close", "断板反包 · 盘后", ("close",)),
                 ("new-high", "前复权历史新高", ("close",)),
@@ -176,30 +208,26 @@ def catalog():
                     ("wave", "weekly", "monthly", "earnings"),
                 ),
                 ("course-0408-volume", "0408 · 均量线事前名单", ("prepared",)),
-                ("course-0408-string", "0408 · 串阳首阴事前名单", ("prepared",)),
             )
         ),
     ]
 
 
 def strategy(name, *, include_history=True):
-    # 旧实验和显式离线研究仍须能解析原策略，回放只读取已封存的补充选股。
-    if name == "course-0408-weak":
-        if not include_history:
-            raise ValueError("0408 弱转强事前名单仅历史研究可用")
-        return Strategy(
-            name,
-            "0408 · 弱转强事前名单（仅历史研究）",
-            "supplement-v1",
-            ("prepared",),
-            "signals.sqlite3",
-            None,
-            history_only=True,
-        )
-    for item in catalog():
+    for item in _registered():
         if item.name == name:
+            if item.history_only and not include_history:
+                raise ValueError(f"策略 {name} 仅历史研究可用")
             return item
     raise ValueError(f"未知策略 {name}")
+
+
+def validate_scorecard_strategies(names):
+    """成绩单入口与直接传入回放结果的组装路径共用同一限制。"""
+    for name in names:
+        strategy(name, include_history=False)
+        if name in RESEARCH_ONLY_REPLAYS:
+            raise ValueError(f"{name} 已退出成绩单，仅支持历史回测与离线复算")
 
 
 COHORTS = ("pk", "all", "ranked", "observed", "not-observed", "rejected", "mechanical")

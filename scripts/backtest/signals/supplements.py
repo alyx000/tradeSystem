@@ -1,4 +1,4 @@
-"""回测目录外的本机正式选股名单。原始、复核、事件分开，不改变成绩单分母。"""
+"""本机补充选股与市场观察。独立保留归档证据，不改变标准成绩单分母。"""
 
 import math
 from datetime import datetime
@@ -9,6 +9,7 @@ from services.shape_pilot import additional
 from ..config import parse_json
 from ..data.calendar import TZ, local, sql_stamp, stamp
 from ..data.sources import INVALID
+from ..registry import MONITOR_SUPPLEMENTS
 from ..reports import archive
 from ..strategies.scanners import require
 from ..strategies.selection import RULE, gate_at
@@ -131,12 +132,17 @@ def read(m, asof):
             ("new-high", "历史新高", "adjusted-high-v1", "new-high", highs),
         ):
             path = m.base / pattern / (day + ".json")
+            # 旧版已核名单升级时保留原身份，由 sync 逐项比对原件。
+            monitor = (
+                name in MONITOR_SUPPLEMENTS
+                and (day, name, "close") not in m.legacy_selection
+            )
             batch = {
                 "day": day,
                 "strategy": name,
                 "stage": "close",
                 "title": title,
-                "origin": "supplement",
+                "origin": "monitor" if monitor else "supplement",
                 "rule": rule,
                 "state": "unarchived",
                 "n": None,

@@ -63,15 +63,18 @@ def test_catalog_and_loopback_boundary(app):
     assert response.status_code == 200
     flags = {s["name"]: s["standard_scorecard"] for s in response.json()["strategies"]}
     assert flags["limit-contraction"] and not flags["limit-contraction-close"]
+    standard = [s for s in response.json()["strategies"] if s["standard_scorecard"]]
+    assert len(standard) == 25
+    assert sum(len(s["stages"]) for s in standard) == 32
+    assert flags["julei-fractal-first"] and flags["julei-fractal-second"]
+    assert flags["course-amp-20cm"] and not flags["course-amp-close"]
     assert {s["name"] for s in response.json()["strategies"]} == {
         "board-break",
         "board-break-close",
-        "new-high",
         "course-0811",
         "course-0823",
         "course-0323",
         "course-0408-volume",
-        "course-0408-string",
         "daily-leaders",
         "trend-leader",
         "emotion-leader",
@@ -89,7 +92,6 @@ def test_catalog_and_loopback_boundary(app):
         "no-new-low",
         "opening-large-bearish",
         "course-macd-cyq",
-        "course-macd-next",
         "course-amp-20cm",
         "course-yin-break",
         "course-yin-live",
@@ -97,8 +99,6 @@ def test_catalog_and_loopback_boundary(app):
         "course-yin-doji",
         "weekly-dip",
         "course-amp-close",
-        "course-yin-close",
-        "course-yin-pool",
         "volume-record",
         "monthly-focus",
     }
@@ -125,7 +125,31 @@ def test_catalog_and_loopback_boundary(app):
         {"job": {**CFG, "source_root": "/"}, "input_by": "USER"},
         {"job": {**CFG, "strategies": ["__import__"]}, "input_by": "USER"},
         {"job": {**CFG, "strategies": ["trend-breakout"]}, "input_by": "USER"},
+        {"job": {**CFG, "strategies": ["new-high"]}, "input_by": "USER"},
+        {
+            "job": {**CFG, "strategies": ["volume-record", "new-high"]},
+            "input_by": "USER",
+        },
         {"job": {**CFG, "strategies": ["course-0408-weak"]}, "input_by": "USER"},
+        {"job": {**CFG, "strategies": ["course-0408-string"]}, "input_by": "USER"},
+        {
+            "job": {**CFG, "strategies": ["string-yang", "course-0408-string"]},
+            "input_by": "USER",
+        },
+        {"job": {**CFG, "strategies": ["course-yin-pool"]}, "input_by": "USER"},
+        {"job": {**CFG, "strategies": ["course-yin-close"]}, "input_by": "USER"},
+        {
+            "job": {**CFG, "strategies": ["course-yin-variant", "course-yin-close"]},
+            "input_by": "USER",
+        },
+        {
+            "job": {**CFG, "strategies": ["course-yin-break", "course-yin-pool"]},
+            "input_by": "USER",
+        },
+        {
+            "job": {**CFG, "strategies": ["course-macd-cyq", "course-macd-next"]},
+            "input_by": "USER",
+        },
         {
             "job": {**CFG, "engine": "vectorbt", "operation": "optimize"},
             "input_by": "USER",

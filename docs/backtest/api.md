@@ -76,7 +76,7 @@ sequenceDiagram
 | --- | --- | --- | --- | --- |
 | `input_by` | 字符串 | 是 | 无 | CLI 写作 `--input-by`。只在本机清单存储，工作台不呈现 |
 | `job.start / end` | 日期字符串 | 是 | 无 | YYYY-MM-DD，含首尾，最多相差 3660 天。组合从 2023 年起 |
-| `job.strategies` | 字符串数组 | 否 | `["board-break"]` | 仅限 `GET /api/backtest/strategies` 列出的策略，不能重复。旧编号 `course-0408-weak` 不接受新提交（422），已归档实验仍可查看，历史研究见[离线命令](signals.md#回测怎样取数) |
+| `job.strategies` | 字符串数组 | 否 | `["board-break"]` | 仅限 `GET /api/backtest/strategies` 列出的策略，不能重复。旧编号 `course-macd-next`、`course-yin-pool`、`course-yin-close`、`new-high`、`course-0408-weak` 和 `course-0408-string` 单独或混合提交均返回 422，已归档实验仍可查看，历史研究见[离线命令](signals.md#回测怎样取数) |
 | `job.operation / engine` | 枚举 | 否 | `run / vectorbt` | `optimize` 缺省选择 `rqalpha`，研究列和组合两层都执行 |
 | `job.seed` | 整数 | 否 | 1212 | 日期簇抽样，不随机打乱交易日 |
 | `job.params` | 对象 | 否 | `Params()` | 筛选、时段、权重、持有和成本。[完整校验定义](../../scripts/backtest/config.py) |

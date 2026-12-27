@@ -49,11 +49,34 @@ def test_architecture_parser_isolated_and_reject_push():
     assert any(x["name"] == "board-break" for x in data["strategies"])
     flags = {x["name"]: x["standard_scorecard"] for x in data["strategies"]}
     assert flags["limit-contraction"] and not flags["limit-contraction-close"]
-    assert "course-0408-weak" not in flags
-    assert {"course-0408-volume", "course-0408-string"} <= flags.keys()
-    weak = cli("inspect", "--strategy", "course-0408-weak")["strategy"]
-    assert weak["history_only"] and not weak["standard_scorecard"]
-    assert weak["stages"] == ["prepared"]
+    assert flags["course-amp-20cm"] and not flags["course-amp-close"]
+    assert cli("inspect", "--strategy", "course-amp-close")["strategy"] == next(
+        x for x in data["strategies"] if x["name"] == "course-amp-close"
+    )
+    assert flags["string-yang"] and not flags["course-0408-volume"]
+    assert "new-high" not in flags and flags["volume-record"]
+    assert not flags["board-break-close"]
+    high = cli("inspect", "--strategy", "new-high")["strategy"]
+    assert high["history_only"] and not high["standard_scorecard"]
+    assert high["stages"] == ["close"]
+    for name in ("course-0408-weak", "course-0408-string"):
+        assert name not in flags
+        prepared = cli("inspect", "--strategy", name)["strategy"]
+        assert prepared["history_only"] and not prepared["standard_scorecard"]
+        assert prepared["stages"] == ["prepared"]
+    assert flags["course-macd-cyq"] and "course-macd-next" not in flags
+    tracking = cli("inspect", "--strategy", "course-macd-next")["strategy"]
+    assert tracking["history_only"] and not tracking["standard_scorecard"]
+    assert tracking["stages"] == ["macd-next-0935", "macd-next-1400"]
+    assert all(flags["course-yin-" + s] for s in ("break", "live", "variant", "doji"))
+    for name, stages in (
+        ("course-yin-pool", ["yin-pool"]),
+        ("course-yin-close", ["yin-first", "yin-variant", "yin-doji"]),
+    ):
+        assert name not in flags
+        replay = cli("inspect", "--strategy", name)["strategy"]
+        assert replay["history_only"] and not replay["standard_scorecard"]
+        assert replay["stages"] == stages
     assert cli("inspect", "--strategy", "limit-contraction-close")["strategy"] == next(
         x for x in data["strategies"] if x["name"] == "limit-contraction-close"
     )

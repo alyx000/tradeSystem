@@ -140,43 +140,50 @@ def test_no_rehearsal_or_unverified_hits(source, corrupt):
     assert not b.signals and b.batches[0]["status"] == "source_failed"
 
 
-def test_rechecked_child_requires_strict_previous_parent(source):
-    prev = DAYS[-2]
-    _, _, sha = macd(source, prev)
+def macd_child(source, prev, day, slot, sha):
+    bucket = "reclaimed_open" if slot == "0935" else "recovered_from_dip"
+    clock = slot[:2] + ":" + slot[2:]
     scan, p = course(
         source,
-        D,
+        day,
         "macd-cyq-intraday",
-        "0935",
-        {"slot": "0935", "auto_scan_prev": False, "stop_drop_pct": 3},
+        slot,
+        {"slot": slot, "auto_scan_prev": False, "stop_drop_pct": 3},
         {
             "candidate_count": 1,
             "evaluated_count": 1,
-            "bucket_counts": {"reclaimed_open": 1},
+            "bucket_counts": {bucket: 1},
             "prev_pool_partial": False,
             "stale_or_missing_count": 0,
         },
-        slot_marker="0935",
+        slot_marker=slot,
         prev_trade_date=prev,
         prev_pool_source="archived:" + prev,
         stale_or_missing=[],
         time_basis="live_minute",
-        observed_slot="0935",
+        observed_slot=slot,
         items=[
             {
                 "name": "测试",
                 "ts_code": A,
                 "price": 10,
                 "state": "ok",
-                "bucket": "reclaimed_open",
-                "slot": "0935",
-                "quote_time": "09:35:03",
+                "bucket": bucket,
+                "slot": slot,
+                "quote_time": clock + ":03",
             }
         ],
     )
-    scan["reports"]["macd-cyq-intraday"]["slot"] = "0935"
+    scan["reports"]["macd-cyq-intraday"]["slot"] = slot
     scan["parent_sha256"] = sha
-    save(p, scan, D, "09:35:46")
+    save(p, scan, day, clock + ":46")
+    return scan, p
+
+
+def test_rechecked_child_requires_strict_previous_parent(source):
+    prev = DAYS[-2]
+    _, _, sha = macd(source, prev)
+    scan, p = macd_child(source, prev, D, "0935", sha)
     assert replay(source, "course-macd-next").signals[0].stage == "macd-next-0935"
     current = scan["reports"]["macd-cyq-intraday"]
     current["items"][0]["bucket"] = "still_broken"
@@ -204,7 +211,7 @@ def test_rechecked_child_requires_strict_previous_parent(source):
     assert not replay(source, "course-macd-next").signals
 
 
-def test_amp_only_live_target_minute(source):
+def amp_live(source):
     r = {
         "ts_code": "300001.SZ",
         "name": "甲",
@@ -238,6 +245,11 @@ def test_amp_only_live_target_minute(source):
     from .conftest import write_day
 
     write_day(source / "data/reports", D, [A, B, r["ts_code"]])
+    return scan, p, r
+
+
+def test_amp_only_live_target_minute(source):
+    scan, p, r = amp_live(source)
     assert replay(source, "course-amp-20cm").signals[0].code == r["ts_code"]
     r["quote_time"] = "14:51:00"
     save(p, scan, D, "14:50:50")

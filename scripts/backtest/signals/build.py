@@ -201,6 +201,10 @@ def project(m, model, book, asof):
             b = meta or {}
             cache = {}
             rows = [enrich(m, s, cache) for s in signals]
+            origin = "recomputed" if model.name in REBUILT else "archive"
+            # 仅旧库升级核对已验证名单时重建原选股身份，仍由 sync 逐行比对。
+            if model.history_only and (day, model.name, stage) not in m.legacy_selection:
+                origin = "monitor"
             reason = entry.get("reason")
             if (
                 entry["state"] == "partial"
@@ -213,7 +217,7 @@ def project(m, model, book, asof):
                 "strategy": model.name,
                 "stage": stage,
                 "title": scope_title(model.name, stage),
-                "origin": "recomputed" if model.name in REBUILT else "archive",
+                "origin": origin,
                 "state": entry["state"],
                 "batch": entry.get("batch"),
                 "rule": version,

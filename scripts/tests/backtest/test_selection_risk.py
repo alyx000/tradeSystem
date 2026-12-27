@@ -1,12 +1,13 @@
 """入库策略同一时点的风险证据、名单隔离和封存重放。"""
 
 import json
+from contextlib import closing
 
 import pytest
 from backtest.data.calendar import local
 from backtest.data.point_in_time import Market
 from backtest.registry import strategy
-from backtest.signals import playback, supplements
+from backtest.signals import playback, store, supplements
 from backtest.strategies.post_sources import Archive, Item
 from backtest.strategies.selection import RULE, SCREENS
 from services import selection_risk
@@ -112,21 +113,21 @@ def test_doji_cannot_reuse_excluded_break(source):
         assert not matches(m)
 
 
-def high_file(source):
-    with Market(source, D, D) as m:
-        bar = m.daily(D, A)
+def high_file(source, day=D):
+    with Market(source, day, day) as m:
+        bar = m.daily(day, A)
     row = {
         "code": A,
         "name": "甲",
-        "prev_high_date": DAYS[-2],
+        "prev_high_date": DAYS[DAYS.index(day) - 1],
         "adj_high": bar.high * bar.factor,
         "prev_adj_high": 1,
     }
     report = {
-        "date": D,
+        "date": day,
         "market_count": 2,
         "new_high_count": 1,
-        "updated_at": D + " 12:30:00",
+        "updated_at": day + " 12:30:00",
         "source": {
             "quote_source": "tushare:daily",
             "adj_factor_source": "tushare:adj_factor",
@@ -134,8 +135,34 @@ def high_file(source):
         "stocks": [row],
         "sector_summary": [{"industry": "行业", "count": 1, "stocks": [row]}],
     }
-    save(source / "data/reports/new-high" / (D + ".json"), report)
+    save(source / "data/reports/new-high" / (day + ".json"), report, day)
     return report
+
+
+def seal_high_history(source, root, day=D, *, legacy=False):
+    """在临时库封存退役前的选股凭据，旧版使用风险规则接入前的原件。"""
+    at = local(day, "23:20")
+    with Market(source, day, day) as m:
+        if legacy:
+            m.legacy_selection = frozenset({(day, "new-high", "close")})
+        old = next(b for b in supplements.read(m, at) if b["strategy"] == "new-high")
+    old["origin"] = "supplement"
+    if not legacy:
+        playback.canonical(old)
+    root.mkdir(parents=True, exist_ok=True)
+    store.save(
+        root,
+        score_id="sc-old-high",
+        actor="USER",
+        day=day,
+        now=at,
+        context={day: {}},
+        batches=[old],
+        outcomes={},
+    )
+    if legacy:
+        with closing(store.connect(root, write=True)) as db, db:
+            db.execute("pragma user_version=1")
 
 
 @pytest.mark.parametrize("observed,expected", [("20:30:00", 0), ("20:30:01", 1)])
@@ -196,6 +223,7 @@ def test_high_uses_original_sqlite_time_and_preserves_raw_count(
             if b["strategy"] == "new-high"
         )
         assert batch["n"] == expected and batch["state"] == "partial"
+        assert batch["origin"] == "monitor"
         assert batch["rule"].endswith(RULE)
         assert len(batch["selection_risk"]["excluded"]) == 1 - expected
 
@@ -205,6 +233,7 @@ def test_sync_seals_empty_risk_selection_and_preserves_original(request):
     wide(source)
     high_file(source)
     path = notices(source, (A, D, "19:00", CASE))
+    seal_high_history(source, root)
     sync(source, root)
     path.unlink()
     with Market(source, D, D) as m:
@@ -239,6 +268,7 @@ def test_sync_seals_empty_risk_selection_and_preserves_original(request):
 def test_supplement_cutoff_precedes_missing_close(request, monkeypatch):
     source, root = request.getfixturevalue("target")
     high_file(source)
+    seal_high_history(source, root)
     sync(source, root)
     with Market(source, D, D) as m:
         reads = []

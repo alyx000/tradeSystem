@@ -12,7 +12,7 @@ from db.connection import get_readonly_connection
 from ..data.calendar import TZ, local, stamp
 from ..data.history import open_days
 from ..data.point_in_time import Market
-from ..registry import strategies, strategy
+from ..registry import strategies, strategy, validate_scorecard_strategies
 from ..reports import archive
 from ..service import actor_name
 from ..signals import playback
@@ -53,8 +53,7 @@ def run(
     all_names = [model.name for model in strategies()]
     if names is None:
         names = all_names
-    for name in names:
-        strategy(name, include_history=False)
+    validate_scorecard_strategies(names)
     if not names or len(set(names)) != len(names):
         raise ValueError("策略为空、重复或未接入")
     if sync_signals and (
