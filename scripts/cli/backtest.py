@@ -35,6 +35,7 @@ def register_subparser(subparsers):
         ("list", "列策略或已归档实验"),
         ("inspect", "查看策略协议，可按区间校验归档"),
         ("signals", "只读查询选股历史库及同日多模型命中"),
+        ("weekly-dip", "只读复算单日周线回撤，已收周和未收周分列"),
         ("scorecard", "按开放日生成本地策略成绩单与环境对照"),
         ("run", "信号研究或模拟组合"),
         ("optimize", "双引擎参数网格及样本外验证"),
@@ -45,6 +46,12 @@ def register_subparser(subparsers):
         p.add_argument(
             "--no-push", action="store_true", default=True, help="固定禁推，不能开启"
         )
+        if name == "weekly-dip":
+            from ._validators import strict_iso_date
+
+            p.add_argument("--date", required=True, type=strict_iso_date, help="SSE 开放日 YYYY-MM-DD")
+            p.add_argument("--source-root", type=Path, default=ROOT, help="可信本机数据所在项目根目录")
+            continue
         if name == "signals":
             p.add_argument("--date", help="筛选信号日 YYYY-MM-DD")
             p.add_argument("--code", help="六位代码或带交易所后缀的代码")
@@ -224,6 +231,11 @@ def _job(args):
 
 
 def dispatch(args):
+    if args.bt_command == "weekly-dip":
+        from backtest.weekly_scan import scan
+
+        return scan(args.source_root, args.date)
+
     from backtest.config import Params
     from backtest.registry import catalog as signal_catalog
     from backtest.registry import strategy
