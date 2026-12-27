@@ -1,4 +1,5 @@
 """sector_crowding 测试：覆盖 schema / repo / analyzer / collector（后续阶段扩展 service/formatter）。"""
+import argparse
 import sqlite3
 from datetime import date, timedelta
 from unittest.mock import MagicMock
@@ -893,6 +894,22 @@ class TestService:
         assert "2026-07-17" in md and "20.0%" in md
 
 
+@pytest.mark.parametrize("args", [
+    pytest.param(["trend", "--sector", "801080.SI", "--days", "0"], id="zero-days"),
+    pytest.param(["trend", "--sector", "801080.SI", "--days", "-1"], id="negative-days"),
+    pytest.param(["backfill", "--start", "2026-02-29"], id="invalid-start"),
+    pytest.param(["backfill", "--end", "2026-13-01"], id="invalid-end"),
+])
+def test_crowding_invalid_window_rejected_before_collection(args):
+    from cli.sector_crowding import register_subparser
+
+    parser = argparse.ArgumentParser()
+    register_subparser(parser.add_subparsers())
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["sector-crowding", *args])
+    assert exc.value.code == 2
+
+
 class TestBackfill:
     def test_truncation_raises(self):
         p = MagicMock()
@@ -923,6 +940,11 @@ class TestBackfill:
 
     def test_backfill_writes_whole_day_once(self, conn):
         p = _mk_provider(ROWS)
+        p.pro.index_classify.side_effect = lambda level, src: _sw_df([{
+            "index_code": "801080.SI" if level == "L1" else "801081.SI",
+            "industry_name": "电子" if level == "L1" else "半导体",
+            "is_pub": "1",
+        }])
 
         def _sw(ts_code=None, start_date=None, end_date=None, trade_date=None):
             rows = [r for r in ROWS if r["ts_code"] == ts_code]
@@ -939,6 +961,8 @@ class TestBackfill:
         assert snap["meta"]["l2_expected_codes"] == ["801081.SI"]
         assert snap["meta"]["l2_universe_complete"] is True
         sec = {s["code"]: s for s in snap["sectors"]}
+        assert sec["801080.SI"]["name"] == "电子"
+        assert sec["801081.SI"]["name"] == "半导体"
         assert sec["801080.SI"]["share_pct"] == pytest.approx(20.0)
 
     def test_backfill_single_l2_empty_fails_closed(self, conn):

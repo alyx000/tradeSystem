@@ -17,6 +17,18 @@ def ak() -> AkshareProvider:
     return p
 
 
+def test_market_research_keeps_rows_beyond_first_200(ak: AkshareProvider):
+    reports = pd.DataFrame([
+        {"证券代码": f"{i:06d}", "研究机构简称": "示例机构", "发布日期": "2026-05-29"}
+        for i in range(1, 202)
+    ])
+    ak.ak.stock_rank_forecast_cninfo.return_value = reports
+    result = ak.get_research_report_list("2026-05-29")
+    ak.ak.stock_rank_forecast_cninfo.assert_called_once_with(date="20260529")
+    assert result.success and len(result.data) == len(reports)
+    assert {item["stock_code"] for item in result.data} == set(reports["证券代码"])
+
+
 def test_extended_fields_additive(ak: AkshareProvider):
     ak.ak.stock_rank_forecast_cninfo.return_value = pd.DataFrame([{
         "证券代码": "000001", "证券简称": "平安银行", "研究机构简称": "广发证券",

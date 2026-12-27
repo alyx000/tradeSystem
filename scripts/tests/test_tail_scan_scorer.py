@@ -215,6 +215,12 @@ def test_build_fact_cards_wires_industry_logic_once(industry_logic_stub, monkeyp
     assert cards[0]["catalyst_status"] == "exact"
 
 
+@pytest.mark.parametrize("answer", [None, "2026-07-13", "2026-07-14"])
+def test_no_same_day_fallback_when_previous_session_is_unknown(monkeypatch, answer):
+    monkeypatch.setattr("utils.trade_date.get_prev_trade_date", lambda *args: answer)
+    assert scorer._prev_trade_date(_Reg(), "2026-07-13") is None
+
+
 def test_prev_date_failure_still_fetches_current_memberships(
     industry_logic_stub, monkeypatch
 ):

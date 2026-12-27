@@ -57,6 +57,7 @@ const prefill: ReviewPrefillData = {
       premium_trend: {
         direction: '回暖',
         first_board_median_5d: [1.1, 1.8, 2.4],
+        dates: ['2026-04-03', '2026-04-02', '2026-04-01'],
       },
       switch_signals: ['20cm开始扩散'],
     },
@@ -88,6 +89,7 @@ describe('StepStyle', () => {
     expect(screen.getAllByDisplayValue('正').length).toBeGreaterThan(0)
     expect(screen.getByDisplayValue('2.1')).toBeInTheDocument()
     expect(screen.getByDisplayValue('高标抱团延续')).toBeInTheDocument()
+    expect(screen.getByText(/04-01 2\.4 → 04-02 1\.8 → 04-03 1\.1/)).toBeInTheDocument()
     expect(screen.getByText('⚡ 20cm开始扩散')).toBeInTheDocument()
   })
 

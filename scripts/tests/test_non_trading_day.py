@@ -660,6 +660,11 @@ class TestTrendLeaderNonTradingDay:
     且不带日期校验，导致用当日（非交易日）日期落池 + 误推送。守卫对齐 main.py pre/post。
     """
 
+    @pytest.fixture(autouse=True)
+    def isolate_daily_reports(self, tmp_path, monkeypatch):
+        # _write_report 只负责 Markdown，复盘证据另行写入相同的目录。
+        monkeypatch.setattr("cli.trend_leader.REPORT_ROOT", tmp_path / "reports")
+
     def _daily_args(self, date, *, dry_run=False, no_push=False):
         import argparse
         return argparse.Namespace(
@@ -743,6 +748,7 @@ class TestTrendLeaderNonTradingDay:
         _run_daily({}, self._daily_args("2026-04-07", no_push=True))
         mock_scanner.run_daily.assert_called_once()
         mock_write.assert_called_once_with("2026-04-07", "# 报告")
+        assert (tmp_path / "reports/2026-04-07.review.json").is_file()
 
     @patch("cli.trend_leader._write_report")
     @patch("cli.trend_leader.renderer")
