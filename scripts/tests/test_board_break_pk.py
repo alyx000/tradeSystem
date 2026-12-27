@@ -156,14 +156,17 @@ class TestRunPk:
         assert result["status"] == "ok"
 
     def test_single_pair_over_budget_melts(self):
-        """单场即跨预算 → 场后复查熔断，不得 status=ok（门2 S3 R3）。"""
-        t = {"now": 0.0}
-        def clock():
-            v = t["now"]
-            t["now"] += 1500.0  # 每次读钟推进 1500s：首查 0s 放行,场后复查已超 1200s
-            return v
-        result = pk.run_pk(_cards(2), _scored(_cards(2)),
-                           lambda p, pl: '{"winner": "A", "reason": "r"}', clock=clock)
+        """仅在模型执行期间超时。若读钟本身消耗预算，赛前检查就会误打误撞通过。"""
+        now = 0
+
+        def runner(prompt, payload):
+            nonlocal now
+            now += 11
+            return '{"winner": "A", "reason": "r"}'
+
+        result = pk.run_pk(_cards(2), _scored(_cards(2)), runner,
+                           budget_seconds=10, clock=lambda: now)
+        assert result["attempted"] == 1 and result["invalid"] == 0
         assert result["status"] == "melted" and result["ranks"] is None
 
     def test_redline_reason_filtered(self, caplog):

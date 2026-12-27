@@ -9,34 +9,10 @@ from __future__ import annotations
 
 import os
 import logging
-import re
 import subprocess
 from .base import MessagePusher
 
 logger = logging.getLogger(__name__)
-
-
-def _sanitize_log(text: str) -> str:
-    """
-    脱敏日志中的敏感信息
-    
-    - 隐藏 openid（user: 后面的内容）
-    - 隐藏群号（group: 后面的内容）
-    - 隐藏完整的 qqbot 目标地址
-    """
-    if not text:
-        return text
-    
-    # 脱敏 user:openid 格式
-    sanitized = re.sub(r'user:[A-Za-z0-9]+', 'user:***', text)
-    # 脱敏 group:group_id 格式
-    sanitized = re.sub(r'group:[A-Za-z0-9]+', 'group:***', sanitized)
-    # 脱敏 qqbot:c2c:openid 格式
-    sanitized = re.sub(r'qqbot:c2c:[A-Za-z0-9]+', 'qqbot:c2c:***', sanitized)
-    # 脱敏 qqbot:group:groupid 格式
-    sanitized = re.sub(r'qqbot:group:[A-Za-z0-9]+', 'qqbot:group:***', sanitized)
-    
-    return sanitized
 
 
 class QQBotPusher(MessagePusher):
@@ -131,8 +107,7 @@ class QQBotPusher(MessagePusher):
                 content
             ]
             
-            logger.debug(f"执行命令：{' '.join(cmd)}")
-            
+            # 命令、外部程序的错误输出及异常文本都可能包含完整收件地址和正文。
             result = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -141,21 +116,17 @@ class QQBotPusher(MessagePusher):
             )
             
             if result.returncode != 0:
-                # 脱敏错误日志中的敏感信息
-                sanitized_stderr = _sanitize_log(result.stderr.strip())
-                logger.error(f"QQ Bot 发送失败：错误码 {result.returncode}, {sanitized_stderr}")
+                logger.error("QQ Bot 发送失败，退出码 %s", result.returncode)
                 return False
-            
-            # 脱敏目标地址后记录
-            sanitized_target = _sanitize_log(target)
-            logger.info(f"QQ Bot 发送成功到 {sanitized_target}")
+
+            logger.info("QQ Bot 发送成功")
             return True
             
         except subprocess.TimeoutExpired:
             logger.error("QQ Bot 发送超时")
             return False
         except Exception as e:
-            logger.error(f"QQ Bot 发送异常：{e}")
+            logger.error("QQ Bot 发送异常 %s", type(e).__name__)
             return False
 
     def send_text(self, text: str, channel: str = "default") -> bool:

@@ -153,13 +153,13 @@ make dev       # 一键启动前后端（或分别运行 make dev-api / make dev
 
 ```bash
 make check          # 等价于 bash check.sh（前后端全量 + commands-check）
-make check-scripts  # 等价于 bash check.sh --scripts（compileall + pytest）
+make check-scripts  # 命令索引、协作入口、编译、pytest 和历史回归用例核对
 make check-web      # 等价于 bash check.sh --web（cd web && npm run check）
 make check-agents   # 只读检查 AI 协作入口、规则、技能与链接
 make hooks-install  # 启用本地 .githooks/pre-push
 ```
 
-CI 配置见 [web-check.yml](.github/workflows/web-check.yml) 与 [scripts-check.yml](.github/workflows/scripts-check.yml)。
+每次推送和 PR 都运行 [Web 检查](.github/workflows/web-check.yml) 和 [脚本检查](.github/workflows/scripts-check.yml)。后者在 CI 另跑 Ruff 和 macOS 原生 plist 校验。[历史回归说明](.github/ci-regressions.md)列出复验方法、未覆盖项和测试迁移步骤。
 
 ## Quick Commands
 

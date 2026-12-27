@@ -16,7 +16,11 @@ def parser():
     return p
 
 
-@pytest.mark.parametrize('extra', [[], ['--input-by', ''], ['--input-by', ' \t ']])
+@pytest.mark.parametrize('extra', [
+    pytest.param([], id='missing'),
+    pytest.param(['--input-by', ''], id='empty'),
+    pytest.param(['--input-by', ' \t '], id='whitespace'),
+])
 def test_cli_rejects_missing_or_blank_requester(extra):
     with pytest.raises(SystemExit) as exc:
         parser().parse_args(['volume-watch', 'daily', '--no-push'] + extra)

@@ -11,11 +11,21 @@ from zoneinfo import ZoneInfo
 from db import queries as Q
 from db.connection import get_connection
 from db.schema import init_schema
-from services.value_watch import repo, service
+from services.value_watch import formatter, repo, service
 
 SH = ZoneInfo("Asia/Shanghai")
 TARGET = "2026-07-21"   # 周二
 NOW_EVENING = datetime.datetime(2026, 7, 21, 21, 45, tzinfo=SH)
+
+
+@pytest.mark.parametrize("status", ["source_failed", "stale_source"])
+def test_ladder_unavailable_prices_are_not_rendered_as_returns(status):
+    payload = {
+        "source_status": {"600900.SH": status},
+        "ladder": [{"code": "600900.SH", "name": "示例", "state": "source_failed"}],
+    }
+    report = formatter.render_report(payload, date=TARGET, logic_version=1)
+    assert status in report and "None%" not in report
 
 
 @pytest.fixture
