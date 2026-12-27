@@ -7,7 +7,6 @@
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from contextlib import closing, contextmanager, redirect_stderr
 from datetime import date as dt_date, datetime, timedelta, timezone
 import io
@@ -18,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -53,7 +53,7 @@ MACRO_RELEASE_DAY_GUARD = 15  # 历史回看模式下，1..15 日尚未涵盖 M-
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _COMPACT_DATE_RE = re.compile(r"^\d{8}$")
-_MONTH_RE = re.compile(r"^(\d{4})(?:[-/.年]?)(\d{1,2})(?:月份?|月)?$")
+_MONTH_RE = re.compile(r"^(\d{4})[-/.年](\d{1,2})(?:月份?|月)?$")
 
 
 def _finite_float(value: Any) -> float | None:
@@ -808,16 +808,23 @@ def _quiet_third_party_output():
 
 
 def _call_with_timeout(fn, *args, timeout_sec: float = AKSHARE_CALL_TIMEOUT_SECONDS, **kwargs):
-    """对不原生支持 timeout 参数的第三方接口增加硬超时防护，避免无限阻塞。"""
-    executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(fn, *args, **kwargs)
-    try:
-        return future.result(timeout=timeout_sec)
-    except FuturesTimeoutError as exc:
-        future.cancel()
-        raise TimeoutError(f"接口调用超时（>{timeout_sec:.0f}s）") from exc
-    finally:
-        executor.shutdown(wait=False)
+    """对不原生支持 timeout 参数的第三方接口以 daemon 线程加硬超时防护，避免阻塞进程退出。"""
+    box: dict[str, Any] = {}
+
+    def _worker() -> None:
+        try:
+            box["value"] = fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    t.join(timeout=timeout_sec)
+    if t.is_alive():
+        raise TimeoutError(f"接口调用超时（>{timeout_sec:.0f}s）")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
 
 
 def _init_tushare_pro() -> Any | None:
@@ -1087,12 +1094,17 @@ def collect_macro_cycle_inputs(
     # 5. 本地 A 股申万 L1 传导参照（只读 SQLite）
     ashare_skipped = not include_local_db
     ashare_history: dict[str, Any] | None = None
-    if include_local_db and db_path is not None and sector_codes:
+    if include_local_db and db_path is not None:
+        resolved_codes = sector_codes
+        if resolved_codes is None:
+            from .analyzer import all_ashare_sector_codes
+
+            resolved_codes = all_ashare_sector_codes()
         try:
             ashare_history = load_local_ashare_sector_history(
                 db_path,
                 as_of_date=as_of,
-                sector_codes=sector_codes,
+                sector_codes=resolved_codes,
                 lookback_rows=320,
             )
             sources["ashare_sectors"] = ashare_history["source"]

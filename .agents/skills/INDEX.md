@@ -103,6 +103,7 @@
 | 独立研究 | 默认只读。下列独立研究和课程模型均不接入 20:00 主任务，不写业务表、不推送，`--save --input-by USER` 仅本地归档 |
 | ETF 期权与机构调研 | `scripts/tools/etf_options.py`（`snapshot`、`show`）查 `get_etf_option_chain`。`scripts/tools/institution_survey.py`（`scan`、`detail`、`show`）查 `get_institution_surveys` |
 | 筹码与分笔 | `scripts/tools/chip_distribution.py`（`calc`、`show`）查前复权与缺因子保护。`scripts/tools/stock_ticks.py`（`fetch`、`show`）用 `get_stock_ticks` 查最近交易日沪深 A 股与 ETF，不回补历史 |
+| 中美利率与美元周期 | `scripts/tools/macro_cycle_card.py`（`snapshot`、`show`）只读输出 DXY 分位、中美国债与同日利差、M1-M2 剪刀差/通胀、黄金铜油及本地申万 L1 传导对照，支持 `--save --input-by USER` 本地原子归档 |
 | 课程定时 | 本机 `course-models` 独立执行四个时点，定时发送、覆盖和交接见[课程专题](../topics/research.md#课程与形态定时交接)。不与手工入口或旧 Codex 任务并跑。 |
 | 课程模型 | `scripts/tools/course_models.py` 的 `macd-cyq` 查涨停日，`macd-cyq-intraday` 核对次日 09:35 或 14:00。另有 `amp-20cm`、`yin-break`、`backtest`、`show`、`yearly-validate`。年度验证指定 `--output` 时须带 `--input-by`。按事实日与时槽核对，盘后日线单列，缺源保留缺口。历史单日 MACD+CYQ 扫描遇到同日因子冲突时，仅在全窗相对倍数为 1、逐日价格和冲突日归档均核验通过后纳入事后评估。保留绝对因子冲突，不用于盘中父池或回测。 |
 | 定时观察 | `scripts/tools/volume_buildup_recent.py`、`scripts/tools/tgb_wide_range_prepare.py`、`scripts/tools/tgb_wide_range_notify.py`。按 `data/reports/volume-buildup/recurring-contract.md` 和 `data/reports/tgb-wide-range/recurring-contract.md` 各自最新授权验收 |

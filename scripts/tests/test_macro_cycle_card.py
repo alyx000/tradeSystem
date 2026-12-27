@@ -198,6 +198,7 @@ class TestParsers:
         assert normalize_year_month("2026-11") == "2026-11"
         assert normalize_year_month("2026年123月份") is None
         assert normalize_year_month("2026013") is None
+        assert normalize_year_month("20261") is None
         assert normalize_year_month("2026-13") is None
 
     def test_parse_sina_forex_truncates_future_and_validates(self):
@@ -762,3 +763,36 @@ class TestCollectorFallback:
         assert "cpi_primary" not in panels
         assert panels.count("money_supply") == 1
         assert panels.count("cpi") == 1
+
+    def test_us_tycr_chunked_splits_multi_year_and_timeout_returns_fast(self):
+        import time
+        from services.macro_cycle_card.sources import _call_with_timeout, _fetch_us_tycr_chunked
+
+        calls: list[tuple[str, str]] = []
+
+        class _ChunkPro:
+            def us_tycr(self, start_date: str, end_date: str):
+                calls.append((start_date, end_date))
+                return pd.DataFrame([{"date": end_date, "y2": 4.5, "y10": 4.8}])
+
+        recs = _fetch_us_tycr_chunked(_ChunkPro(), date(2016, 12, 25), date(2026, 12, 25))
+        assert len(calls) == 3  # 2016-2019, 2020-2023, 2024-2026
+        assert calls[0] == ("20161225", "20191231")
+        assert calls[1] == ("20200101", "20231231")
+        assert calls[2] == ("20240101", "20261225")
+        assert len(recs) == 3
+
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            _call_with_timeout(lambda: time.sleep(2.0), timeout_sec=0.05)
+        assert time.monotonic() - t0 < 0.8
+
+    def test_cli_show_corrupted_archive_returns_code_2_json(self, tmp_path, capsys):
+        bad_dir = tmp_path / "2026-12-25"
+        bad_dir.mkdir()
+        (bad_dir / "snapshot.json").write_bytes(b"\xff{corrupt")
+        parser = cli.build_parser()
+        args = parser.parse_args(["show", "--date", "2026-12-25", "--archive-root", str(tmp_path), "--json"])
+        assert cli.run_show(args) == 2
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "error"

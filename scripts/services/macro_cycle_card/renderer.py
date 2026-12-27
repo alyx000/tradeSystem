@@ -543,8 +543,14 @@ def render_macro_cycle_html(report: dict[str, Any]) -> str:
                 )
                 + "</tr>"
             )
+        stale_note_html = (
+            f"<p class='note'>滞后剔除（未对齐最新快照日）：{escape(', '.join(ash['stale_sectors']))}</p>"
+            if ash.get("stale_sectors")
+            else ""
+        )
         ash_body_html = (
-            '<div class="tbl-wrap"><table>'
+            stale_note_html
+            + '<div class="tbl-wrap"><table>'
             '<thead><tr><th>传导分组</th><th class="num">有效行业</th><th class="num">20日等权</th>'
             '<th class="num">60日等权</th><th class="num">120日等权</th><th class="num">250日等权</th>'
             '<th class="num">成交占比合计</th></tr></thead>'
