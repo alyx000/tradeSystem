@@ -31,6 +31,7 @@ cd "$repo_root"
 if [[ "$run_scripts" == true ]]; then
   backend_python="$("$repo_root/scripts/project-python" --require-ready -c 'import sys; print(sys.executable)')"
   make commands-check COMMANDS_PYTHON="$backend_python"
+  make check-agents
 else
   # 纯前端 CI 只使用标准库核验命令索引。
   make commands-check COMMANDS_PYTHON=python3

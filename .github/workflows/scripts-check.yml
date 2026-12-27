@@ -1,32 +1,12 @@
 name: Scripts Check
 
+# 前后端共用报告页面、命令索引和模板，不按改动路径跳过检查。
 on:
   push:
-    paths:
-      - 'scripts/**'
-      - 'web/package*.json'
-      - 'deploy/launchd/**'
-      - '.python-version'
-      - 'Makefile'
-      - 'check.sh'
-      - 'dev.sh'
-      - 'docs/commands.md'
-      - 'docs/commands.json'
-      - '.githooks/pre-push'
-      - '.github/workflows/scripts-check.yml'
   pull_request:
-    paths:
-      - 'scripts/**'
-      - 'web/package*.json'
-      - 'deploy/launchd/**'
-      - '.python-version'
-      - 'Makefile'
-      - 'check.sh'
-      - 'dev.sh'
-      - 'docs/commands.md'
-      - 'docs/commands.json'
-      - '.githooks/pre-push'
-      - '.github/workflows/scripts-check.yml'
+
+permissions:
+  contents: read
 
 jobs:
   scripts-check:
@@ -48,4 +28,6 @@ jobs:
         working-directory: web
       - run: plutil -lint deploy/launchd/*.plist
       - run: make bootstrap-python PYTHON_BASE=python
+      - run: scripts/project-python -Im pip install --no-deps ruff==0.11.13
+      - run: scripts/project-python -Im ruff check --ignore-noqa scripts deploy .agents
       - run: make check-scripts
