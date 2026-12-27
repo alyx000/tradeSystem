@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import MarginIndexCorrelation from '../components/review/MarginIndexCorrelation'
@@ -50,6 +50,26 @@ beforeEach(() => {
 })
 
 describe('MarginIndexCorrelation', () => {
+  it('余额趋势可以切换到单独市场，分项缺失时不画零值', async () => {
+    vi.mocked(api.getMarginIndexCorrelation).mockResolvedValue({
+      ...PAYLOAD,
+      balance_history: {
+        available: true, scope: 'BSE+SSE+SZSE', days: 60, status: 'partial', covered: 1,
+        series: [
+          { trade_date: '2026-06-17', total_yi: null, sse_yi: null, szse_yi: null },
+          { trade_date: '2026-06-18', total_yi: 29500, sse_yi: 15000, szse_yi: null },
+        ],
+      },
+    })
+    renderComp(PAYLOAD.date)
+    expect(await screen.findByText(/两融余额趋势/)).toBeInTheDocument()
+    expect(screen.getByText(/已核验 1 天，目标 60 天/)).toBeInTheDocument()
+    const button = screen.getByRole('button', { name: '深市' })
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/该口径暂无可核验余额/)).toBeInTheDocument()
+  })
+
   it('date 缺失时不渲染、不发请求', () => {
     renderComp(undefined)
     expect(api.getMarginIndexCorrelation).not.toHaveBeenCalled()

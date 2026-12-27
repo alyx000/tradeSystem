@@ -2,12 +2,55 @@ import { useState } from 'react'
 import {
   ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
 } from 'recharts'
-import type { MarketTimingPayload, MarketTimingHistoryPayload, MarketTimingSignal } from '../../lib/types'
+import type { MarketTimingPayload, MarketTimingHistoryPayload, MarketTimingSignal, MarketRiskPanel } from '../../lib/types'
 import { FRACTAL_LABEL, fibTextFull, fibTone, pivotText } from './marketTimingFormat'
 
 function fmtPctile(v: number | null): string {
   if (v == null) return '—'
   return `${Math.round(v * 100)}%`
+}
+
+function RiskObservation({ panel }: { panel: MarketRiskPanel }) {
+  const { alert, confirm, environment, reference } = panel
+  const tier = { unknown: '杠杆背离待核验', normal: '未见杠杆背离', alarm: '杠杆背离命中' }[alert.tier]
+  const trend = {
+    weak: '五周线下方且均线向下', below: '五周线下方', normal: '五周线上方', unknown: '周线状态待核验',
+  }[environment]
+  const condition = (label: string, hit: boolean | null) =>
+    label + (hit == null ? '待核验' : hit ? '命中' : '未命中')
+  return (
+    <section className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="font-semibold text-slate-800">市场风险观察 [判断]</h3>
+        <span className={alert.tier === 'alarm' ? 'font-medium text-amber-800' : ''}>{tier}</span>
+        {panel.status === 'partial' && <span className="text-amber-700">部分证据缺失</span>}
+      </div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+        <div>
+          <div className="text-slate-500">杠杆与上证指数 · 近 5 日</div>
+          <div className="mt-1">{alert.reason ?? (
+            <>两融 {alert.margin_change_pct}% · 上证 {alert.index_change_pct}%</>
+          )}</div>
+          {alert.margin_asof_date && <div className="mt-1 text-slate-500">
+            两融截至 {alert.margin_asof_date} {alert.scope === 'SSE+SZSE' ? '（沪深）' : ''}
+          </div>}
+        </div>
+        <div>
+          <div className="text-slate-500">同步确认</div>
+          <div className="mt-1 leading-5">{condition('跌停家数', confirm.limit_down)} · {condition('封板率', confirm.seal_rate)} · {condition('连板高度', confirm.board_collapse)}</div>
+        </div>
+        <div>
+          <div className="text-slate-500">上证周线环境</div>
+          <div className="mt-1">{trend}</div>
+        </div>
+      </div>
+      <details className="mt-2 border-t border-slate-200 pt-2">
+        <summary className="cursor-pointer">判定依据和参考项</summary>
+        <p className="mt-2 leading-5">两融余额跌幅超过 1% 且同期观察的上证指数涨跌幅高于 −2% 时标记背离。各取最近 6 个连续开放日，两融最多滞后两个开放日。同步确认分别看非 ST 收盘跌停超过 100 家、封板率低于 50%、前两日最高连板至少 6 板且当日不超过 3 板。</p>
+        <p className="mt-1">{condition('高位缩量', reference.volume_high_position)} · {condition('两融同窗横盘背离', alert.sideways)}。这两项仅作参考，不改变背离判断。现有归档可能含事后补录。</p>
+      </details>
+    </section>
+  )
 }
 
 // 「确认」日线底分型的高亮行（事实段按存在性拼接，整行作为单文本节点）。
@@ -85,7 +128,8 @@ export default function MarketTimingPanel({
 
       {/* 汇总行：共振 + 成交额分位 + 场外指数变盘窗口（文案预拼成单节点便于阅读与测试） */}
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
-        <span className="text-gray-700 font-medium">{`共振变盘点 ${resonance_count} 个指数`}</span>
+        <span className="text-gray-700 font-medium">{resonance_count == null
+          ? '共振指数数待核验' : `共振变盘点 ${resonance_count} 个指数`}</span>
         <span className={lowVolume ? 'text-amber-600 font-medium' : 'text-gray-700'}>
           {`成交额 ${context.market_amount_yi != null ? `${Math.round(context.market_amount_yi)} 亿` : '—'}（分位 ${fmtPctile(context.amount_pctile_20d)}${lowVolume ? ' 地量' : ''}）`}
         </span>
@@ -121,6 +165,7 @@ export default function MarketTimingPanel({
         只标「时间到位」，<span className="font-medium">不预判涨跌</span>，需结合多指数共振 / 日线底分型 / 成交额综合看。
       </p>
 
+      {payload.risk_panel?.trade_date === payload.date && <RiskObservation panel={payload.risk_panel} />}
       {/* 日线底分型摘要 + 确认/破坏高亮 */}
       <div>
         <p className="text-sm text-gray-700">

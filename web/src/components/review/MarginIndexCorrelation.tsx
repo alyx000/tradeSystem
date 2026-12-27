@@ -1,8 +1,11 @@
+import { useState } from 'react'
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../lib/api'
 import type {
   MarginIndexCorrelationPayload,
   MicBalance,
+  MicBalanceHistory,
   MicDivergence,
   MicPairing,
 } from '../../lib/types'
@@ -10,7 +13,7 @@ import { Section } from './widgets'
 
 // 全 [判断] 派生信号：两融余额日变化率与指数涨跌幅的统计联动，守红线不出价位/不给买卖建议。
 const REDLINE =
-  '两融×指数联动 · 全 [判断]（两融余额日变化率 vs 指数涨跌幅统计联动）· 不含价位目标、不构成买卖建议。'
+  '余额历史为 [事实]。两融余额日变化率与指数涨跌幅的统计联动为 [判断]，不构成买卖建议。'
 
 const MARGIN_LABEL: Record<string, string> = {
   total: '两融合计',
@@ -77,6 +80,95 @@ function DivergenceBlock({ data, pairs }: { data: MarginIndexCorrelationPayload;
         <div className="mt-1 text-xs text-amber-700">
           数据质量提示：以下窗口<strong>未评估</strong>（不等于无背离）：{gaps.join('｜')}
         </div>
+      )}
+    </div>
+  )
+}
+
+const CALIBERS = [
+  { key: 'total_yi', label: '合计', color: '#2563eb' },
+  { key: 'sse_yi', label: '沪市', color: '#0891b2' },
+  { key: 'szse_yi', label: '深市', color: '#7c3aed' },
+] as const
+type CaliberKey = (typeof CALIBERS)[number]['key']
+
+/** 两融余额趋势 [事实]：余额绝对值历史序列单线，可切换口径（合计/沪/深）。纯展示历史，不构成判断。 */
+function BalanceTrendChart({ history }: { history: MicBalanceHistory }) {
+  const [caliber, setCaliber] = useState<CaliberKey>('total_yi')
+  if (!history.available || history.series.length === 0) {
+    return <div className="mb-3 text-xs text-gray-500">余额趋势缺少可核验的日历或余额记录。</div>
+  }
+  const active = CALIBERS.find((c) => c.key === caliber) ?? CALIBERS[0]
+  // 选中口径若整段无值（如北市/早期分项缺），提示而非画空图。
+  const valid = history.series.filter((p) => p[caliber] != null)
+  const last = valid.at(-1)
+
+  return (
+    <div className="mb-4">
+      <div className="flex flex-wrap gap-2 items-center justify-between mb-1.5">
+        <div className="text-xs font-semibold text-gray-600">
+          两融余额趋势 [事实]
+          <span className="ml-1 font-normal text-gray-400">已核验 {valid.length} 天，目标 {history.days} 天 · 亿元</span>
+        </div>
+        <div className="flex gap-1">
+          {CALIBERS.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              aria-pressed={caliber === c.key}
+              onClick={() => setCaliber(c.key)}
+              className={`px-2 py-0.5 text-xs rounded border transition-colors ${
+                caliber === c.key
+                  ? 'bg-blue-50 border-blue-300 text-blue-700'
+                  : 'border-gray-200 text-gray-500 hover:bg-gray-50'
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="mb-2 text-xs text-gray-500">
+        {history.scope === 'BSE+SSE+SZSE' ? '沪深北' : '沪深'}口径
+        {last && <> · 最近有效日 {last.trade_date} · {fmtYi(last[caliber])}</>}
+        {valid.length < history.days && ' · 缺日或口径变化处不连线'}
+        {' · 现有归档可能含事后补录'}
+      </div>
+      {last ? (
+        <ResponsiveContainer width="100%" height={220}>
+          <LineChart data={history.series} margin={{ top: 8, right: 16, bottom: 4, left: -4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+            <XAxis
+              dataKey="trade_date"
+              tick={{ fontSize: 10, fill: '#94a3b8' }}
+              tickFormatter={(d: string) => (d ? d.slice(5) : '')}
+              minTickGap={24}
+            />
+            <YAxis
+              tick={{ fontSize: 10, fill: '#94a3b8' }}
+              domain={['auto', 'auto']}
+              tickFormatter={(v: number) => Math.round(v).toLocaleString('zh-CN')}
+              width={56}
+            />
+            <Tooltip
+              formatter={(value) => [fmtYi(typeof value === 'number' ? value : null), active.label]}
+              labelFormatter={(d) => `${d}`}
+              contentStyle={{ fontSize: 12 }}
+            />
+            <Line
+              type="linear"
+              dataKey={caliber}
+              name={active.label}
+              stroke={active.color}
+              strokeWidth={2}
+              dot={{ r: 2 }}
+              connectNulls={false}
+              activeDot={{ r: 4 }}
+            />
+          </LineChart>
+        </ResponsiveContainer>
+      ) : (
+        <div className="text-xs text-gray-400 py-6 text-center">该口径暂无可核验余额</div>
       )}
     </div>
   )
@@ -216,17 +308,18 @@ export default function MarginIndexCorrelation({ date }: { date: string | undefi
       {isError && <div className="px-3 py-6 text-center text-xs text-gray-400">加载失败</div>}
       {!isLoading && !isError && (!data?.available ? (
         <div className="px-3 py-6 text-center text-xs text-gray-400">
-          暂无两融联动数据（需先跑 main.py post 盘后采集，或 margin-index-correlation daily --date 补采）
+          {data?.status === 'source_failed' ? '两融联动快照无法解析' : '暂无两融联动数据'}
         </div>
       ) : (
         <>
           {data.meta?.stale && (
             <div className="text-xs text-amber-700 mb-2">
-              ⏱ 两融数据为 <strong>{data.data_trade_date}</strong>（非当日 T-1，交易所盘后发布滞后），
+              ⏱ 两融数据为 <strong>{data.data_trade_date}</strong>（披露滞后），
               分析以该真实日为脊柱对齐。
             </div>
           )}
           <DivergenceBlock data={data} pairs={pairs} />
+          {data.balance_history && <BalanceTrendChart history={data.balance_history} />}
           {data.balance && <BalanceBlock balance={data.balance} />}
           <LagBlock data={data} pairs={pairs} />
           <SyncBlock data={data} pairs={pairs} />

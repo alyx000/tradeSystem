@@ -422,9 +422,25 @@ export interface MicBalance {
   ma20: number | null
   vs_ma20: number | null
 }
+export interface MicBalanceHistory {
+  available: boolean
+  status: 'complete' | 'partial' | 'missing_data'
+  days: number
+  covered: number
+  scope: string | null
+  series: Array<{
+    trade_date: string
+    snapshot_date?: string | null
+    total_yi: number | null
+    sse_yi: number | null
+    szse_yi: number | null
+  }>
+}
 export interface MarginIndexCorrelationPayload {
   date: string
   available: boolean
+  status?: string
+  balance_history?: MicBalanceHistory
   data_trade_date?: string
   windows?: number[]
   indices?: MicPairing[]
@@ -1553,12 +1569,29 @@ interface TimingLimitDownFact {
   coverage?: { active: number; quoted: number; suspended_without_quote: number }
 }
 
+export interface MarketRiskPanel {
+  trade_date: string
+  status: 'partial' | 'complete'
+  alert: {
+    tier: 'normal' | 'alarm' | 'unknown'
+    margin_asof_date: string | null
+    margin_change_pct: number | null
+    index_change_pct: number | null
+    scope: string | null
+    reason: string | null
+    sideways: boolean | null
+  }
+  confirm: { limit_down: boolean | null; seal_rate: boolean | null; board_collapse: boolean | null }
+  environment: 'normal' | 'weak' | 'below' | 'unknown'
+  reference: { volume_high_position: boolean | null }
+}
 export interface MarketTimingPayload {
   date: string
   available: boolean
-  resonance_count: number
+  resonance_count: number | null
   context: MarketTimingContext
   signals: MarketTimingSignal[]
+  risk_panel?: MarketRiskPanel
 }
 
 export interface MarketTimingHistoryPoint {

@@ -51,15 +51,32 @@ def test_payload_available_true_with_record(conn):
     assert out["meta"]["stale"] is False
 
 
-def test_api_endpoint_returns_payload():
+def test_api_endpoint_returns_payload(tmp_path, monkeypatch):
     """只读端点 /api/market/margin-index-correlation/{date}：有/无数据均 200。"""
     from fastapi.testclient import TestClient
     from api.main import app
-    from db.connection import get_connection
-    from db.migrate import migrate
+    from api import deps
+    from db.connection import get_readonly_connection
+
+    path = tmp_path / "history.db"
+    db = sqlite3.connect(path)
+    init_schema(db)
+    repo.save(db, _record())
+    db.execute("INSERT INTO trade_calendar(date,is_open) VALUES('2026-06-18',1)")
+    db.commit()
+    db.close()
+    before = path.read_bytes()
+    monkeypatch.setattr(deps, "get_readonly_connection", lambda: get_readonly_connection(path))
+    monkeypatch.setattr(deps, "get_connection", lambda: pytest.fail("不得使用可写连接"))
+    monkeypatch.setattr(deps, "migrate", lambda *_: pytest.fail("请求期间不得迁移"))
 
     client = TestClient(app)
     # 无数据日 → available=False, 200
     r = client.get("/api/market/margin-index-correlation/2099-01-01")
     assert r.status_code == 200
     assert r.json()["available"] is False
+    r = client.get("/api/market/margin-index-correlation/2026-06-18")
+    assert r.status_code == 200 and r.json()["balance_history"]["covered"] == 1
+    assert client.get("/api/market/timing/history").json()["series"] == []
+    assert not client.get("/api/market/timing/2026-06-18").json()["available"]
+    assert before == path.read_bytes()

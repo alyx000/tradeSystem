@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import limit_down, repo
+from . import limit_down, repo, risk_panel
 
 # 表格用的逐指数字段（市场级列单独放 context，不在每行重复）。
 # JSON 列由 repo.list_signals 解析成结构后原样透出，此处只做「DB 列名 → payload 键名」改名。
@@ -55,9 +55,10 @@ def build_daily_payload(conn: sqlite3.Connection, date: str) -> dict:
     return {
         "date": date,
         "available": True,
-        "resonance_count": head.get("resonance_count") or 0,
+        "resonance_count": head.get("resonance_count"),
         "context": context,
         "signals": signals,
+        "risk_panel": risk_panel.build_panel(conn, date, signals, down_fact),
     }
 
 
@@ -72,10 +73,13 @@ def build_history_payload(conn: sqlite3.Connection, days: int, end_date: str | N
     where = "WHERE trade_date <= ? " if end_date else ""
     params: list = [end_date] if end_date else []
     params.append(days)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(market_timing_signal)")}
+    if "trade_date" not in cols:
+        return {"requested_days": days, "series": []}
+    resonance = "MAX(resonance_count)" if "resonance_count" in cols else "NULL"
+    amount = "MAX(amount_pctile_20d)" if "amount_pctile_20d" in cols else "NULL"
     cur = conn.execute(
-        "SELECT trade_date, "
-        "       MAX(resonance_count) AS resonance_count, "
-        "       MAX(amount_pctile_20d) AS amount_pctile_20d "
+        f"SELECT trade_date, {resonance}, {amount} "
         f"FROM market_timing_signal {where}GROUP BY trade_date "
         "ORDER BY trade_date DESC LIMIT ?",
         params,

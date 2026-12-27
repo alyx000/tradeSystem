@@ -35,6 +35,24 @@ const history: MarketTimingHistoryPayload = {
 }
 
 describe('MarketTimingPanel（择时汇总条）', () => {
+  it('旧快照共振数缺失不显示为零', () => {
+    render(<MarketTimingPanel payload={{ ...payload, resonance_count: null }} />)
+    expect(screen.getByText('共振指数数待核验')).toBeInTheDocument()
+  })
+  it('市场风险观察逐项保留待核验，不把未知转成正常', () => {
+    render(<MarketTimingPanel payload={{ ...payload, risk_panel: {
+      trade_date: payload.date, status: 'partial', environment: 'weak',
+      alert: { tier: 'unknown', margin_asof_date: null, margin_change_pct: null,
+        index_change_pct: null, scope: null, reason: '两融数据缺口', sideways: null },
+      confirm: { limit_down: false, seal_rate: true, board_collapse: null },
+      reference: { volume_high_position: true },
+    } }} />)
+    expect(screen.getByText('杠杆背离待核验')).toBeInTheDocument()
+    expect(screen.queryByText('未见杠杆背离')).toBeNull()
+    expect(screen.getByText(/两融数据缺口/)).toBeInTheDocument()
+    expect(screen.getByText(/连板高度待核验/)).toBeInTheDocument()
+    expect(screen.getByText(/五周线下方且均线向下/)).toBeInTheDocument()
+  })
   it('同日价格核验的零成立，历史旧零和未核验分别标注', () => {
     const historical = { ...payload, context: {
       ...payload.context,

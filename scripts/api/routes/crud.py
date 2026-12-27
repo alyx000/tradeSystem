@@ -735,9 +735,9 @@ def get_sector_labels(date: str,
 
 @router.get("/market/margin-index-correlation/{date}")
 def get_margin_index_correlation(date: str,
-                                 conn: sqlite3.Connection = Depends(get_db_conn)):
+                                 conn: sqlite3.Connection = Depends(get_readonly_db_conn)):
     """两融余额与指数联动性(某交易日,供复盘「1.大盘」):背离预警 / 余额水位+趋势 /
-    领先滞后 / 同步相关四维。两融余额转日变化率后与指数 pct_chg 同口径统计,全 [判断]
+    领先滞后 / 同步相关四维，另列真实日余额趋势 [事实]。两融余额转日变化率后与指数 pct_chg 同口径统计 [判断]。
     守红线(不出价位/不给买卖建议)。无记录返 available=False。"""
     from services.margin_index_correlation import web_payload
     return _sanitize_non_finite(web_payload.build_daily_payload(conn, date))  # 相关/分位 NaN 透传会致 500
@@ -745,7 +745,7 @@ def get_margin_index_correlation(date: str,
 
 @router.get("/market/timing/history")
 def get_market_timing_history(days: int = 30, to_date: Optional[str] = None,
-                              conn: sqlite3.Connection = Depends(get_db_conn)):
+                              conn: sqlite3.Connection = Depends(get_readonly_db_conn)):
     """大盘择时市场级序列(供盘面概览趋势图):共振指数数 / 成交额近20日地量分位 随时间。
     路由声明在 /market/timing/{date} 之前,避免 'history' 被当作 {date} 路径参数吞掉。
     to_date 给定时只取该日及之前——复盘历史日期不带出未来数据(前瞻偏差)。"""
