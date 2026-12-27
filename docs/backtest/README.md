@@ -26,6 +26,16 @@ scripts/project-python -B scripts/main.py backtest scorecard --date 2026-12-11 -
 
 历史实验、诊断和验证资料都只在本机。已验档案从主项目的 [回测实验](../../data/reports/backtest/experiments.html) 打开。各实验可用自己的 `config.json` 再执行，原件不覆盖。实验中的交易假设只用于研究。
 
+### 周线回撤单日复算
+
+```sh
+scripts/project-python -B scripts/main.py backtest weekly-dip --date 2026-12-11 --no-push --json
+```
+
+只读当前项目已有的 SSE 日历、行情、身份、复权因子与风险资料。可用 `--source-root` 指定可信的本机项目根目录。该入口复用 `weekly-dip` 的 260 个开放日窗口和时点风险过滤，只输出复算结果。不会导入信号历史库、写报告、计分、补采或发送。
+
+分别查看已收周 `weekly-closed` 与未收周 `weekly-forming`，未收周信号仍可能变化。两组共用同一股票范围，不累加覆盖数。每组核对 `evaluated`、`universe`、`source_gaps` 和 `selection_risk`。覆盖不全或风险资料不齐标为 `partial`，此时仅能说明已核验部分。已计算无命中显示空列表，无法计算显示 `matches=null` 并附原因。两组都失败时返回 `source_failed`，退出码为 3。
+
 ## 使用
 
 正式日更、手工成绩单和钉钉使用主项目的标准解释器。单独运行信号研究、组合实验或工作台时，使用同一项目下的独立依赖。无需其他检出目录。参见[选型报告](selection.md)。

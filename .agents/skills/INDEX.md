@@ -73,6 +73,7 @@
 | `market-tasks` | `new-high daily`、`new-high trend`、`new-high backfill`、`volume-record daily`、`volume-record push` | 市场统计。区分新高、天量、历史回填和发送 |
 | `market-tasks` | `sector-correlation daily`、`sector-correlation matrix`、`sector-correlation trend` | 市场统计。手工补跑日报用 `--no-push --input-by USER` |
 | `market-tasks` | `sector-crowding daily`、`sector-crowding report`、`sector-crowding trend`、`sector-crowding backfill` | 市场统计。核对申万二级、有效期与可比覆盖 |
+| `market-tasks` | `backtest weekly-dip` | [周线回撤单日复算](../../docs/backtest/README.md#周线回撤单日复算)只读已有数据，已收周和未收周分列，不导入、不计分、不推送 |
 | `market-tasks` | `market-timing daily`、`market-timing signals`、`margin-index-correlation daily`、`margin-index-correlation signals` | 市场统计。两融联动补跑用 `--no-push` |
 | `market-tasks` | `value-watch daily`、`value-watch report`、`dram-price run`、`dram-price show` | 市场统计。区分观察、报价与归档 |
 | `market-tasks` | `trend-leader daily`、`trend-leader pool`、`string-yang daily`、`pattern-scan daily`、`ma-breakout daily` | 股票扫描。区分技术命中、验证和入池 |

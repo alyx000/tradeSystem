@@ -69,6 +69,7 @@ metadata:
 ## 本地回测
 
 - [选股信号历史库](../../../docs/backtest/signals.md)用 `backtest signals --date YYYY-MM-DD --json` 只读查询，或打开 `data/reports/backtest/signals.html`。23:20 收尾以 `--sync-signals` 先导入再读库计分，核对 `signal_history` 和批次覆盖。原档、复算、复核和事件分开。
+- 手动核验[周线回撤](../../../docs/backtest/README.md#周线回撤单日复算)用 `backtest weekly-dip --date YYYY-MM-DD --no-push --json`，只读现有本地数据。已收周和未收周分列，核对覆盖和选股风险缺口，不写库、不补采、不推送。
 
 - 优先给[本机看板](../../../docs/backtest/scorecard.md#固定看板)的稳定入口 `data/reports/backtest/dashboard.html`。核对事实日、标准批次、校验异常及 `view_errors`。新模型按[接入步骤](../../../docs/backtest/strategy-guide.md)明确注册，验证名单、时点、历史覆盖和实际运行版本。主项目 23:20 原任务收尾生成成绩并按开放日发送一条钉钉摘要，核对同日档案和送达回执。CLI、工作台和手动回放禁推，禁止补发或另建时钟。
 

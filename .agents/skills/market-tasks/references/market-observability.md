@@ -154,9 +154,12 @@ scripts/project-python scripts/main.py margin-index-correlation signals --date Y
 - `daily`：采集→落 `margin_index_correlation_daily`（一天一行 JSON 列）→渲染，使用 `--no-push`[落库+打印]/`--dry-run`[内存不落不推]；**非交易日守卫仅 persist 时生效**（dry-run 豁免）。两融盘后发布滞后时取最近完整日，`meta.stale` 标记 + 报告提示「两融为 T-1」。
 - **守红线**：全标 `[判断]`，不出价位、不给买卖建议、不写计划层；脚注声明不构成投资建议。
 - **复盘网站**：经只读 API `GET /api/market/margin-index-correlation/{date}`（`web_payload.build_daily_payload` 读 `margin_index_correlation_daily`，无记录 `available:false`）在八步复盘「1.大盘」`MarginIndexCorrelation.tsx` 组件渲染四维（背离头条 + 余额水位表 + 领先滞后 + 同步相关多窗表，stale 时提示两融为 T-1）。
+- 同一接口的 `balance_history` 按请求快照的真实日和市场范围展示近 60 个 SSE 开放日。缺数据或口径不同时断线，真实日不合法或晚于请求日时整个快照不可用。现有归档可能含事后补录。
 - 依赖 env 同 volume-watch（`TUSHARE_TOKEN` + 钉钉）。
 
 ## 大盘择时观察（market-timing）
+
+复盘页通过 `GET /api/market/timing/{date}` 只读现有快照。`risk_panel` 分列杠杆背离、同步确认和上证周线环境，量能只作参考。两融与上证分别使用最近六个连续开放日，两融最多滞后两个开放日。先核对实际日期、口径和缺口。来源失败或不连续时相关项目待核验。该观察不参与打分、调度或发送。
 
 用于 6 指数斐波那契时间周期、**日线**底分型生命周期、**周/月均线状态与事件**及市场级客观上下文的只读观察；所有结论标为 `[判断]`，不预判方向、不出价位、不给买卖建议。这里不采集 60 分钟 K 线，不能替代老师盘中所说的 60 分钟底分型。
 
