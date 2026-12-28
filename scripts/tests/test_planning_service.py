@@ -1,7 +1,12 @@
 """L2: 交易计划服务测试。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
+from threading import Barrier
+
+import pytest
 
 from db.connection import get_connection
 from db.migrate import migrate
@@ -70,6 +75,90 @@ def test_create_observation_and_draft(tmp_path):
     assert "AI算力" in sector_view["main_themes"]
     assert "机器人" in sector_view["main_themes"]
     assert len(stock_focus) == 2
+
+
+def _editable_draft(tmp_path):
+    service = PlanningService(str(tmp_path / "draft.db"))
+    day = "2026-04-10"
+    obs = service.create_observation(trade_date=day, source_type="manual", input_by="web")
+    draft = service.create_draft(trade_date=day, source_observation_ids=[obs["observation_id"]], input_by="web")
+    return service, draft
+
+
+def test_same_second_draft_edits_have_distinct_versions(tmp_path, monkeypatch):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 4, 10, 9)
+
+    service, draft = _editable_draft(tmp_path)
+    monkeypatch.setattr("services.planning_service.datetime", Frozen)
+    key = draft["draft_id"]
+    first = service.update_draft(key, summary="第一版")
+    second = service.update_draft(key, summary="第二版")
+    assert first["updated_at"] == second["updated_at"]
+    assert first["draft_version"] != second["draft_version"]
+    assert second == service.get_draft(draft_id=key) == service.list_drafts()[0]
+
+
+def test_concurrent_draft_saves_only_one_writer_wins(tmp_path):
+    service, draft = _editable_draft(tmp_path)
+    ready = Barrier(2)
+
+    def save(summary):
+        ready.wait(timeout=5)
+        try:
+            return service.update_draft(
+                draft["draft_id"], summary=summary, expected_version=draft["draft_version"],
+            )
+        except ValueError as error:
+            assert "草稿已变更" in str(error)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(save, ["窗口甲", "窗口乙"]))
+    assert replies.count(None) == 1
+    assert service.get_draft(draft_id=draft["draft_id"]) == next(row for row in replies if row)
+
+
+def test_stale_confirmation_never_replaces_existing_plan(tmp_path):
+    service, draft = _editable_draft(tmp_path)
+    key = draft["draft_id"]
+    day = draft["trade_date"]
+    original = service.confirm_plan(draft_id=key, trade_date=day, input_by="manual")
+    new = service.update_draft(key, market_view={"bias": "分歧"})
+    with pytest.raises(ValueError, match="草稿已变更"):
+        service.confirm_plan(draft_id=key, trade_date=day, input_by="web", expected_version=draft["draft_version"])
+    assert service.list_plans(trade_date=day) == [original]
+    assert service.get_draft(draft_id=key) == new
+    plan = service.confirm_plan(draft_id=key, trade_date=day, input_by="web", expected_version=new["draft_version"])
+    assert plan["market_bias"] == "分歧"
+    assert service.get_plan(plan_id=original["plan_id"])["status"] == "draft"
+
+
+def test_confirm_checked_draft_version_cli(tmp_path, monkeypatch, capsys):
+    from main import build_parser, cmd_plan
+
+    service, draft = _editable_draft(tmp_path)
+    monkeypatch.setattr("db.connection._DEFAULT_DB_PATH", tmp_path / "draft.db")
+    latest = service.update_draft(draft["draft_id"], title="第二版")
+    parser = build_parser()
+
+    def confirm(version, day=draft["trade_date"]):
+        args = parser.parse_args([
+            "plan", "confirm", "--draft-id", draft["draft_id"], "--date", day,
+            "--expected-version", version, "--input-by", "manual", "--json",
+        ])
+        cmd_plan({}, args)
+        return json.loads(capsys.readouterr().out)
+
+    conflict = confirm(draft["draft_version"])
+    assert conflict["status"] == "conflict" and "草稿已变更" in conflict["message"]
+    assert confirm(latest["draft_version"], "2026-04-13")["status"] == "conflict"
+    assert service.list_plans() == []
+    saved = confirm(latest["draft_version"])
+    assert saved["status"] == "ok" and saved["plan"]["title"] == "第二版"
+    assert saved["plan"]["confirmed_by"] == "manual"
 
 
 def test_confirm_plan_and_review(tmp_path):

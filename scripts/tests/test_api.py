@@ -1280,6 +1280,57 @@ class TestPlanningAndKnowledgeAPI:
         )
         assert r.status_code == 422
 
+    @pytest.mark.parametrize("action", ["save", "confirm"])
+    def test_stale_draft_conflict(self, client, action):
+        day = "2026-04-10"
+        first = client.post("/api/plans/drafts", json={"trade_date": day, "input_by": "web"}).json()
+        key = first["draft_id"]
+        path = f"/api/plans/drafts/{key}"
+        confirm = f"/api/plans/{key}/confirm"
+        old = {"input_by": "web", "expected_version": first["draft_version"]}
+        new = client.put(path, json={**old, "title": "刚修改的草稿"}).json()
+        if action == "save":
+            response = client.put(path, json={**old, "title": "未刷新窗口"})
+        else:
+            response = client.post(confirm, json={**old, "trade_date": day})
+        assert response.status_code == 409
+        assert "草稿已变更" in response.json()["detail"]
+        assert client.get(path).json() == new
+        assert client.get("/api/plans", params={"date": day}).json() == []
+        fresh = client.post(confirm, json={**old, "trade_date": day, "expected_version": new["draft_version"]})
+        assert fresh.status_code == 200
+        assert fresh.json()["title"] == new["title"]
+
+    def test_checked_confirmation_cannot_replace_a_different_days_plan(self, client):
+        first_day, other_day = "2026-04-09", "2026-04-10"
+
+        def create(day):
+            return client.post("/api/plans/drafts", json={"trade_date": day, "input_by": "web"}).json()
+
+        first, other = create(first_day), create(other_day)
+        original = client.post(
+            f"/api/plans/{other['draft_id']}/confirm",
+            json={"trade_date": other_day, "expected_version": other["draft_version"], "input_by": "web"},
+        ).json()
+        wrong_day = client.post(
+            f"/api/plans/{first['draft_id']}/confirm",
+            json={"trade_date": other_day, "expected_version": first["draft_version"], "input_by": "web"},
+        )
+        assert wrong_day.status_code == 409 and "交易日" in wrong_day.json()["detail"]
+        assert client.get("/api/plans", params={"date": other_day}).json() == [original]
+        assert client.get("/api/plans", params={"date": first_day}).json() == []
+
+    def test_invalid_draft_version_never_downgrades_to_legacy_write(self, client):
+        day = "2026-04-10"
+        draft = client.post("/api/plans/drafts", json={"trade_date": day, "input_by": "web"}).json()
+        key = draft["draft_id"]
+        for version in (None, "", 123):
+            body = {"expected_version": version, "input_by": "web"}
+            assert client.put(f"/api/plans/drafts/{key}", json={**body, "summary": "不应写入"}).status_code == 422
+            assert client.post(f"/api/plans/{key}/confirm", json={**body, "trade_date": day}).status_code == 422
+        assert client.get(f"/api/plans/drafts/{key}").json() == draft
+        assert client.get("/api/plans", params={"date": day}).json() == []
+
     def test_plan_flow_and_diagnostics(self, client, db_path):
         conn = get_connection(db_path)
         conn.execute(

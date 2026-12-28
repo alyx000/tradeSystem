@@ -187,7 +187,7 @@ def cmd_ingest(config: dict, args) -> None:
 
 def cmd_plan(config: dict, args) -> None:
     """交易计划命令。第三阶段先接通最小 PlanningService。"""
-    from services.planning_service import PlanningService
+    from services.planning_service import DraftConflict, PlanningService
 
     registry = None
     if args.plan_command == "diagnose" or (args.plan_command == "draft" and getattr(args, "from_review", False)):
@@ -246,15 +246,18 @@ def cmd_plan(config: dict, args) -> None:
         if not draft:
             payload = {"status": "not_found", "message": "未找到可确认的草稿"}
         else:
-            payload = {
-                "status": "ok",
-                "message": "正式计划已创建",
-                "plan": service.confirm_plan(
+            version = getattr(args, "expected_version", None)
+            try:
+                plan = service.confirm_plan(
                     draft_id=draft["draft_id"],
                     trade_date=args.date,
                     input_by=getattr(args, "input_by", None) or "manual",
-                ),
-            }
+                    expected_version=draft["draft_version"] if version is None else version,
+                )
+            except DraftConflict as exc:
+                payload = {"status": "conflict", "message": str(exc)}
+            else:
+                payload = {"status": "ok", "message": "正式计划已创建", "plan": plan}
     elif command == "diagnose":
         plan = service.get_plan(plan_id=args.plan_id, trade_date=args.date)
         payload = {
@@ -1653,6 +1656,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan_confirm = plan_subparsers.add_parser("confirm", help="确认正式交易计划")
     plan_confirm.add_argument("--date", default=date.today().isoformat(), help="日期 YYYY-MM-DD")
     plan_confirm.add_argument("--draft-id", default=None, help="草稿 ID")
+    plan_confirm.add_argument("--expected-version", help="已人工核对的 draft_version，草稿变更时停止确认")
     plan_confirm.add_argument("--input-by", default=None, help="输入来源，如 manual/openclaw/cursor")
     plan_confirm.add_argument("--json", action="store_true", help="输出 JSON")
 

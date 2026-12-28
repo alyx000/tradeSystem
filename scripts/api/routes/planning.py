@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.deps import get_provider_registry
 from services.knowledge_service import KnowledgeService
-from services.planning_service import PlanningService
+from services.planning_service import DraftConflict, PlanningService
 
 router = APIRouter(prefix="/api", tags=["planning"])
 
@@ -181,6 +181,15 @@ def get_plan_draft(draft_id: str):
     return draft
 
 
+def _expected_version(payload: dict) -> str | None:
+    if "expected_version" not in payload:
+        return None  # 兼容未传版本的旧客户端
+    version = payload["expected_version"]
+    if not isinstance(version, str) or not version.strip():
+        raise HTTPException(422, "expected_version 必须是非空字符串")
+    return version
+
+
 @router.put("/plans/drafts/{draft_id}")
 def update_plan_draft(draft_id: str, body: Optional[dict] = None):
     service = PlanningService()
@@ -202,7 +211,10 @@ def update_plan_draft(draft_id: str, body: Optional[dict] = None):
             judgement_check_candidates=payload.get("judgement_check_candidates"),
             status=payload.get("status"),
             input_by=payload.get("input_by"),
+            expected_version=_expected_version(payload),
         )
+    except DraftConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError:
         raise HTTPException(404, "draft not found")
 
@@ -216,7 +228,10 @@ def confirm_plan(draft_id: str, body: Optional[dict] = None):
             draft_id=draft_id,
             trade_date=payload["trade_date"],
             input_by=payload.get("input_by"),
+            expected_version=_expected_version(payload),
         )
+    except DraftConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except KeyError:
         raise HTTPException(404, "draft not found")
 
