@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from services.course_0323 import financial_feed as ff
 from services.course_0323 import long_sources as ls
-from services.monthly_pattern import repository
+from services.monthly_pattern import market, repository
 
 from .test_course_0323_sources import C, D, P, clock
 
@@ -66,6 +66,48 @@ def test_cannot_replace_missing_month_with_earlier_data():
     assert ls.window(data, ["A", "B", "C"], 2) == data[-2:]
     with pytest.raises(ValueError):
         ls.window(data, ["A", "C", "D"], 2)
+
+
+@pytest.mark.parametrize("ends", [
+    [],
+    ["2026-01-30"],
+    ["2025-11-28", "2026-01-30"],
+    ["2025-12-31", "2025-12-31"],
+    ["2026-01-29", "2026-01-30"],
+    ["2026-01-30", "2025-12-31"],
+    ["2025-12-31", "2026-01-32"],
+    ["2025-12-31bad", "2026-01-30"],
+    ["2025-12-31", None],
+])
+def test_reject_invalid_completed_month_window(ends):
+    with pytest.raises(market.SourceCoverageError):
+        market.validate_consecutive_month_ends(ends, expected_months=2)
+
+
+def test_completed_checks_continuity_before_loading_bars(monkeypatch):
+    ends = ["2025-12-31", "2026-01-30"]
+    monkeypatch.setattr(ls, "shanghai_now", lambda: clock("12:00", "2026-02-02"))
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE trade_calendar(exchange, date, is_open)")
+        conn.executemany("INSERT INTO trade_calendar VALUES ('SSE', ?, ?)", [
+            (f"2026-01-{n:02}", int(n == 30)) for n in range(1, 32)
+        ])
+        conn.execute("CREATE TABLE monthly_pattern_bar_manifests(month_end)")
+        conn.executemany("INSERT INTO monthly_pattern_bar_manifests VALUES (?)", [(v,) for v in ends])
+        monkeypatch.setattr(repository, "existing_month_ends", lambda db, dates: set(dates))
+        monkeypatch.setattr(repository, "load_month_bar_manifests", lambda db, dates: [
+            {"month_end": d, "fetched_at": d} for d in dates
+        ])
+        checked = []
+        monkeypatch.setattr(market, "validate_month_manifest_sequence", checked.append)
+        monkeypatch.setattr(repository, "load_effective_month_bars", lambda db, dates: [])
+        _, dates, evidence = ls.completed(conn, "2026-02-02", [C], width=2)
+        assert dates == ends and evidence["months"] == 2 and len(checked) == 1
+
+        conn.execute("UPDATE monthly_pattern_bar_manifests SET month_end='2025-11-28' WHERE month_end=?", ends[:1])
+        with pytest.raises(market.SourceCoverageError):
+            ls.completed(conn, "2026-02-02", [C], width=2)
+        assert len(checked) == 1
 
 
 def sample(period="2026-09-30", ann="2026-10-23", profit=55):

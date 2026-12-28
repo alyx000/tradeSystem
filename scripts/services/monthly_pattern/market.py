@@ -254,6 +254,22 @@ def _month_index(month: str) -> int:
     return int(year) * 12 + int(number)
 
 
+def validate_consecutive_month_ends(month_ends: list[str], *, expected_months: int) -> None:
+    """核对按时间升序读取的认证月末，不能用早期数据凑足缺月的窗口。"""
+    if expected_months < 1 or len(month_ends) != expected_months:
+        raise SourceCoverageError(
+            f"完成月交易日历有 {len(month_ends)} 个月，要求 {expected_months} 个月"
+        )
+    previous = None
+    for day in month_ends:
+        if _strict_iso_date(day) is None:
+            raise SourceCoverageError("完成月交易日历包含非法日期")
+        month = day[:7]
+        if previous is not None and _month_index(month) != _month_index(previous) + 1:
+            raise SourceCoverageError(f"完成月交易日历不连续: {previous} -> {month}")
+        previous = month
+
+
 def select_as_of_universe_codes(
     universe_rows: list[dict],
     month_end: str,
