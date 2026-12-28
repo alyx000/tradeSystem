@@ -23,7 +23,9 @@ metadata:
 
 ## 确认、诊断与回写
 
-1. **确认**。展示草稿 ID、目标日、观察对象、理由、触发与失效条件。仅将已确认的客观条件列入 `fact_checks`，主观判断留在 `judgement_checks`。同日已有正式计划会被退回草稿状态，须说明替换影响。用户明确确认该版本后才执行 `plan confirm --draft-id 草稿ID --date 目标交易日 --input-by USER --json`，回读并核对计划 ID、日期、来源草稿和 `confirmed` 状态。
+人工 Web 保存和确认时将展示版本的 `draft_version` 作为 `expected_version` 交给 API，冲突返回 409。未传版本的旧调用无法识别展示后发生的改动。Agent 只用下列 CLI 流程。
+
+1. **确认**。展示草稿 ID、目标日、观察对象、理由、触发与失效条件。仅将已确认的客观条件列入 `fact_checks`，主观判断留在 `judgement_checks`。同日已有正式计划会被退回草稿状态，须说明替换影响。保留展示时回读的 `draft_version`。用户明确确认该版本后才执行 `plan confirm --draft-id 草稿ID --date 目标交易日 --expected-version 已核对的版本 --input-by USER --json`。版本或交易日不符返回 `conflict` 时停止，重新展示变更并等用户确认，不得换用新版本自动重试。成功后回读并核对计划 ID、日期、来源草稿和 `confirmed` 状态。
 2. **诊断**。用 `plan diagnose --plan-id 计划ID --date 目标交易日 --json` 核对事实快照和检查结果。证据不足保留 `missing_data`，采集异常转 [ingest-inspector](../ingest-inspector/SKILL.md)。
 3. **回写**。`plan review --plan-id 计划ID --date 目标交易日 --input-by USER --json` 会写入摘要“待补充”并把计划标为 `reviewed`。仅在用户明确要求这种占位回写时执行，核对返回的 `PlanReview` 和计划状态。需要写入实际结果时说明 CLI 限制，不能把占位记录当成完整复盘。
 
