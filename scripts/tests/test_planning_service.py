@@ -161,6 +161,54 @@ def test_confirm_checked_draft_version_cli(tmp_path, monkeypatch, capsys):
     assert saved["plan"]["confirmed_by"] == "manual"
 
 
+@pytest.mark.parametrize("value", ["尚未明确", ["震荡"], 1])
+def test_plan_update_rejects_invalid_market_bias_without_partial_changes(tmp_path, value):
+    service, draft = _editable_draft(tmp_path)
+    plan = service.confirm_plan(draft_id=draft["draft_id"], trade_date=draft["trade_date"], input_by="manual")
+    with pytest.raises(ValueError, match="大盘偏向"):
+        service.update_plan(plan["plan_id"], title="不应保存", market_bias=value, input_by="web")
+    assert service.get_plan(plan_id=plan["plan_id"]) == plan
+
+
+def test_confirm_cli_rejects_unsupported_market_bias(tmp_path, monkeypatch, capsys):
+    from main import build_parser, cmd_plan
+
+    service, draft = _editable_draft(tmp_path)
+    monkeypatch.setattr("db.connection._DEFAULT_DB_PATH", tmp_path / "draft.db")
+    updated = service.update_draft(draft["draft_id"], market_view={"bias": "尚未明确"})
+    args = build_parser().parse_args([
+        "plan", "confirm", "--draft-id", draft["draft_id"], "--date", draft["trade_date"],
+        "--expected-version", updated["draft_version"], "--input-by", "manual", "--json",
+    ])
+    cmd_plan({}, args)
+    error = json.loads(capsys.readouterr().out)
+    assert error["status"] == "validation_error" and "大盘偏向" in error["message"]
+    assert service.list_plans() == []
+    assert service.get_draft(draft_id=draft["draft_id"]) == updated
+
+
+@pytest.mark.parametrize("bias", ["主升", "震荡", "分歧", "退潮", "混沌"])
+def test_confirm_supported_market_bias_is_preserved(tmp_path, bias):
+    service, draft = _editable_draft(tmp_path)
+    updated = service.update_draft(draft["draft_id"], market_view={"bias": bias})
+    plan = service.confirm_plan(
+        draft_id=draft["draft_id"], trade_date=draft["trade_date"],
+        expected_version=updated["draft_version"], input_by="manual",
+    )
+    assert plan["market_bias"] == bias
+
+
+def test_invalid_market_bias_in_malformed_view_never_confirms(tmp_path):
+    service, draft = _editable_draft(tmp_path)
+    updated = service.update_draft(draft["draft_id"], market_view=["震荡"])
+    with pytest.raises(ValueError, match="大盘偏向"):
+        service.confirm_plan(
+            draft_id=draft["draft_id"], trade_date=draft["trade_date"],
+            expected_version=updated["draft_version"], input_by="manual",
+        )
+    assert service.list_plans() == []
+
+
 def test_confirm_plan_and_review(tmp_path):
     db_path = tmp_path / "planning.db"
     conn = get_connection(db_path)
