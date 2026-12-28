@@ -243,6 +243,31 @@ describe('PlanWorkbench', () => {
     expect(api.confirmPlan).not.toHaveBeenCalled()
   })
 
+  it('retains the confirmed plan when review finishes before the refreshed list arrives', async () => {
+    const old = { ...mockPlan, plan_id: 'previous', title: '旧计划' }
+    let resolveList!: (rows: typeof mockPlan[]) => void
+    vi.mocked(api.listPlans).mockResolvedValueOnce([old]).mockReturnValueOnce(
+      new Promise<typeof mockPlan[]>(resolve => { resolveList = resolve }),
+    )
+    vi.mocked(api.createPlanDraft).mockResolvedValue(mockDraft)
+    vi.mocked(api.confirmPlan).mockResolvedValue(mockPlan)
+    vi.mocked(api.getPlanDiagnostics).mockResolvedValue(mockDiagnostics)
+    vi.mocked(api.reviewPlan).mockResolvedValueOnce({ plan_id: mockPlan.plan_id })
+    renderPage()
+    await screen.findByText(old.title)
+    await confirmGeneratedDraft()
+    const review = screen.getByRole('button', { name: '4. 复盘' })
+    await waitFor(() => expect(review).toBeEnabled())
+    fireEvent.click(review)
+    fireEvent.click(screen.getByRole('button', { name: '提交复盘' }))
+    await screen.findByText(/复盘已写入/)
+    await waitFor(() => expect(screen.getByLabelText('交易日')).toBeEnabled())
+    await act(async () => { resolveList([mockPlan, old]) })
+    expect(screen.getByRole('button', { name: /交易计划 reviewed/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /旧计划 draft/ })).toBeInTheDocument()
+    expect(api.reviewPlan).toHaveBeenCalledOnce()
+  })
+
   it('locks conflicting actions until a formal edit and diagnostic refresh complete', async () => {
     let finish!: (plan: typeof mockPlan) => void
     vi.mocked(api.updatePlan).mockReturnValueOnce(new Promise<typeof mockPlan>(resolve => { finish = resolve }))
@@ -550,6 +575,106 @@ describe('PlanWorkbench', () => {
     })
     expect(screen.getByText('主线确认')).toBeInTheDocument()
     expect(screen.getAllByText('需人工判断').length).toBeGreaterThan(0)
+  })
+
+  it('keeps unsaved plan fields and the review summary when switching steps in both directions', async () => {
+    const item = { subject_type: 'stock', reason: '原理由', trigger_conditions: ['原条件'] }
+    await openSavedPlan(JSON.stringify([item]))
+    const toReview = () => fireEvent.click(screen.getByRole('button', { name: '4. 复盘' }))
+    const toDiagnosis = () => fireEvent.click(screen.getByRole('button', { name: '3. 诊断' }))
+
+    fireEvent.change(screen.getByDisplayValue(mockPlan.title), { target: { value: '未保存的标题' } })
+    fireEvent.change(screen.getByDisplayValue('震荡'), { target: { value: '分歧' } })
+    fireEvent.change(screen.getByLabelText('watch-item-reason-0'), { target: { value: '新理由' } })
+    toReview()
+    expect(screen.getByDisplayValue('未保存的标题')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('分歧')).toBeInTheDocument()
+    expect(screen.getByLabelText('watch-item-reason-0')).toHaveValue('新理由')
+    fireEvent.change(screen.getByLabelText('trigger-condition-0-0'), { target: { value: '新条件' } })
+    fireEvent.change(screen.getByPlaceholderText(/计划整体执行情况/), { target: { value: '待核对的总结' } })
+
+    toDiagnosis()
+    expect(screen.getByLabelText('trigger-condition-0-0')).toHaveValue('新条件')
+    expect(screen.queryByRole('button', { name: '提交复盘' })).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/计划整体执行情况/)).not.toBeInTheDocument()
+    expect(api.updatePlan).not.toHaveBeenCalled()
+    expect(api.reviewPlan).not.toHaveBeenCalled()
+    expect(api.confirmPlan).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存计划' }))
+    await waitFor(() => expect(api.updatePlan).toHaveBeenCalledExactlyOnceWith(mockPlan.plan_id, {
+      title: '未保存的标题', market_bias: '分歧', input_by: 'web',
+      watch_items: [expect.objectContaining({ reason: '新理由', trigger_conditions: ['新条件'] })],
+    }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '4. 复盘' })).toBeEnabled())
+    toReview()
+    expect(screen.getByPlaceholderText(/计划整体执行情况/)).toHaveValue('待核对的总结')
+    expect(api.reviewPlan).not.toHaveBeenCalled()
+    vi.mocked(api.reviewPlan).mockResolvedValueOnce({ plan_id: mockPlan.plan_id })
+    fireEvent.click(screen.getByRole('button', { name: '提交复盘' }))
+    await screen.findByText(/复盘已写入/)
+    expect(api.reviewPlan).toHaveBeenCalledExactlyOnceWith(mockPlan.plan_id, {
+      trade_date: mockPlan.trade_date, outcome_summary: '待核对的总结', input_by: 'web',
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: '3. 诊断' })).toBeEnabled())
+    toDiagnosis()
+    toReview()
+    expect(screen.getByText(/复盘已写入/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '提交复盘' })).not.toBeInTheDocument()
+  })
+
+  it('locks a pending review and retains its text after failure and a round trip', async () => {
+    let failSubmit!: (error: Error) => void
+    vi.mocked(api.reviewPlan).mockReturnValueOnce(new Promise((_, reject) => { failSubmit = reject }))
+    await openSavedPlan('[]')
+    const toReview = () => fireEvent.click(screen.getByRole('button', { name: '4. 复盘' }))
+    const toDiagnosis = () => fireEvent.click(screen.getByRole('button', { name: '3. 诊断' }))
+    toReview()
+    fireEvent.change(screen.getByPlaceholderText(/计划整体执行情况/), { target: { value: '保留这份总结' } })
+    fireEvent.click(screen.getByRole('button', { name: '提交复盘' }))
+    await screen.findByText('提交中...')
+    await waitFor(() => expect(screen.getByRole('button', { name: '3. 诊断' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: '提交中...' })).toBeDisabled()
+    expect(screen.getByPlaceholderText(/计划整体执行情况/)).toBeDisabled()
+    failSubmit(new Error('复盘提交失败'))
+    await screen.findByText('复盘提交失败')
+    await waitFor(() => expect(screen.getByRole('button', { name: '3. 诊断' })).toBeEnabled())
+    toDiagnosis()
+    await screen.findByRole('heading', { name: '诊断面板' })
+    toReview()
+    expect(await screen.findByText('复盘提交失败')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/计划整体执行情况/)).toHaveValue('保留这份总结')
+    expect(screen.getByPlaceholderText(/计划整体执行情况/)).toBeEnabled()
+    expect(screen.getByRole('button', { name: '提交复盘' })).toBeEnabled()
+    expect(api.reviewPlan).toHaveBeenCalledTimes(1)
+  })
+
+  it('isolates unsaved edits, review text and submission feedback by plan ID', async () => {
+    const first = { ...mockPlan, status: 'reviewed' }
+    const second = { ...first, plan_id: 'plan_test2', title: '第二份计划' }
+    vi.mocked(api.listPlans).mockResolvedValue([first, second])
+    vi.mocked(api.reviewPlan).mockResolvedValueOnce({ plan_id: second.plan_id })
+    renderPage()
+    fireEvent.click(await screen.findByText(first.title))
+    fireEvent.change(screen.getByDisplayValue(first.title), { target: { value: '第一份修改' } })
+    fireEvent.change(screen.getByPlaceholderText(/计划整体执行情况/), { target: { value: '第一份总结' } })
+
+    fireEvent.click(screen.getByText(second.title))
+    expect(screen.getByDisplayValue(second.title)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/计划整体执行情况/)).toHaveValue('')
+    expect(api.updatePlan).not.toHaveBeenCalled()
+    expect(api.reviewPlan).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByPlaceholderText(/计划整体执行情况/), { target: { value: '第二份总结' } })
+    fireEvent.click(screen.getByRole('button', { name: '提交复盘' }))
+    await screen.findByText(/复盘已写入/)
+    expect(api.reviewPlan).toHaveBeenCalledExactlyOnceWith(second.plan_id, {
+      trade_date: second.trade_date, outcome_summary: '第二份总结', input_by: 'web',
+    })
+
+    await waitFor(() => expect(screen.getByLabelText('交易日')).toBeEnabled())
+    fireEvent.click(screen.getByText(first.title))
+    expect(screen.queryByText(/复盘已写入/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '提交复盘' })).toBeEnabled()
   })
 
   it('submits review and shows success message', async () => {
@@ -1346,6 +1471,9 @@ describe('PlanWorkbench', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('无法读取观察清单')
     expect(screen.queryByRole('button', { name: '保存计划' })).not.toBeInTheDocument()
     expect(screen.getByText('进入复盘 →')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '4. 复盘' }))
+    expect(screen.getByRole('button', { name: '提交复盘' })).toBeEnabled()
+    expect(api.reviewPlan).not.toHaveBeenCalled()
     expect(api.updatePlan).not.toHaveBeenCalled()
   })
 })

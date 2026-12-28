@@ -413,7 +413,7 @@ function DraftView({
 }: {
   draft: PlanDraftRecord
   step: Step
-  onConfirm: (plan: PlanRecord) => void
+  onConfirm: (plan: PlanRecord) => Promise<void>
   onUpdated: (draft: PlanDraftRecord) => Promise<void>
 }) {
   const [error, setError] = useState<string | null>(null)
@@ -480,7 +480,7 @@ function DraftView({
       }),
     onSuccess: (plan) => {
       setError(null)
-      onConfirm(plan)
+      return onConfirm(plan)
     },
     onError: (e: Error) => setError(e.message),
   })
@@ -1516,9 +1516,11 @@ function DiagnoseView({ plan }: { plan: PlanRecord }) {
 
 function ReviewStep({
   plan,
+  active,
   onReviewed,
 }: {
   plan: PlanRecord
+  active: boolean
   onReviewed: (review: PlanReviewRecord) => Promise<void>
 }) {
   const [summary, setSummary] = useState('')
@@ -1541,6 +1543,7 @@ function ReviewStep({
     onError: (e: Error) => setError(e.message),
   })
 
+  if (!active) return null
   if (done) {
     return (
       <div className="space-y-4">
@@ -1576,6 +1579,7 @@ function ReviewStep({
         <textarea
           value={summary}
           onChange={e => setSummary(e.target.value)}
+          disabled={reviewMutation.isPending}
           rows={4}
           placeholder="计划整体执行情况、命中/偏差、下次改进方向..."
           className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -1818,10 +1822,19 @@ function PlanWorkbenchDay({ activeDate }: { activeDate: string }) {
     )
   }
 
-  function handleConfirmed(p: PlanRecord) {
+  async function handleConfirmed(p: PlanRecord) {
+    const queryKey = ['plans', p.trade_date]
+    await queryClient.cancelQueries({ queryKey, exact: true })
+    // 确认回执先入列表。若用户立即复盘，取消后台刷新时仍能保留新计划。
+    queryClient.setQueryData<PlanRecord[]>(queryKey, (rows = []) => [
+      p,
+      ...rows.filter(row => row.plan_id !== p.plan_id).map(row =>
+        row.trade_date === p.trade_date && row.status === 'confirmed' ? { ...row, status: 'draft' } : row
+      ),
+    ].slice(0, 8))
     setPlan(p)
     setStep('diagnose')
-    queryClient.invalidateQueries({ queryKey: ['plans', activeDate] })
+    void queryClient.invalidateQueries({ queryKey, exact: true })
   }
 
   async function handlePlanUpdated(updated: PlanRecord) {
@@ -1885,26 +1898,26 @@ function PlanWorkbenchDay({ activeDate }: { activeDate: string }) {
               请先在「草稿」步骤生成草稿。
             </p>
           )}
-          {step === 'diagnose' && plan && (
-            <div className="space-y-4">
-              <PlanEditor key={plan.plan_id} plan={plan} onUpdated={handlePlanUpdated} />
-              <DiagnoseView plan={plan} />
-              <button
-                onClick={() => setStep('review')}
-                className="px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-medium hover:bg-indigo-700"
-              >
-                进入复盘 →
-              </button>
+          {/* 同一计划切换步骤时保留编辑内容和提交状态，换计划时一起重建。 */}
+          {plan && (step === 'diagnose' || step === 'review') && (
+            <div key={plan.plan_id} className="space-y-4">
+              <PlanEditor plan={plan} onUpdated={handlePlanUpdated} />
+              {step === 'diagnose' && (
+                <>
+                  <DiagnoseView plan={plan} />
+                  <button
+                    onClick={() => setStep('review')}
+                    className="px-4 py-2 bg-indigo-600 text-white rounded-md text-sm font-medium hover:bg-indigo-700"
+                  >
+                    进入复盘 →
+                  </button>
+                </>
+              )}
+              <ReviewStep plan={plan} active={step === 'review'} onReviewed={handleReviewed} />
             </div>
           )}
           {step === 'diagnose' && !plan && (
             <p className="text-sm text-gray-500">请先确认计划后再查看诊断。</p>
-          )}
-          {step === 'review' && plan && (
-            <div className="space-y-4">
-              <PlanEditor key={plan.plan_id} plan={plan} onUpdated={handlePlanUpdated} />
-              <ReviewStep key={`review-${plan.plan_id}`} plan={plan} onReviewed={handleReviewed} />
-            </div>
           )}
           {step === 'review' && !plan && (
             <p className="text-sm text-gray-500">请先确认计划后再提交复盘。</p>
