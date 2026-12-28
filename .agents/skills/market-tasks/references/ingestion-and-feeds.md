@@ -68,7 +68,7 @@ v2 清单的 `coverage` 区分翻页返回总数、窗口内去重数、命中�
 
 `summary` 扫描本次窗口内取得的所有去重原文，记录宏观、产业和明确标注证券代码的来源证据。分类可重叠，不能据此认定产业趋势或核心地位。没有命中证据标 `missing-data`，未接入的研报和趋势来源标 `not_collected`。采集不完整时保留原状态。
 
-`source_failed` 表示源不可达，`partial_window_truncated` 表示采集预算耗尽时尚未覆盖完整窗口，`pagination_stalled` 表示翻页停滞，`schema_drift` 表示字段漂移。`push_failed` 和 `run_error` 分别表示发送失败和编排异常。未取得发送回执时 `push_status` 为 `unknown`，不得自动重发。同日完整归档通过校验后默认跳过。`show` 仅在状态为 `complete` 且正文哈希与清单记录一致时展示正文。v2 声明完整时还要核对原文、采集状态和覆盖统计，校验失败时两种展示方式都返回退出码 9。
+`source_failed` 表示源不可达，`partial_window_truncated` 表示采集预算耗尽时尚未覆盖完整窗口，`pagination_stalled` 表示翻页停滞，`schema_drift` 表示字段漂移。`push_failed` 和 `run_error` 分别表示发送失败和编排异常。未取得发送回执时 `push_status` 为 `unknown`，不得自动重发。同日完整归档通过校验后默认跳过。仅在已识别的同日完整清单中文件哈希明确不符时自动重采修复。清单不可读、版本未知、归档缺件或统计不一致时，普通运行保留原件并返回 `archive_corrupt`（退出码 9）。先核实原因，未经授权不强制刷新。`show` 仅在状态为 `complete` 且正文哈希与清单记录一致时展示正文。v2 声明完整时还要核对原文、采集状态和覆盖统计，校验失败时两种展示方式都返回退出码 9。
 
 ## 盘前早报（morning-brief）
 
