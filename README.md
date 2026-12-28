@@ -237,11 +237,11 @@ API 路由完整清单见 [Skills 依赖索引](.agents/skills/INDEX.md#api-端�
 
 ## 同花顺自选
 
-独立 CLI 可在本机扫码登录，按需拉取同花顺账号的全局自选和各分组成员。会话只保存在本机 `tmp/ths-watchlist/`，与交易系统关注池分开。首次安装需专用 Python 3.12 环境：
+独立 CLI 可在本机扫码登录，按需拉取同花顺账号的全局自选和各分组成员。会话只保存在本机 `tmp/ths-watchlist/`，与交易系统关注池分开。首次安装使用独立的 Python 3.12 环境。已有旧版 `.runtime/python/ths-watchlist`（2.0.2）也能使用。新版目录存在时只使用 2.0.5，版本校验或登录复验失败会停止。
 
 ```bash
-uv venv --python 3.12 .runtime/python/ths-watchlist
-uv pip install --python .runtime/python/ths-watchlist/bin/python 'https://files.pythonhosted.org/packages/e4/54/53227fca0b82e93e6292e0703ab412e517c87c632f744e82977738da23f3/thsdk-2.0.2.tar.gz#sha256=12b950a81df0ddc80f577dca3aed11660e8f0c5ef59b5ef4a21846ae3915f40a' pandas==2.3.3
+uv venv --python 3.12 .runtime/python/ths-watchlist-2.0.5
+uv pip install --python .runtime/python/ths-watchlist-2.0.5/bin/python 'https://files.pythonhosted.org/packages/51/ea/455a7ef62d3454b72dfe74115ce849e3b8840fb72acb1beb72bf429a8899/thsdk-2.0.5.tar.gz#sha256=eb544f9ff1705f2cea2cc28b38b4aa2c84b4050e95c6c6272cc82d1b30bada66' pandas==2.3.3
 ```
 
 ```bash

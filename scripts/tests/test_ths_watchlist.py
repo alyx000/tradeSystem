@@ -585,3 +585,140 @@ def test_session_probe_rejects_guest_errors_and_timeouts(case, monkeypatch):
     else:
         with pytest.raises(cli.WatchlistError, match="原会话未替换"):
             cli.verify_session()
+
+
+def test_runtime_keeps_existing_legacy_install_and_never_falls_back_from_incomplete_new(tmp_path):
+    assert cli.watchlist_runtime(tmp_path) == (tmp_path / "ths-watchlist", "2.0.2")
+    latest = tmp_path / "ths-watchlist-2.0.5"
+    latest.mkdir()
+    assert cli.watchlist_runtime(tmp_path) == (latest, "2.0.5")
+    latest.rmdir()
+    latest.symlink_to(tmp_path / "missing")
+    assert cli.watchlist_runtime(tmp_path) == (latest, "2.0.5")
+
+
+class RecordsSDK:
+    """2.0.5 的自选快照，映射顺序刻意与 group_order 不同。"""
+    def __init__(self):
+        self.base = FakeSDK()
+
+    def watchlist(self, *, timeout):
+        return SimpleNamespace(status_code=0, count=len(self.base.stocks), securities=list(self.base.stocks))
+
+    def watchlist_groups(self, *, timeout):
+        return SimpleNamespace(group_order=list(self.base.groups), groups={
+            key: SimpleNamespace(id=key, name=name, securities=list(stocks) or None)
+            for key, (name, stocks) in reversed(self.base.groups.items())
+        })
+
+    def remove_watchlist_group_securities(self, **kwargs):
+        return self.base.remove_account_watchlist_group_securities(**kwargs)
+
+    def remove_watchlist_securities(self, **kwargs):
+        return self.base.remove_account_watchlist_securities(**kwargs)
+
+    def add_watchlist_securities(self, **kwargs):
+        return self.base.add_account_watchlist_securities(**kwargs)
+
+    def add_watchlist_group_securities(self, **kwargs):
+        return self.base.add_account_watchlist_group_securities(**kwargs)
+
+    def create_watchlist_group(self, **kwargs):
+        return self.base.create_account_watchlist_group(**kwargs)
+
+    def delete_watchlist_group(self, **kwargs):
+        return self.base.delete_account_watchlist_group(**kwargs)
+
+    def replace_watchlist_group_securities(self, *, group_id, securities, timeout):
+        self.base.calls.append(("replace", group_id, securities))
+        self.base.groups[group_id][1][:] = securities
+
+
+def test_records_sdk_preserves_order_preview_scope_and_verified_removal():
+    sdk = RecordsSDK()
+    adapter = cli.Watchlist205(sdk)
+    data = cli.run_command(args("list", "--json"), adapter)
+    assert [(item["id"], len(item["securities"])) for item in data["groups"]] == [(7, 2), (9, 1), (20, 0)]
+    op = ("remove-from-group", "--code", FIRST, "--group-id", "7", "--input-by", "USER")
+    preview = cli.run_command(args(*op), adapter)
+    assert preview["status"] == "preview" and sdk.base.calls == []
+    result = cli.run_command(args(*op, "--confirm", preview["confirm"]), adapter)
+    assert result["status"] == "verified" and result["in_global_after"]
+    assert result["group_ids_after"] == (9,)
+    assert sdk.base.calls == [("group-remove", 7, [FIRST])]
+
+
+@pytest.mark.parametrize("case", ["order", "id", "missing", "count", "repeated", "status", "unavailable"])
+def test_records_sdk_fails_closed_on_inconsistent_snapshot(case, monkeypatch):
+    sdk = RecordsSDK()
+    snapshot = sdk.watchlist(timeout=1)
+    groups = sdk.watchlist_groups(timeout=1)
+    if case == "order":
+        groups.group_order = [7, 7, 20]
+    elif case == "id":
+        groups.groups[7].id = 8
+    elif case == "missing":
+        del groups.groups[7].securities
+    elif case == "count":
+        snapshot.count += 1
+    elif case == "repeated":
+        groups.groups[7].securities = [FIRST, FIRST]
+    elif case == "status":
+        snapshot.status_code = 1
+    else:
+        groups.groups[7] = None
+    monkeypatch.setattr(sdk, "watchlist", lambda **_: snapshot)
+    monkeypatch.setattr(sdk, "watchlist_groups", lambda **_: groups)
+    with pytest.raises(cli.WatchlistError, match="无法核验"):
+        cli.run_command(args("remove-global", "--code", FIRST, "--input-by", "USER"), cli.Watchlist205(sdk))
+    assert sdk.base.calls == []
+
+
+def test_records_sdk_groups_only_never_queries_global(monkeypatch):
+    sdk = RecordsSDK()
+    monkeypatch.setattr(sdk, "watchlist", lambda **_: pytest.fail("不得读取全局自选"))
+    snap = cli.read_snapshot(cli.Watchlist205(sdk), groups_only=True)
+    assert snap.watchlist is None and len(snap.groups) == 3
+
+
+@pytest.mark.parametrize("cascade", [True, False])
+def test_records_sdk_temporary_group_and_global_readback(cascade):
+    sdk = RecordsSDK()
+    sdk.base.cascade = cascade
+    adapter = cli.Watchlist205(sdk)
+    before = cli.read_snapshot(adapter)
+    op = ("test-removals", "--code", TEST_CODE, "--input-by", "USER")
+    assert cli.run_command(args(*op), adapter)["status"] == "test_preview"
+    assert not sdk.base.calls
+    result = cli.run_command(args(*op, "--apply"), adapter)
+    assert result["status"] == "test_verified"
+    assert result["global_delete_also_removed_from_test_group"] is cascade
+    assert cli.read_snapshot(adapter) == before
+
+
+def test_records_runtime_dispatch_uses_authenticated_sdk_and_no_real_session(tmp_path, monkeypatch):
+    sdk = RecordsSDK()
+    sdk._temporary_accounts = SimpleNamespace(acquire_temporary_account=None)
+    sdk.auth = lambda: True
+    monkeypatch.setattr(cli, "PROFILE", tmp_path)
+    monkeypatch.setattr(cli, "SDK_VERSION", "2.0.5")
+    monkeypatch.setitem(cli.sys.modules, "thsdk", sdk)
+    monkeypatch.setattr(cli.os, "umask", lambda _: None)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "account.session").write_text("fixture")
+    (tmp_path / "account.session").chmod(0o600)
+    assert cli.with_account(args("list", "--json"))["groups"][0]["id"] == 7
+    assert sdk.base.calls == []
+
+
+def test_records_sdk_emotion_preview_and_verified_order(emotion_sdk):
+    sdk = RecordsSDK()
+    sdk.base = emotion_sdk
+    adapter = cli.Watchlist205(sdk)
+    preview = cli.run_command(args(*SORT), adapter)
+    assert preview["status"] == "preview" and not sdk.base.calls
+    result = cli.run_command(args(*SORT, "--confirm", preview["confirm"]), adapter)
+    assert result["status"] == "verified"
+    assert cli.run_command(args(*SORT), adapter)["status"] == "unchanged"
+    assert sdk.base.calls == [("replace", 9, [SECOND, FIRST])]
+    assert sdk.base.stocks == sdk.base.groups[7][1] == [FIRST, SECOND]

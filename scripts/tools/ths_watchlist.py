@@ -22,11 +22,22 @@ from zoneinfo import ZoneInfo
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME = ROOT / ".runtime/python/ths-watchlist"
 PROFILE = ROOT / "tmp/ths-watchlist"
-SDK_VERSION = "2.0.2"
 TIMEOUT = 15
 CODE = re.compile(r"[A-Z]{4}[A-Za-z0-9][A-Za-z0-9.\-]*", re.ASCII)
+
+
+def watchlist_runtime(base: Path) -> tuple[Path, str]:
+    """只在新版目录不存在时沿用旧版。损坏或未装好的新版不得悄悄切到旧协议。"""
+    current = base / "ths-watchlist-2.0.5"
+    try:
+        current.lstat()
+    except FileNotFoundError:
+        return base / "ths-watchlist", "2.0.2"
+    return current, "2.0.5"
+
+
+RUNTIME, SDK_VERSION = watchlist_runtime(ROOT / ".runtime/python")
 
 
 class WatchlistError(Exception):
@@ -104,7 +115,60 @@ def positive_id(value):
     return None
 
 
+class Watchlist205:
+    """将 2.0.5 的方法名绑定到原操作，预览、确认和写后核验只保留一条链路。"""
+
+    def __init__(self, sdk):
+        self.sdk = sdk
+        self.remove_account_watchlist_group_securities = sdk.remove_watchlist_group_securities
+        self.remove_account_watchlist_securities = sdk.remove_watchlist_securities
+        self.add_account_watchlist_securities = sdk.add_watchlist_securities
+        self.create_account_watchlist_group = sdk.create_watchlist_group
+        self.add_account_watchlist_group_securities = sdk.add_watchlist_group_securities
+        self.delete_account_watchlist_group = sdk.delete_watchlist_group
+        self.replace_account_watchlist_group_securities = sdk.replace_watchlist_group_securities
+
+
+def _read_records(sdk, *, groups_only=False):
+    watchlist = None if groups_only else sdk.watchlist(timeout=TIMEOUT)
+    groups = sdk.watchlist_groups(timeout=TIMEOUT)
+    try:
+        stocks = None
+        if not groups_only:
+            stocks = securities(watchlist.securities)
+            if (type(watchlist.status_code) is not int or watchlist.status_code != 0
+                    or type(watchlist.count) is not int or watchlist.count != len(stocks)):
+                raise ValueError("自选状态或数量与返回明细不一致")
+        # SDK 2.0.5 以 ID 映射返回实体，只有 group_order 表示板块位置。
+        order, rows = groups.group_order, groups.groups
+        if (not isinstance(order, list) or not isinstance(rows, dict)
+                or any(type(k) is not int or k <= 0 for k in [*order, *rows])
+                or len(order) != len(rows) or set(order) != set(rows)):
+            raise ValueError("分组顺序与返回明细不一致")
+        status, count = getattr(groups, "status_code", 0), getattr(groups, "count", len(rows))
+        if type(status) is not int or status != 0 or type(count) is not int or count != len(rows):
+            raise ValueError("分组状态或数量与返回明细不一致")
+        parsed = []
+        for key in order:
+            row = rows[key]
+            if row is None or type(row.id) is not int or row.id != key:
+                raise ValueError("分组 ID 与返回索引不一致")
+            if not isinstance(row.name, str) or not row.name:
+                raise ValueError("分组名称缺失")
+            if not hasattr(row, "securities"):
+                raise ValueError("证券列表字段缺失")
+            members = () if row.securities is None else securities(row.securities)
+            parsed.append(Group(key, row.name, members))
+        return Snapshot(stocks, tuple(parsed))
+    except ValueError as exc:
+        raise WatchlistError(f"自选响应无法核验（{exc}）") from None
+    except (AttributeError, TypeError):
+        raise WatchlistError("自选响应无法核验，分组或证券数据不完整") from None
+
+
 def read_snapshot(sdk, *, groups_only=False):
+    if isinstance(sdk, Watchlist205):
+        return _read_records(sdk.sdk, groups_only=groups_only)
     watchlist = None if groups_only else sdk.get_account_watchlist(timeout=TIMEOUT)
     groups = sdk.get_account_watchlist_groups(timeout=TIMEOUT)
     try:
@@ -551,7 +615,7 @@ def with_account(args):
         _temporary_accounts.acquire_temporary_account = require_scan
         if not thsdk.auth():
             require_scan()
-        return run_command(args, thsdk)
+        return run_command(args, Watchlist205(thsdk) if SDK_VERSION == "2.0.5" else thsdk)
 
 
 def main(argv=None):
