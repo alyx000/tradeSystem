@@ -187,7 +187,7 @@ def cmd_ingest(config: dict, args) -> None:
 
 def cmd_plan(config: dict, args) -> None:
     """交易计划命令。第三阶段先接通最小 PlanningService。"""
-    from services.planning_service import DraftConflict, PlanningService
+    from services.planning_service import DraftConflict, InvalidMarketBias, PlanningService
 
     registry = None
     if args.plan_command == "diagnose" or (args.plan_command == "draft" and getattr(args, "from_review", False)):
@@ -256,6 +256,8 @@ def cmd_plan(config: dict, args) -> None:
                 )
             except DraftConflict as exc:
                 payload = {"status": "conflict", "message": str(exc)}
+            except InvalidMarketBias as exc:
+                payload = {"status": "validation_error", "message": str(exc)}
             else:
                 payload = {"status": "ok", "message": "正式计划已创建", "plan": plan}
     elif command == "diagnose":

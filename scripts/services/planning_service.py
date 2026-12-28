@@ -23,6 +23,16 @@ class DraftConflict(ValueError):
     """编辑者看到的草稿与当前存档不一致。"""
 
 
+class InvalidMarketBias(ValueError):
+    """正式计划只接受数据库约定的大盘偏向，不能替用户归类。"""
+
+
+def _checked_market_bias(value: Any) -> str:
+    if value not in ("主升", "震荡", "分歧", "退潮", "混沌"):
+        raise InvalidMarketBias("请核对大盘偏向，仅支持主升、震荡、分歧、退潮或混沌。")
+    return value
+
+
 def _draft_record(row: sqlite3.Row) -> dict[str, Any]:
     draft = dict(row)
     # updated_at 只有秒级精度。同一秒内改变候选条件也必须能识别。
@@ -411,6 +421,9 @@ class PlanningService:
             if expected_version is not None and draft["trade_date"] != trade_date:
                 raise DraftConflict("目标交易日与核对的草稿不一致，请重新核对交易日。")
             market_view = json.loads(draft["market_view_json"])
+            market_bias = _checked_market_bias(
+                market_view.get("bias", "混沌") if isinstance(market_view, dict) else None
+            )
             sector_view = json.loads(draft["sector_view_json"])
             watch_items = self._merge_draft_candidates_into_watch_items(draft)
             conn.execute(
@@ -429,7 +442,7 @@ class PlanningService:
                     plan_id,
                     trade_date,
                     draft["title"] or f"{trade_date} 交易计划",
-                    market_view.get("bias", "混沌"),
+                    market_bias,
                     json.dumps(sector_view.get("main_themes", []), ensure_ascii=False),
                     "趋势",
                     json.dumps(watch_items, ensure_ascii=False),
@@ -507,7 +520,7 @@ class PlanningService:
         if title is not None:
             updates["title"] = title
         if market_bias is not None:
-            updates["market_bias"] = market_bias
+            updates["market_bias"] = _checked_market_bias(market_bias)
         if main_themes is not None:
             updates["main_themes_json"] = _json_text(main_themes, [])
         if focus_style is not None:

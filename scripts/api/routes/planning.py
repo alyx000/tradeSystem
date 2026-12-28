@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from api.deps import get_provider_registry
 from services.knowledge_service import KnowledgeService
-from services.planning_service import DraftConflict, PlanningService
+from services.planning_service import DraftConflict, InvalidMarketBias, PlanningService
 
 router = APIRouter(prefix="/api", tags=["planning"])
 
@@ -232,6 +232,8 @@ def confirm_plan(draft_id: str, body: Optional[dict] = None):
         )
     except DraftConflict as exc:
         raise HTTPException(409, str(exc)) from exc
+    except InvalidMarketBias as exc:
+        raise HTTPException(422, str(exc)) from exc
     except KeyError:
         raise HTTPException(404, "draft not found")
 
@@ -249,6 +251,9 @@ def get_plan(plan_id: str):
 def update_plan(plan_id: str, body: Optional[dict] = None):
     service = PlanningService()
     payload = body or {}
+    # 省略表示保留原值，显式 null 不能被当作省略而部分保存其他修改。
+    if "market_bias" in payload and payload["market_bias"] is None:
+        raise HTTPException(422, "大盘偏向不能为 null，如需保留原值请省略该字段。")
     try:
         return service.update_plan(
             plan_id,

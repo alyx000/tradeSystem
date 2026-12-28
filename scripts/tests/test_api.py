@@ -1331,6 +1331,31 @@ class TestPlanningAndKnowledgeAPI:
         assert client.get(f"/api/plans/drafts/{key}").json() == draft
         assert client.get("/api/plans", params={"date": day}).json() == []
 
+    def test_invalid_market_bias_cannot_replace_or_edit_formal_plan(self, client):
+        day = "2026-04-10"
+
+        def confirm(bias):
+            draft = client.post(
+                "/api/plans/drafts",
+                json={"trade_date": day, "market_facts": {"bias": bias}, "input_by": "web"},
+            ).json()
+            return client.post(
+                f"/api/plans/{draft['draft_id']}/confirm",
+                json={"trade_date": day, "expected_version": draft["draft_version"], "input_by": "web"},
+            )
+
+        current = confirm("震荡").json()
+        response = confirm("尚未明确")
+        assert response.status_code == 422 and "大盘偏向" in response.json()["detail"]
+        url = f"/api/plans/{current['plan_id']}"
+        for invalid in (["分歧"], None):
+            response = client.put(url, json={"title": "不应部分保存", "market_bias": invalid, "input_by": "web"})
+            assert response.status_code == 422 and "大盘偏向" in response.json()["detail"]
+            assert client.get("/api/plans", params={"date": day}).json() == [current]
+        title_only = client.put(url, json={"title": "只改标题", "input_by": "web"}).json()
+        assert title_only["title"] == "只改标题" and title_only["market_bias"] == current["market_bias"]
+        assert client.put(url, json={"market_bias": "分歧", "input_by": "web"}).json()["market_bias"] == "分歧"
+
     def test_plan_flow_and_diagnostics(self, client, db_path):
         conn = get_connection(db_path)
         conn.execute(
