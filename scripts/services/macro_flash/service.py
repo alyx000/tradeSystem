@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -21,7 +22,9 @@ import requests
 
 from services.macro_flash import collector, formatter, summary
 from services.macro_flash import filter as flash_filter
-from services.macro_flash.archive import SCHEMA_VERSION, read_verified_file, read_verified_raw
+from services.macro_flash.archive import (
+    SCHEMA_VERSION, ChecksumMismatch, read_verified_file, read_verified_raw,
+)
 from utils.post_archive import atomic_text
 
 logger = logging.getLogger(__name__)
@@ -100,6 +103,56 @@ def read_manifest(date_str: str, base_dir: Optional[Path] = None) -> Optional[di
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _regular_file(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ValueError("快讯归档文件类型异常")
+    return True
+
+
+def _existing_archive(day_dir: Path) -> dict | None:
+    """仅在原锁内调用。区分首次运行、已知失败及无法确定是否安全重采的归档。"""
+    if not _regular_file(day_dir / "manifest.json"):
+        if any(_regular_file(day_dir / name) for name in ("digest.md", "flash_raw.json")):
+            raise ValueError("已有快讯正文但缺少清单")
+        return None
+    existing = read_manifest(day_dir.name, day_dir.parent)
+    if (not isinstance(existing, dict) or existing.get("run_date") != day_dir.name
+            or type(existing.get("schema_version")) is not int
+            or existing["schema_version"] not in (1, SCHEMA_VERSION)):
+        raise ValueError("快讯归档清单日期或版本异常")
+    status = existing.get("source_status")
+    present = [_regular_file(day_dir / name) for name in ("digest.md", "flash_raw.json")]
+    # v1 原文没有来源状态，不能只因清单被改成失败就放行重采。
+    if status != collector.STATUS_COMPLETE and (
+        type(existing.get("exit_code")) is not int or existing["exit_code"] != EXIT_CODES.get(status)
+    ):
+        raise ValueError("快讯来源状态与退出码不一致")
+    if status == "run_error":
+        # 编排异常只写失败清单，不应有正文。残留正文可能属于上一代。
+        if ("files" in existing or any(present)
+                or not isinstance(existing.get("error"), str)
+                or (existing["schema_version"] == SCHEMA_VERSION
+                    and existing.get("coverage", {}).get("source_status") != status)):
+            raise ValueError("快讯异常回执与文件不一致")
+        return None
+    if status not in (collector.STATUS_COMPLETE, collector.STATUS_FAILED, collector.STATUS_STALLED,
+                      collector.STATUS_TRUNCATED, collector.STATUS_DRIFT):
+        raise ValueError("快讯归档状态未知")
+    if not all(present):
+        raise ValueError("快讯归档缺少文件")
+    try:
+        _verified_archive(existing, day_dir)
+    except ChecksumMismatch as exc:
+        if status != collector.STATUS_COMPLETE:
+            raise ValueError("未完成的快讯归档存在哈希冲突") from exc
+        raise
+    return existing if status == collector.STATUS_COMPLETE else None
 
 
 def doctor() -> dict:
@@ -205,13 +258,15 @@ def run(config: dict, *, date_str: Optional[str] = None,
             # 持锁后才做幂等判断，避免另一进程在判断后、取锁前完成归档。
             if not force_refresh:
                 try:
-                    existing = read_manifest(run_date, base)
-                    if isinstance(existing, dict) and existing.get("source_status") == collector.STATUS_COMPLETE:
-                        _verified_archive(existing, day_dir)
+                    existing = _existing_archive(day_dir)
+                    if existing is not None:
                         print(f"{run_date} 已有 complete 归档,幂等跳过(--force-refresh 重采 / --repush 重推)。")
                         return RunOutcome(status="skipped_existing", exit_code=0, manifest=existing)
-                except (OSError, KeyError, TypeError, ValueError):
-                    logger.warning("[macro-flash] %s 归档校验失败，重新采集修复", run_date)
+                except ChecksumMismatch:
+                    logger.warning("[macro-flash] %s 归档文件哈希不符，重新采集修复", run_date)
+                except (OSError, KeyError, TypeError, ValueError, AttributeError):
+                    logger.warning("[macro-flash] %s 既有归档无法核实，保留现场，停止采集", run_date)
+                    return RunOutcome(status="archive_corrupt", exit_code=EXIT_CODES["archive_corrupt"])
             push_status, pushed_at = "skipped", None
             try:
                 result = collect(window_start, window_end)
@@ -360,7 +415,12 @@ def _sha256(text: str) -> str:
 
 
 def _verified_archive(manifest: dict, day_dir: Path) -> dict:
-    read_verified_file(day_dir, manifest, "digest", "digest.md")
+    try:
+        read_verified_file(day_dir, manifest, "digest", "digest.md")
+    except ChecksumMismatch:
+        # 摘要撕裂时仍须核对原文。若原文无法读取或解释，不能自动覆盖。
+        read_verified_raw(day_dir, manifest)
+        raise
     return read_verified_raw(day_dir, manifest)
 
 

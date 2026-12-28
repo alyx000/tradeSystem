@@ -147,9 +147,7 @@ def test_repush_replays_exact_payload_and_no_push_still_records_planned_coverage
     assert out.manifest["coverage"] == first.manifest["coverage"]
 
 
-def test_legacy_repush_derives_coverage_from_archived_topics_and_raw(tmp_path):
-    run(tmp_path, [item("m", "央行", 1), item("i", "产业订单")])
-    day = tmp_path / "2026-07-23"
+def _convert_to_v1(day):
     raw = json.loads((day / "flash_raw.json").read_text())
     del raw["push_digest"]
     del raw["source_status"]
@@ -162,6 +160,12 @@ def test_legacy_repush_derives_coverage_from_archived_topics_and_raw(tmp_path):
     for key in ("coverage", "summary", "window_count", "selected_count", "omitted_count", "topic_order"):
         m.pop(key, None)
     (day / "manifest.json").write_text(json.dumps(m))
+
+
+def test_legacy_repush_derives_coverage_from_archived_topics_and_raw(tmp_path):
+    run(tmp_path, [item("m", "央行", 1), item("i", "产业订单")])
+    day = tmp_path / "2026-07-23"
+    _convert_to_v1(day)
     pushed = []
     out = service.run({"macro_flash": {"keywords": {"新主题": ["产业"]}}},
                       date_str="2026-07-23", base_dir=tmp_path, repush=True,
@@ -333,6 +337,126 @@ def test_no_duplicate_collection_when_archive_appears_before_lock(tmp_path, monk
     out = run(tmp_path, [item("second", "央行")])
     assert out.status == "skipped_existing"
     assert out.manifest["candidates"][0]["id"] == "first"
+
+
+@pytest.mark.parametrize("fault", [
+    "truncated", "null", "not_object", "unreadable", "raw_io", "mixed", "future", "future_partial",
+    "boolean_version", "other_day", "wrong_path", "invalid_hash", "receipt_mismatch", "unknown_status",
+    "missing_manifest", "symlink", "missing_content", "false_failed", "false_error",
+    "missing_failed_raw", "inconsistent_and_hash", "corrupt_and_hash", "partial_hash",
+])
+def test_uncertain_archive_cannot_be_replaced_by_scheduled_run(tmp_path, monkeypatch, fault):
+    day = tmp_path / "2026-07-23"
+    run(tmp_path, [item("a", "央行")])
+    path = day / "manifest.json"
+    raw_path = day / "flash_raw.json"
+    manifest = json.loads(path.read_bytes())
+    if fault in ("missing_failed_raw", "partial_hash"):
+        service.run(CONFIG, date_str="2026-07-23", base_dir=tmp_path, no_push=True, force_refresh=True,
+                    collect_fn=lambda *_: collector.CollectResult(status=collector.STATUS_FAILED))
+        if fault == "missing_failed_raw":
+            raw_path.unlink()
+        else:
+            raw_path.write_bytes(raw_path.read_bytes() + b" ")
+    elif fault in ("truncated", "null", "not_object"):
+        path.write_text({"truncated": "{", "null": "null", "not_object": "[]"}[fault])
+    elif fault in ("unreadable", "raw_io", "mixed"):
+        if fault == "mixed":
+            (day / "digest.md").write_text("torn")
+
+        def denied(*args, **kwargs):
+            raise PermissionError("private-source")
+        monkeypatch.setattr(service, "read_manifest" if fault == "unreadable" else "read_verified_raw", denied)
+    elif fault == "missing_manifest":
+        path.unlink()
+    elif fault == "missing_content":
+        raw_path.unlink()
+    elif fault == "symlink":
+        path.rename(day / "saved")
+        path.symlink_to(day / "saved")
+    else:
+        if fault.startswith("future"):
+            manifest["schema_version"] = 99
+            if fault == "future_partial":
+                manifest["source_status"] = collector.STATUS_TRUNCATED
+        elif fault == "boolean_version":
+            manifest["schema_version"] = True
+        elif fault == "other_day":
+            manifest["run_date"] = "2026-07-22"
+        elif fault == "wrong_path":
+            manifest["files"]["digest"]["path"] = "other.md"
+        elif fault == "invalid_hash":
+            manifest["files"]["flash_raw"]["sha256"] = None
+        elif fault == "receipt_mismatch":
+            manifest["coverage"]["raw_count"] += 1
+        elif fault == "false_failed":
+            manifest["source_status"] = collector.STATUS_FAILED
+        elif fault == "false_error":
+            manifest["source_status"] = "run_error"
+        elif fault in ("inconsistent_and_hash", "corrupt_and_hash"):
+            if fault == "inconsistent_and_hash":
+                manifest["coverage"]["raw_count"] += 1
+            else:
+                manifest.pop("coverage")
+            raw_path.write_bytes(raw_path.read_bytes() + b" ")
+        elif fault == "unknown_status":
+            manifest["source_status"] = "unrecognized"
+        path.write_text(json.dumps(manifest))
+
+    before = {p.name: p.read_bytes() for p in day.iterdir()}
+    result = service.run(CONFIG, date_str="2026-07-23", base_dir=tmp_path, no_push=True,
+                         collect_fn=lambda *_: pytest.fail("不应开始采集"),
+                         push_fn=lambda *_: pytest.fail("不应发送"))
+    assert (result.status, result.exit_code) == ("archive_corrupt", 9)
+    assert before == {p.name: p.read_bytes() for p in day.iterdir()}
+    assert path.is_symlink() == (fault == "symlink")
+
+
+def test_known_partial_archive_still_allows_next_normal_collection(tmp_path):
+    service.run(CONFIG, date_str="2026-07-23", base_dir=tmp_path, no_push=True,
+                collect_fn=lambda *_: collector.CollectResult(status=collector.STATUS_FAILED))
+    assert run(tmp_path, [item("a", "央行")]).status == "complete"
+
+
+def test_actual_error_without_files_can_be_retried(tmp_path):
+    def failed(*args):
+        raise RuntimeError("interrupted")
+    out = service.run(CONFIG, date_str="2026-07-23", base_dir=tmp_path, no_push=True, collect_fn=failed)
+    assert out.status == "run_error"
+    assert run(tmp_path, [item("a", "央行")]).status == "complete"
+
+
+def test_only_raw_checksum_mismatch_allows_normal_repair(tmp_path):
+    run(tmp_path, [item("a", "央行")])
+    path = tmp_path / "2026-07-23" / "flash_raw.json"
+    path.write_bytes(path.read_bytes() + b" ")
+    assert run(tmp_path, [item("b", "央行")]).status == "complete"
+
+
+@pytest.mark.parametrize("exit_code", [0, 8, None, 3.0])
+def test_legacy_status_change_alone_does_not_allow_recollection(tmp_path, exit_code):
+    day = tmp_path / "2026-07-23"
+    run(tmp_path, [item("a", "央行")])
+    _convert_to_v1(day)
+    path = day / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    manifest.update(source_status=collector.STATUS_FAILED, exit_code=exit_code)
+    path.write_text(json.dumps(manifest))
+    before = {p.name: p.read_bytes() for p in day.iterdir()}
+    out = service.run(CONFIG, date_str=day.name, base_dir=tmp_path, no_push=True,
+                      collect_fn=lambda *_: pytest.fail("不得覆盖旧版完整归档"))
+    assert out.status == "archive_corrupt" and out.exit_code == 9
+    assert before == {p.name: p.read_bytes() for p in day.iterdir()}
+
+
+@pytest.mark.parametrize("status", [collector.STATUS_FAILED, collector.STATUS_TRUNCATED,
+                                    collector.STATUS_STALLED, collector.STATUS_DRIFT])
+def test_legacy_confirmed_failure_allows_normal_collection(tmp_path, status):
+    day = tmp_path / "2026-07-23"
+    service.run(CONFIG, date_str=day.name, base_dir=tmp_path, no_push=True,
+                collect_fn=lambda *_: collector.CollectResult(status=status))
+    _convert_to_v1(day)
+    assert run(tmp_path, [item("a", "央行")]).status == "complete"
 
 
 def test_force_refresh_does_not_require_readable_previous_manifest(tmp_path):

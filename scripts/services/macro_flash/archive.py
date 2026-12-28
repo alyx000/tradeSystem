@@ -2,6 +2,7 @@
 from datetime import datetime
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 
 from services.macro_flash import collector
@@ -10,20 +11,34 @@ from services.macro_flash import collector
 SCHEMA_VERSION = 2
 
 
-def read_verified_file(directory: Path, manifest: dict, key: str, name: str) -> bytes:
-    """读取并校验约定文件，调用方直接使用本次校验过的内容。"""
+class ChecksumMismatch(ValueError):
+    """文件可读且清单记录合法，实际内容摘要与清单不符。"""
+
+
+def _read_file(directory: Path, manifest: dict, key: str, name: str) -> tuple[bytes, bool]:
     path = directory / name
     if path.is_symlink():
         raise ValueError("宏观快讯归档文件不能为符号链接")
     content = path.read_bytes()
     record = manifest["files"][key]
-    if record != {"path": name, "sha256": sha256(content).hexdigest()}:
-        raise ValueError("宏观快讯归档路径或哈希不符")
+    if (not isinstance(record, dict) or set(record) != {"path", "sha256"}
+            or record["path"] != name or not isinstance(record["sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", record["sha256"])):
+        raise ValueError("宏观快讯归档文件记录无效")
+    return content, record["sha256"] == sha256(content).hexdigest()
+
+
+def read_verified_file(directory: Path, manifest: dict, key: str, name: str) -> bytes:
+    """读取并校验约定文件，调用方直接使用本次校验过的内容。"""
+    content, matches = _read_file(directory, manifest, key, name)
+    if not matches:
+        raise ChecksumMismatch("宏观快讯归档内容哈希不符")
     return content
 
 
 def read_verified_raw(directory: Path, manifest: dict) -> dict:
-    raw = json.loads(read_verified_file(directory, manifest, "flash_raw", "flash_raw.json"))
+    content, matches = _read_file(directory, manifest, "flash_raw", "flash_raw.json")
+    raw = json.loads(content)
     version = manifest["schema_version"]
     if (type(version) is not int or version not in (1, SCHEMA_VERSION)
             or type(raw["schema_version"]) is not int or raw["schema_version"] != version
@@ -42,6 +57,9 @@ def read_verified_raw(directory: Path, manifest: dict) -> dict:
         ids.add(str(item["id"]))
     if version == 2:
         _check_receipt(manifest, raw, ids)
+    # 只有元数据可核验、单纯摘要冲突时才允许普通采集修复。校验失败的原文绝不返回。
+    if not matches:
+        raise ChecksumMismatch("宏观快讯原文哈希不符")
     return raw
 
 
