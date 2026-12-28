@@ -28,6 +28,12 @@ import type {
   IngestRunStageResult,
 } from '../lib/types'
 
+function validBusinessDate(value: string | null | undefined): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false
+  const date = new Date(value + 'T00:00:00Z')
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value
+}
+
 const STAGES = ['pre_core', 'post_core', 'post_extended', 'watchlist', 'backfill'] as const
 type IngestStage = (typeof STAGES)[number]
 type FailedRankingSort = 'failure' | 'streak'
@@ -101,6 +107,8 @@ export default function IngestWorkbench() {
     queryKey: ['ingest-inspect', date, stage, focusedInterface],
     queryFn: () => api.inspectIngest(date, focusedInterface, stage),
   })
+
+  const sameInspectDay = validBusinessDate(date) && inspectData?.date === date
 
   const { data: retrySummary } = useQuery({
     queryKey: ['ingest-retry', stage, focusedInterface],
@@ -638,14 +646,14 @@ export default function IngestWorkbench() {
                       {item.interface_label || shortInterfaceMeaning(item.interface_name, interfaceMap.get(item.interface_name || '')?.notes)}
                     </div>
                     <div className="text-xs text-gray-500 mt-0.5">{item.interface_name}</div>
-                    <span className="text-gray-500">{item.biz_date || '业务日期缺失'}</span>
+                    <span className="text-gray-500">{validBusinessDate(item.biz_date) ? item.biz_date : '业务日期缺失或无效'}</span>
                     <span className="text-orange-600 ml-2">× {item.error_count}</span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => item.interface_name && item.biz_date &&
+                    onClick={() => item.interface_name && validBusinessDate(item.biz_date) &&
                       rerunInterfaceMutation.mutate({ name: item.interface_name, date: item.biz_date })}
-                    disabled={!item.interface_name || !item.biz_date || rerunInterfaceMutation.isPending}
+                    disabled={!item.interface_name || !validBusinessDate(item.biz_date) || rerunInterfaceMutation.isPending}
                     className="shrink-0 text-xs rounded border border-orange-300 px-2.5 py-1 text-orange-700 hover:bg-orange-50 disabled:opacity-50"
                   >
                     {rerunInterfaceMutation.isPending ? '重跑中...' : '重跑接口'}
@@ -797,8 +805,9 @@ export default function IngestWorkbench() {
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => item.interface_name && rerunInterfaceMutation.mutate({ name: item.interface_name, date })}
-                          disabled={!item.interface_name || rerunInterfaceMutation.isPending}
+                          title={sameInspectDay ? undefined : '错误记录日期与查询日期不一致'}
+                          onClick={() => item.interface_name && sameInspectDay && rerunInterfaceMutation.mutate({ name: item.interface_name, date })}
+                          disabled={!item.interface_name || !sameInspectDay || rerunInterfaceMutation.isPending}
                           className="text-xs rounded border border-red-300 px-2.5 py-1 text-red-700 hover:bg-red-50 disabled:opacity-50"
                         >
                           {rerunInterfaceMutation.isPending ? '重跑中...' : '重跑接口'}

@@ -304,9 +304,9 @@ describe('IngestWorkbench', () => {
     expect(screen.getByLabelText('日期')).toHaveValue('2026-04-08')
   })
 
-  it('重试行缺少业务日期时禁用重跑', async () => {
+  it.each([null, '', '   ', '2026-02-30', '20261227', '0000-01-01'])('重试行缺少有效业务日期时禁用重跑 (%s)', async bizDate => {
     const summary = vi.spyOn(api, 'getIngestRetrySummary').mockResolvedValue({
-      retryable_count: 1, groups: [{ interface_name: 'daily_basic', biz_date: null, error_count: 1 }],
+      retryable_count: 1, groups: [{ interface_name: 'daily_basic', biz_date: bizDate, error_count: 1 }],
     })
     try {
       renderPage('/ingest?date=2026-04-08')
@@ -315,6 +315,11 @@ describe('IngestWorkbench', () => {
     } finally {
       summary.mockRestore()
     }
+  })
+
+  it('blocks the error list action when its date differs from the page date', async () => {
+    renderPage('/ingest?date=2026-04-08&interface=anns_d')
+    expect(await screen.findByTitle('错误记录日期与查询日期不一致')).toBeDisabled()
   })
 
   it('runs stage and single interface', async () => {
