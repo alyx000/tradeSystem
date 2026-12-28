@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from hashlib import sha256
 import json
+import sqlite3
 from typing import Any
 from uuid import uuid4
 
@@ -15,6 +17,34 @@ from db.migrate import migrate
 def _json_text(value: Any, default: Any) -> str:
     source = default if value is None else value
     return json.dumps(source, ensure_ascii=False)
+
+
+class DraftConflict(ValueError):
+    """编辑者看到的草稿与当前存档不一致。"""
+
+
+def _draft_record(row: sqlite3.Row) -> dict[str, Any]:
+    draft = dict(row)
+    # updated_at 只有秒级精度。同一秒内改变候选条件也必须能识别。
+    snapshot = json.dumps(draft, sort_keys=True, separators=(",", ":"))
+    draft["draft_version"] = sha256(snapshot.encode()).hexdigest()
+    return draft
+
+
+def _read_draft(conn: sqlite3.Connection, draft_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM trade_drafts WHERE draft_id = ?", (draft_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"draft not found: {draft_id}")
+    return _draft_record(row)
+
+
+def _lock_draft(conn: sqlite3.Connection, draft_id: str, expected_version: str | None) -> dict[str, Any]:
+    # 先取得写锁，再读草稿。检查和后续保存或确认共用同一事务。
+    conn.execute("BEGIN IMMEDIATE")
+    draft = _read_draft(conn, draft_id)
+    if expected_version is not None and expected_version != draft["draft_version"]:
+        raise DraftConflict("草稿已变更，请保留本地输入，重新打开最新草稿并核对。")
+    return draft
 
 
 @dataclass
@@ -283,7 +313,7 @@ class PlanningService:
                 ).fetchone()
             else:
                 row = None
-        return dict(row) if row else None
+        return _draft_record(row) if row else None
 
     def list_drafts(self, *, trade_date: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
         with get_db(self.db_path) as conn:
@@ -307,7 +337,7 @@ class PlanningService:
                     """,
                     (limit,),
                 ).fetchall()
-        return [dict(row) for row in rows]
+        return [_draft_record(row) for row in rows]
 
     def update_draft(
         self,
@@ -327,8 +357,8 @@ class PlanningService:
         judgement_check_candidates: Any = None,
         status: str | None = None,
         input_by: str | None = None,
+        expected_version: str | None = None,
     ) -> dict[str, Any]:
-        self.get_draft(draft_id=draft_id) or (_ for _ in ()).throw(KeyError(f"draft not found: {draft_id}"))
         updates: dict[str, Any] = {}
         if title is not None:
             updates["title"] = title
@@ -358,8 +388,13 @@ class PlanningService:
             updates["status"] = status
         if input_by is not None:
             updates["input_by"] = input_by
-        self._update_row("trade_drafts", "draft_id", draft_id, updates)
-        return self.get_draft(draft_id=draft_id)  # type: ignore[return-value]
+        with get_db(self.db_path) as conn:
+            migrate(conn)
+            draft = _lock_draft(conn, draft_id, expected_version)
+            if not updates:
+                return draft
+            self._apply_updates(conn, "trade_drafts", "draft_id", draft_id, updates)
+            return _read_draft(conn, draft_id)
 
     def confirm_plan(
         self,
@@ -367,18 +402,17 @@ class PlanningService:
         draft_id: str,
         trade_date: str,
         input_by: str | None = None,
+        expected_version: str | None = None,
     ) -> dict[str, Any]:
-        draft = self.get_draft(draft_id=draft_id)
-        if draft is None:
-            raise KeyError(f"draft not found: {draft_id}")
-
-        market_view = json.loads(draft["market_view_json"])
-        sector_view = json.loads(draft["sector_view_json"])
-        watch_items = self._merge_draft_candidates_into_watch_items(draft)
         plan_id = f"plan_{uuid4().hex[:12]}"
-
         with get_db(self.db_path) as conn:
             migrate(conn)
+            draft = _lock_draft(conn, draft_id, expected_version)
+            if expected_version is not None and draft["trade_date"] != trade_date:
+                raise DraftConflict("目标交易日与核对的草稿不一致，请重新核对交易日。")
+            market_view = json.loads(draft["market_view_json"])
+            sector_view = json.loads(draft["sector_view_json"])
+            watch_items = self._merge_draft_candidates_into_watch_items(draft)
             conn.execute(
                 "UPDATE trade_plans SET status = 'draft' WHERE trade_date = ? AND status = 'confirmed'",
                 (trade_date,),
@@ -970,12 +1004,18 @@ class PlanningService:
     def _update_row(self, table: str, id_column: str, id_value: str, updates: dict[str, Any]) -> None:
         if not updates:
             return
+        with get_db(self.db_path) as conn:
+            migrate(conn)
+            self._apply_updates(conn, table, id_column, id_value, updates)
+
+    @staticmethod
+    def _apply_updates(
+        conn: sqlite3.Connection, table: str, id_column: str, id_value: str, updates: dict[str, Any],
+    ) -> None:
         updates["updated_at"] = datetime.now().isoformat(timespec="seconds")
         fields = ", ".join(f"{column} = ?" for column in updates.keys())
         values = list(updates.values()) + [id_value]
-        with get_db(self.db_path) as conn:
-            migrate(conn)
-            conn.execute(f"UPDATE {table} SET {fields} WHERE {id_column} = ?", values)
+        conn.execute(f"UPDATE {table} SET {fields} WHERE {id_column} = ?", values)
 
     def _load_snapshot_map(self, trade_date: str) -> dict[tuple[str, str, str], dict[str, Any]]:
         with get_db(self.db_path) as conn:

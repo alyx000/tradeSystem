@@ -151,6 +151,8 @@ make dev       # 一键启动前后端（或分别运行 make dev-api / make dev
 
 > 前端已配置 `/api/*` 代理，无需手动处理跨域；前后端均支持热重载。
 
+草稿保存或确认遇到版本冲突时，先复制要保留的输入，再点「重新载入最新草稿」核对。不会自动确认。
+
 计划工作台中，同一份正式计划在「诊断」和「复盘」之间切换时会保留未保存的修改和复盘总结。切换不会自动保存或提交。更换计划、日期或离开页面前，请分别保存计划、提交复盘。
 
 ### 3. Quality Gates 与测试
@@ -196,7 +198,9 @@ scripts/project-python scripts/main.py db reconcile
 
 # 交易计划与资料
 scripts/project-python scripts/main.py plan draft --date YYYY-MM-DD
-scripts/project-python scripts/main.py plan confirm --date YYYY-MM-DD --draft-id draft_xxx
+scripts/project-python scripts/main.py plan show-draft --draft-id draft_xxx --json
+# 人工确认后将 VERSION 换为已核对的 draft_version。
+scripts/project-python scripts/main.py plan confirm --date YYYY-MM-DD --draft-id draft_xxx --expected-version VERSION --input-by USER --json
 scripts/project-python scripts/main.py plan diagnose --date YYYY-MM-DD --plan-id plan_xxx --json
 scripts/project-python scripts/main.py knowledge list
 

@@ -417,6 +417,7 @@ function DraftView({
   onUpdated: (draft: PlanDraftRecord) => Promise<void>
 }) {
   const [error, setError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState(false)
   const saved = useMemo(() => draftFields(draft), [draft])
   const [form, setForm] = useState(saved)
   const { summary, watchItemsText, factCandidatesText, judgementCandidatesText } = form
@@ -471,10 +472,32 @@ function DraftView({
     setForm({ ...form, judgementCandidatesText: JSON.stringify(next, null, 2) })
   }
 
+  function handleDraftError(e: Error) {
+    if (e.message.startsWith('API 409:')) {
+      setConflict(true)
+      setError(null)
+    } else {
+      setError(e.message)
+    }
+  }
+
+  const reloadMutation = useMutation({
+    mutationKey: planWriteKey(draft.trade_date),
+    mutationFn: () => api.getPlanDraft(draft.draft_id),
+    onSuccess: (latest) => {
+      setError(null)
+      setConflict(false)
+      setForm(draftFields(latest))
+      return onUpdated(latest)
+    },
+    onError: (e: Error) => setError(e.message),
+  })
+
   const confirmMutation = useMutation({
     mutationKey: planWriteKey(draft.trade_date),
     mutationFn: () =>
       api.confirmPlan(draft.draft_id, {
+        expected_version: draft.draft_version,
         trade_date: draft.trade_date,
         input_by: 'web',
       }),
@@ -482,7 +505,7 @@ function DraftView({
       setError(null)
       return onConfirm(plan)
     },
-    onError: (e: Error) => setError(e.message),
+    onError: handleDraftError,
   })
 
   const updateMutation = useMutation({
@@ -490,6 +513,7 @@ function DraftView({
     mutationFn: () => {
       if (!watchItems || !factCandidates || !judgementCandidates || invalidNumber) throw new Error('请先修正草稿格式')
       return api.updatePlanDraft(draft.draft_id, {
+        expected_version: draft.draft_version,
         summary,
         watch_items: watchItems.map(item => item.judgement_checks ? {
           ...item,
@@ -507,12 +531,13 @@ function DraftView({
       setForm(draftFields(nextDraft))
       return onUpdated(nextDraft)
     },
-    onError: (e: Error) => setError(e.message),
+    onError: handleDraftError,
   })
 
   // 切换步骤时保留当前草稿的输入，只有换草稿才按 draft_id 重建编辑器。
   if (step !== 'draft' && step !== 'confirm') return null
-  const busy = updateMutation.isPending || confirmMutation.isPending
+  const busy = updateMutation.isPending || confirmMutation.isPending || reloadMutation.isPending
+  const blocked = busy || conflict || !draft.draft_version || !!invalidList || invalidNumber
 
   return (
     <fieldset className="min-w-0 space-y-4" disabled={busy}>
@@ -791,7 +816,22 @@ function DraftView({
           </div>
         </div>
       </details>
-      {invalidList ? (
+      {conflict ? (
+        <div role="alert" className="space-y-2 text-amber-800 text-sm">
+          <p>草稿已在其他地方修改。本次操作未生效，请先复制要保留的输入，再载入最新草稿核对。</p>
+          <button
+            type="button"
+            className="border rounded-md bg-white px-3 py-1.5"
+            onClick={() => {
+              if (!dirty || window.confirm('重新载入将丢弃本页未保存的输入。确定继续吗？')) reloadMutation.mutate()
+            }}
+          >
+            重新载入最新草稿
+          </button>
+        </div>
+      ) : !draft.draft_version ? (
+        <p role="alert" className="text-red-600 text-sm">缺少草稿版本，请核对服务版本并重新打开草稿。</p>
+      ) : invalidList ? (
         <p role="alert" className="text-red-600 text-sm">请在「高级 JSON 编辑」中修正{invalidList}的格式。</p>
       ) : invalidNumber ? (
         <p role="alert" className="text-red-600 text-sm">请将客观检查的阈值填写为有效数字。</p>
@@ -810,7 +850,7 @@ function DraftView({
       <div className="flex gap-2">
         <button
           onClick={() => updateMutation.mutate()}
-          disabled={busy || !!invalidList || invalidNumber}
+          disabled={blocked}
           className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-md text-sm font-medium hover:border-gray-400 disabled:opacity-50"
         >
           {updateMutation.isPending ? '保存中...' : '保存草稿'}
@@ -818,7 +858,7 @@ function DraftView({
         {step === 'confirm' && (
           <button
             onClick={() => confirmMutation.mutate()}
-            disabled={busy || dirty || !!invalidList || invalidNumber || legacyJudgements}
+            disabled={blocked || dirty || legacyJudgements}
             className="px-4 py-2 bg-green-600 text-white rounded-md text-sm font-medium hover:bg-green-700 disabled:opacity-50"
           >
             {confirmMutation.isPending ? '确认中...' : '确认计划'}
@@ -1933,7 +1973,8 @@ function PlanWorkbenchDay({ activeDate }: { activeDate: string }) {
               queryClient.invalidateQueries({ queryKey: ['plan-observations', activeDate] })
             }}
             onSelectDraft={(selected) => {
-              setDraft(selected)
+              // 同一草稿的旧表单不能借用后台刷新后的版本号覆盖新内容。
+              setDraft(current => current?.draft_id === selected.draft_id ? current : selected)
               setPlan(null)
               setStep('confirm')
             }}
