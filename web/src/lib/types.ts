@@ -1421,6 +1421,7 @@ export interface PlanSectorView {
 }
 
 export interface PlanDraftRecord {
+  draft_version?: string
   draft_id: string
   trade_date: string
   title?: string
@@ -1506,6 +1507,7 @@ export interface PlanDraftCreateInput {
 }
 
 export interface PlanDraftUpdateInput {
+  expected_version?: string
   summary?: string
   watch_items?: PlanWatchItem[]
   fact_check_candidates?: PlanFactCheck[]
@@ -1514,6 +1516,7 @@ export interface PlanDraftUpdateInput {
 }
 
 export interface PlanConfirmInput {
+  expected_version?: string
   trade_date: string
   input_by?: string
 }

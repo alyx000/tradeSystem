@@ -36,6 +36,7 @@ function renderPage(date = '2026-04-10', qc = new QueryClient({ defaultOptions: 
 
 const mockDraft = {
   draft_id: 'draft_test1',
+  draft_version: 'v1',
   trade_date: '2026-04-10',
   title: '2026-04-10 次日计划草稿',
   summary: '市场偏震荡，关注AI板块',
@@ -157,6 +158,7 @@ describe('PlanWorkbench', () => {
     vi.mocked(api.updatePlanDraft).mockImplementation(async (_, input) => ({
       ...mockDraft,
       summary: input.summary,
+      draft_version: 'v2',
       watch_items_json: JSON.stringify(input.watch_items),
       fact_check_candidates_json: JSON.stringify(input.fact_check_candidates),
       judgement_check_candidates_json: JSON.stringify(input.judgement_check_candidates),
@@ -185,7 +187,7 @@ describe('PlanWorkbench', () => {
     const confirm = screen.getByRole('button', { name: '确认计划' })
     await waitFor(() => expect(confirm).toBeEnabled())
     expect(api.updatePlanDraft).toHaveBeenCalledExactlyOnceWith(mockDraft.draft_id, {
-      summary: '新摘要', input_by: 'web',
+      summary: '新摘要', input_by: 'web', expected_version: 'v1',
       watch_items: [expect.objectContaining({ reason: '新的观察理由' })],
       fact_check_candidates: [expect.objectContaining({ params: expect.objectContaining({ value: 6 }) })],
       judgement_check_candidates: [expect.objectContaining({ notes: '人工核对' })],
@@ -194,8 +196,67 @@ describe('PlanWorkbench', () => {
     fireEvent.click(confirm)
     await screen.findByText('诊断面板')
     expect(api.confirmPlan).toHaveBeenCalledExactlyOnceWith(mockDraft.draft_id, {
-      trade_date: mockDraft.trade_date, input_by: 'web',
+      trade_date: mockDraft.trade_date, input_by: 'web', expected_version: 'v2',
     })
+  })
+
+  it('does not silently rebase unsaved input onto a refreshed sidebar version', async () => {
+    const qc = new QueryClient()
+    const latest = { ...mockDraft, draft_version: 'v2', summary: '另一窗口保存的摘要', title: '已更新的同一份草稿' }
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([mockDraft])
+    vi.mocked(api.updatePlanDraft).mockRejectedValueOnce(new Error('API 409: 草稿已变更'))
+    vi.mocked(api.getPlanDraft).mockResolvedValueOnce(latest)
+    renderPage(mockDraft.trade_date, qc)
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    fireEvent.change(screen.getByLabelText('草稿摘要'), { target: { value: '保留这段输入' } })
+    act(() => { qc.setQueryData(['plan-drafts', mockDraft.trade_date], [latest]) })
+    fireEvent.click(await screen.findByText(latest.title))
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(api.updatePlanDraft).toHaveBeenCalledWith(
+      mockDraft.draft_id, expect.objectContaining({ expected_version: 'v1' }),
+    ))
+    const reload = await screen.findByRole('button', { name: '重新载入最新草稿' })
+    expect(screen.getByLabelText('草稿摘要')).toHaveValue('保留这段输入')
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    const discard = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    try {
+      fireEvent.click(reload)
+      expect(api.getPlanDraft).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('草稿摘要')).toHaveValue('保留这段输入')
+      fireEvent.click(reload)
+      await screen.findByDisplayValue(latest.summary)
+      expect(screen.getByRole('button', { name: '确认计划' })).toBeEnabled()
+      expect(api.confirmPlan).not.toHaveBeenCalled()
+    } finally {
+      discard.mockRestore()
+    }
+  })
+
+  it('requires reloading after a stale confirmation and never confirms the new version automatically', async () => {
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([mockDraft])
+    vi.mocked(api.confirmPlan).mockRejectedValueOnce(new Error('API 409: 草稿已变更'))
+    vi.mocked(api.getPlanDraft).mockResolvedValueOnce({ ...mockDraft, summary: '重新核对', draft_version: 'v2' })
+    renderPage(mockDraft.trade_date)
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    const confirm = screen.getByRole('button', { name: '确认计划' })
+    fireEvent.click(confirm)
+    const reload = await screen.findByRole('button', { name: '重新载入最新草稿' })
+    expect(confirm).toBeDisabled()
+    fireEvent.click(reload)
+    await screen.findByDisplayValue('重新核对')
+    expect(confirm).toBeEnabled()
+    expect(api.confirmPlan).toHaveBeenCalledTimes(1)
+    expect(api.updatePlanDraft).not.toHaveBeenCalled()
+  })
+
+  it('blocks writes when the server did not provide a draft version', async () => {
+    vi.mocked(api.listPlanDrafts).mockResolvedValue([{ ...mockDraft, draft_version: undefined }])
+    renderPage(mockDraft.trade_date)
+    fireEvent.click(await screen.findByText(mockDraft.title))
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '确认计划' })).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('缺少草稿版本')
   })
 
   it('keeps advanced edits and invalid text across steps without confirming a stale version', async () => {
