@@ -1500,39 +1500,95 @@ def run_pre(args: argparse.Namespace) -> None:
     _print_recorded_cognitions(conn, prev_iso, context_text=" ".join(ctx_parts), extra_keywords=extra_kws)
 
 
-def _parse_intraday_slot_summary(md_path: Path) -> dict[str, Any]:
-    from services.intraday_summary.archive import read_previous_report
-    report = read_previous_report(md_path.parent.parent, day=md_path.parent.name,
-                                  slot=md_path.stem[:2] + ":" + md_path.stem[2:])
-    if not report or report["status"] != "complete":
-        return {"interval_yi": None, "judgement": "[partial] 缺档、区间不符或覆盖不全"}
-    interval = report["interval"]
-    def sectors(key):
-        return [f"{r['name']}({r['median_pct']}%,涨{r['up_ratio_pct']}%)"
-                for r in interval["sectors"][key]]
+def _verified_interval(report):
+    from math import isfinite
+    from services.intraday_summary.analytics import MIN_AMOUNT_COVERAGE
 
+    if not report or report.get("status") != "complete":
+        return False
+    interval = report["interval"]
+    amount = interval.get("amount_yi")
+    return (
+        amount is not None and isfinite(amount) and amount >= 0
+        and MIN_AMOUNT_COVERAGE * 100 <= interval["amount_coverage_pct"] <= 100
+    )
+
+
+def _parse_intraday_slot_summary(md_path: Path) -> dict[str, Any]:
+    from services.intraday_summary.archive import parse_report, read_previous_report
+
+    day, slot = md_path.parent.name, md_path.stem[:2] + ":" + md_path.stem[2:]
+    try:
+        text = md_path.read_text(encoding="utf-8")
+        report = parse_report(text, day=day, slot=slot)
+    except (OSError, ValueError):
+        report = None
+    if not _verified_interval(report):
+        return {"interval_yi": None, "judgement": "[partial] 缺档、区间不符或覆盖不全"}
+
+    interval = report["interval"]
+    headlines = re.findall(r"^\*\*\[判断·机械口径\] (.+)。\*\*$", text, re.M)
+    judgement = f"成交覆盖 {interval['amount_coverage_pct']}%"
+    if len(headlines) == 1:
+        judgement += f"｜[判断·机械口径] {headlines[0]}"
+    # 只比较同日相邻两份通过事实段校验的报告。缺前档时不把本期全标成新入。
+    prev = report["previous_slot"]
+    prior = read_previous_report(md_path.parent.parent, day=day, slot=prev) if prev not in ("09:30", "13:00") else None
+    old = prior["interval"]["sectors"] if _verified_interval(prior) else {}
+    streaks = []
+
+    def sectors(key, title):
+        names = {item["name"] for item in old.get(key, [])}
+        out, repeated = [], []
+        for row in interval["sectors"][key]:
+            name = row["name"]
+            if name in names:
+                repeated.append(name)
+            tag = "未计算" if not names else ("连续两期" if name in names else "本期新入")
+            out.append(f"{name}({row['median_pct']}%,涨{row['up_ratio_pct']}%)[{tag}]")
+        if names:
+            streaks.append(f"{title}：{'、'.join(repeated) or '无'}")
+        return out
+
+    top, bottom = sectors("strongest", "前五"), sectors("weakest", "后五")
     return {
-        "interval_yi": interval["amount_yi"] if 0 < interval["amount_coverage_pct"] <= 100 else None,
+        "interval_yi": interval["amount_yi"],
         "interval_up_ratio": f"{interval['up_ratio_pct']}%",
         "interval_median": f"{interval['median_pct']}%",
-        "judgement": f"成交覆盖 {interval['amount_coverage_pct']}%",
-        "indices": [f"{r['code']} {r['interval_pct']}%" for r in interval["indices"]],
+        "judgement": judgement,
+        "indices": [f"{r['code']} 半小时 {r['interval_pct']}%，当日 {r['daily_pct']}%" for r in interval["indices"]],
         "cum_breadth": report["current_breadth"],
-        "top5": sectors("strongest"), "bot5": sectors("weakest"),
+        "top5": top, "bot5": bottom, "streaks": streaks,
     }
 
 
+def _midday_open_days(conn, day, limit):
+    """必须逐自然日核对。缺行、重复或未知状态都不能跨过去补足天数。"""
+    cursor = datetime.fromisoformat(day).date()
+    days = []
+    rows = conn.execute(
+        "SELECT date, COUNT(*), MIN(is_open) FROM trade_calendar "
+        "WHERE exchange='SSE' AND date<? GROUP BY date ORDER BY date DESC", (day,),
+    )
+    for date, copies, flag in rows:
+        cursor -= timedelta(days=1)
+        if date != cursor.isoformat() or copies != 1 or flag not in (0, 1):
+            return None
+        if flag:
+            if cursor.weekday() >= 5:
+                return None
+            days.append(date)
+            if len(days) == limit:
+                return days
+    return None
+
+
 def _midday_previous(conn, day):
-    target = datetime.fromisoformat(day).date()
-    for offset in range(1, 41):
-        prior = (target - timedelta(days=offset)).isoformat()
-        row = conn.execute("SELECT is_open FROM trade_calendar WHERE exchange='SSE' AND date=?", (prior,)).fetchone()
-        if not row or row[0] not in (0, 1):
-            break
-        if row[0]:
-            amount = conn.execute("SELECT total_amount FROM daily_market WHERE date=?", (prior,)).fetchone()
-            return prior, float(amount[0]) if amount and amount[0] is not None else None
-    return "", None
+    days = _midday_open_days(conn, day, 1)
+    if not days:
+        return "", None
+    amount = conn.execute("SELECT total_amount FROM daily_market WHERE date=?", (days[0],)).fetchone()
+    return days[0], float(amount[0]) if amount and amount[0] is not None else None
 
 
 def _midday_candidates(root, day, stage, receipt):
@@ -1590,10 +1646,10 @@ def _compute_local_20d_midday_ratio(
             total += val
         return round(total, 2)
 
-    day_dirs = [summary_root / row[0] for row in conn.execute(
-        "SELECT date FROM trade_calendar WHERE exchange='SSE' AND is_open=1 AND date<? "
-        "ORDER BY date DESC LIMIT ?", (td_iso, lookback_days),
-    )]
+    days = _midday_open_days(conn, td_iso, lookback_days)
+    if not days:
+        return {"ok": False, "reason": "上交所日历不连续或开放日不足，未估算", "sample_days": None}
+    day_dirs = [summary_root / day for day in days]
 
     ratios: list[float] = []
     used_dates: list[str] = []

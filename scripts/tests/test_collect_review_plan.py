@@ -166,15 +166,71 @@ def test_midday_receipt_without_matching_evidence_is_not_empty(tmp_path, monkeyp
 
 def test_midday_uses_current_complete_interval(tmp_path, monkeypatch):
     from services.intraday_summary import archive
-    report = dict(status="partial", interval={"amount_yi": 123, "amount_coverage_pct": 99,
+    report = dict(status="partial", previous_slot="09:30", interval={"amount_yi": 123, "amount_coverage_pct": 99,
                   "up_ratio_pct": 60, "median_pct": 1.2, "indices": [],
                   "sectors": {"strongest": [], "weakest": []}}, current_breadth={})
     path = tmp_path / "2026-12-25" / "1000.md"
-    monkeypatch.setattr(archive, "read_previous_report", lambda root, day, slot: report if
+    path.parent.mkdir()
+    path.write_text("fixture")
+    monkeypatch.setattr(archive, "parse_report", lambda text, day, slot: report if
                         (day, slot) == ("2026-12-25", "10:00") else None)
     assert _MOD._parse_intraday_slot_summary(path)["interval_yi"] is None
     report["status"] = "complete"
     assert _MOD._parse_intraday_slot_summary(path)["interval_yi"] == 123
+
+
+def test_midday_preserves_verified_context_without_spanning_gaps(tmp_path, monkeypatch):
+    from services.intraday_summary import archive
+
+    path = tmp_path / "2026-12-25" / "1030.md"
+    path.parent.mkdir()
+    path.write_text("**[判断·机械口径] 区间走强。**\n")
+    rows = [dict(name=name, median_pct=1, up_ratio_pct=70) for name in ("甲", "乙")]
+    now = dict(status="complete", previous_slot="10:00", current_breadth={},
+               interval=dict(amount_yi=123, amount_coverage_pct=99, up_ratio_pct=60, median_pct=1.2,
+                             indices=[dict(code="000001.SH", interval_pct=0.3, daily_pct=-0.2)],
+                             sectors=dict(strongest=rows, weakest=[])))
+    prev = dict(status="complete", interval=dict(amount_yi=101, amount_coverage_pct=95,
+                                                  sectors=dict(strongest=rows[:1], weakest=[])))
+    monkeypatch.setattr(archive, "parse_report", lambda *a, **k: now)
+    monkeypatch.setattr(archive, "read_previous_report", lambda root, day, slot: prev if
+                        (day, slot) == ("2026-12-25", "10:00") else None)
+    info = _MOD._parse_intraday_slot_summary(path)
+    assert "区间走强" in info["judgement"] and "当日 -0.2%" in info["indices"][0]
+    assert "连续两期" in info["top5"][0] and "本期新入" in info["top5"][1]
+    assert info["streaks"] == ["前五：甲"]
+    prev["interval"]["amount_coverage_pct"] = 94
+    assert not _MOD._parse_intraday_slot_summary(path)["streaks"]
+    prev["status"] = "partial"
+    path.write_text(path.read_text() * 2)
+    result = _MOD._parse_intraday_slot_summary(path)
+    now["interval"]["amount_yi"] = -1
+    assert _MOD._parse_intraday_slot_summary(path)["interval_yi"] is None
+    assert "区间走强" not in result["judgement"]
+    assert not result["streaks"] and all("未计算" in row for row in result["top5"])
+
+
+def test_midday_ratio_does_not_skip_missing_duplicate_or_invalid_calendar_days(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    monkeypatch.setattr(_MOD, "REPO_ROOT", tmp_path)
+    (tmp_path / "data/reports/intraday-summary").mkdir(parents=True)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("CREATE TABLE trade_calendar(date, is_open, exchange);"
+                           "CREATE TABLE daily_market(date, total_amount);"
+                           "INSERT INTO trade_calendar VALUES ('2026-12-21',1,'SSE'),('2026-12-23',1,'SSE');")
+        for flags in ([], [2], [1, 0], [1, 1]):
+            conn.execute("DELETE FROM trade_calendar WHERE date='2026-12-22'")
+            conn.executemany("INSERT INTO trade_calendar VALUES ('2026-12-22',?,'SSE')", [(v,) for v in flags])
+            result = _MOD._compute_local_20d_midday_ratio(conn, "2026-12-24", 2)
+            assert result["ok"] is False and "日历" in result["reason"]
+            assert result["sample_days"] is None
+        conn.execute("DELETE FROM trade_calendar WHERE date='2026-12-22'")
+        conn.execute("INSERT INTO trade_calendar VALUES ('2026-12-22',0,'SSE')")
+        assert _MOD._midday_open_days(conn, "2026-12-24", 2) == ["2026-12-23", "2026-12-21"]
+        conn.execute("INSERT INTO trade_calendar VALUES ('2026-12-20',1,'SSE')")
+        assert _MOD._midday_open_days(conn, "2026-12-24", 3) is None
 
 
 def _sample_macro_report(
