@@ -1,19 +1,34 @@
 """FastAPI 依赖注入。"""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from threading import RLock
+
 from db.connection import get_connection, get_readonly_connection
 from db.migrate import migrate
+
+
+# 采集直连上下文会临时修改进程代理变量。API 的创建和调用不能交错恢复。
+_provider_lock = RLock()
+
+
+@contextmanager
+def provider_network():
+    from utils.network_env import without_standard_http_proxy
+
+    with _provider_lock, without_standard_http_proxy():
+        yield
 
 
 def get_provider_registry():
     """按需初始化 provider registry，失败时降级为 None。"""
     try:
-        from main import load_config, setup_providers
-        from utils.network_env import without_standard_http_proxy
+        with _provider_lock:
+            from main import load_config, setup_providers
 
-        config = load_config()
-        with without_standard_http_proxy():
-            return setup_providers(config)
+            config = load_config()
+            with provider_network():
+                return setup_providers(config)
     except Exception:
         return None
 

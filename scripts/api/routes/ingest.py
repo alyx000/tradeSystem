@@ -1,13 +1,68 @@
 """采集底座 API。"""
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from api.deps import get_provider_registry, provider_network
+from providers.base import DataResult
+from providers.registry import ProviderRegistry
 from services.ingest_service import IngestService
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
+
+
+class _IngestRegistry:
+    """每个写请求独享。空批次或无可重试组时不发出初始化请求。"""
+
+    def __init__(self, registry):
+        self._registry = registry
+        self.providers = registry.providers
+        self._started = False
+        self._active = None
+
+    def _initialize(self):
+        self._started = True
+        ready = self._registry.initialize_all()
+        if ready and all(ready.values()):
+            self._active = self._registry
+            return
+        # 注册器按优先级降级，不能把初始化失败的来源留在调用链里。
+        active = ProviderRegistry()
+        for provider in self.providers:
+            if ready.get(provider.name):
+                active.register(provider)
+        self._active = active
+
+    def call(self, method, *args, **kwargs):
+        # 此时采集已经登记 running。异常也必须交还服务层写入终态。
+        try:
+            with provider_network():
+                if not self._started:
+                    self._initialize()
+                if self._active is None or not any(p.supports(method) for p in self._active.providers):
+                    return DataResult(None, "registry", error="支持此接口的数据源初始化失败")
+                return self._active.call(method, *args, **kwargs)
+        except Exception:
+            return DataResult(None, "registry", error="采集数据源初始化或调用异常")
+
+
+def _writer(registry) -> IngestService:
+    if registry is None or not registry.providers:
+        raise HTTPException(503, "采集数据源不可用，请检查服务配置。")
+    return IngestService(registry=_IngestRegistry(registry))
+
+
+def _target_day(body: dict) -> str:
+    value = body.get("date")
+    try:
+        if date.fromisoformat(value).isoformat() == value:
+            return value
+    except (TypeError, ValueError):
+        pass
+    raise HTTPException(422, "请提供有效的业务日期，格式为 YYYY-MM-DD。")
 
 
 @router.get("/interfaces")
@@ -35,31 +90,23 @@ def list_ingest_errors(date: str, interface: Optional[str] = None, stage: Option
 
 
 @router.post("/run")
-def run_ingest_stage(body: dict):
-    service = IngestService()
-    try:
-        return service.execute_stage(
-            stage=body["stage"],
-            target_date=body["date"],
-            triggered_by="api",
-            input_by=body.get("input_by"),
-        )
-    except KeyError as exc:
-        raise HTTPException(422, f"missing field: {exc}") from exc
+def run_ingest_stage(body: dict, registry=Depends(get_provider_registry)):
+    if not isinstance(body.get("stage"), str) or not body["stage"]:
+        raise HTTPException(422, "missing field: stage")
+    day = _target_day(body)
+    return _writer(registry).execute_stage(
+        stage=body["stage"], target_date=day, triggered_by="api", input_by=body.get("input_by"),
+    )
 
 
 @router.post("/run-interface")
-def run_ingest_interface(body: dict):
-    service = IngestService()
-    try:
-        result = service.execute_interface(
-            name=body["name"],
-            target_date=body["date"],
-            triggered_by="api",
-            input_by=body.get("input_by"),
-        )
-    except KeyError as exc:
-        raise HTTPException(422, f"missing field: {exc}") from exc
+def run_ingest_interface(body: dict, registry=Depends(get_provider_registry)):
+    if not isinstance(body.get("name"), str) or not body["name"]:
+        raise HTTPException(422, "missing field: name")
+    day = _target_day(body)
+    result = _writer(registry).execute_interface(
+        name=body["name"], target_date=day, triggered_by="api", input_by=body.get("input_by"),
+    )
     if result["status"] == "not_found":
         raise HTTPException(404, "interface not found")
     return result
@@ -111,12 +158,18 @@ def reconcile_ingest_runs(body: Optional[dict] = None):
 
 
 @router.post("/retry-run")
-def retry_ingest_groups(body: Optional[dict] = None):
-    service = IngestService()
+def retry_ingest_groups(body: Optional[dict] = None, registry=Depends(get_provider_registry)):
     body = body or {}
     limit = body.get("limit")
-    return service.retry_unresolved_groups(
-        limit=int(limit) if limit is not None else None,
+    if isinstance(limit, str):
+        try:
+            limit = int(limit)
+        except ValueError as exc:
+            raise HTTPException(422, "重试组数上限须为非负整数。") from exc
+    if limit is not None and (type(limit) is not int or limit < 0):
+        raise HTTPException(422, "重试组数上限须为非负整数。")
+    return _writer(registry).retry_unresolved_groups(
+        limit=limit,
         triggered_by="api",
         input_by=body.get("input_by"),
     )

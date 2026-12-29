@@ -974,6 +974,220 @@ class TestCRUD:
         assert len(r.json()) >= 1
 
 
+@pytest.fixture
+def ingest_registry(client, monkeypatch):
+    import os
+    from api.deps import get_provider_registry
+
+    class FakeRegistry:
+        def __init__(self):
+            self.providers = [self]
+            self.starts = 0
+            self.calls = []
+            self.fail = False
+
+        def supports(self, method):
+            return method in {"get_block_trade", "get_margin_data"}
+
+        def initialize_all(self):
+            self.starts += 1
+            assert not os.environ.get("HTTPS_PROXY")
+            return {"stub": True}
+
+        def call(self, method, day):
+            assert not os.environ.get("HTTPS_PROXY")
+            self.calls.append((method, day))
+            if self.fail:
+                return DataResult(None, "stub", error="network timeout")
+            if method == "get_margin_data":
+                return DataResult({"trade_date": day, "exchanges": [], "total_rzrqye_yi": 1}, "stub")
+            return DataResult([{"trade_date": day, "ts_code": "000001.SZ"}], "stub")
+
+    registry = FakeRegistry()
+    monkeypatch.delenv("TRADESYSTEM_USE_HTTP_PROXY", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "test-proxy")
+    monkeypatch.setitem(client.app.dependency_overrides, get_provider_registry, lambda: registry)
+    return registry
+
+
+def test_ingest_api_single_uses_injected_registry_and_audits(client, ingest_registry):
+    import os
+
+    body = {"name": "block_trade", "date": "2026-04-10", "input_by": "web"}
+    response = client.post("/api/ingest/run-interface", json=body)
+    assert response.status_code == 200
+    run = response.json()["run"]
+    assert run["status"] == "success" and run["provider"] == "stub"
+    assert ingest_registry.calls == [("get_block_trade", body["date"])]
+    assert ingest_registry.starts == 1 and os.environ["HTTPS_PROXY"] == "test-proxy"
+    stored, = client.get("/api/ingest/runs", params={"date": body["date"]}).json()
+    assert stored["run_id"] == run["run_id"]
+    assert stored["triggered_by"] == "api" and stored["input_by"] == "web"
+
+
+def test_ingest_api_stage_initializes_once_for_all_interfaces(client, ingest_registry):
+    body = {"stage": "post_extended", "date": "2026-04-10", "input_by": "web"}
+    response = client.post("/api/ingest/run", json=body)
+    assert response.status_code == 200
+    successful = {r["interface_name"] for r in response.json()["runs"] if r["status"] == "success"}
+    assert successful == {"block_trade", "margin"}
+    assert ingest_registry.starts == 1
+    assert sorted(ingest_registry.calls) == [("get_block_trade", body["date"]), ("get_margin_data", body["date"])]
+
+
+def test_ingest_api_retries_authorized_groups_using_original_days(client, ingest_registry):
+    from unittest.mock import patch
+    from services.ingest_service import IngestService
+
+    ingest_registry.fail = True
+    for day in ("2026-04-09", "2026-04-10"):
+        service = IngestService(registry=ingest_registry)
+        with patch.dict("os.environ", {"HTTPS_PROXY": ""}):
+            service.execute_interface("block_trade", day, input_by="test")
+    assert client.get("/api/ingest/retry").json()["retryable_count"] == 2
+    ingest_registry.fail = False
+    ingest_registry.calls.clear()
+    response = client.post("/api/ingest/retry-run", json={"input_by": "web", "limit": 1})
+    assert response.status_code == 200
+    assert response.json()["resolved_errors"] == 1
+    assert ingest_registry.calls == [("get_block_trade", "2026-04-10")]
+    assert ingest_registry.starts == 1
+    pending, = client.get("/api/ingest/retry").json()["groups"]
+    assert pending["biz_date"] == "2026-04-09" and pending["error_count"] == 1
+
+
+def test_ingest_api_missing_registry_returns_unavailable_without_fake_runs(client, monkeypatch):
+    from api.deps import get_provider_registry
+
+    monkeypatch.setitem(client.app.dependency_overrides, get_provider_registry, lambda: None)
+    day = "2026-04-10"
+    body = {"name": "block_trade", "date": day, "input_by": "web"}
+    assert client.post("/api/ingest/run-interface", json=body).status_code == 503
+    assert client.get("/api/ingest/runs", params={"date": day}).json() == []
+    assert client.get("/api/ingest/retry").json()["retryable_count"] == 0
+
+
+def test_ingest_api_queries_and_empty_requests_do_not_initialize(client, ingest_registry):
+    day = "2026-04-10"
+    assert client.get("/api/ingest/inspect", params={"date": day}).status_code == 200
+    assert client.get("/api/ingest/retry").status_code == 200
+    assert client.post("/api/ingest/retry-run", json={"input_by": "web"}).json()["attempted_groups"] == 0
+    assert client.post("/api/ingest/run-interface", json={"name": "not_registered", "date": day}).status_code == 404
+    assert client.post("/api/ingest/run-interface", json={"name": "block_trade"}).status_code == 422
+    assert ingest_registry.starts == 0 and ingest_registry.calls == []
+
+
+@pytest.mark.parametrize("endpoint,extra", [("run-interface", {"name": "block_trade"}), ("run", {"stage": "post_extended"})])
+def test_ingest_api_invalid_day_never_calls_provider_or_writes(client, ingest_registry, endpoint, extra):
+    bad = "2026-04-31"
+    response = client.post("/api/ingest/" + endpoint, json={"date": bad, **extra, "input_by": "web"})
+    assert response.status_code == 422
+    assert ingest_registry.starts == 0 and ingest_registry.calls == []
+    assert client.get("/api/ingest/runs", params={"date": bad}).json() == []
+
+
+def test_ingest_api_provider_failure_keeps_real_error_and_restores_proxy(client, ingest_registry):
+    import os
+
+    ingest_registry.fail = True
+    body = {"name": "block_trade", "date": "2026-04-10", "input_by": "web"}
+    result = client.post("/api/ingest/run-interface", json=body).json()
+    assert result["run"]["status"] == "failed" and result["run"]["error"] == "network timeout"
+    assert os.environ["HTTPS_PROXY"] == "test-proxy"
+    assert client.get("/api/ingest/retry").json()["retryable_count"] == 1
+
+
+@pytest.mark.parametrize("method", ["initialize_all", "call"])
+def test_ingest_api_registry_exception_finishes_run_without_exposing_details(
+    client, ingest_registry, monkeypatch, method,
+):
+    import os
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("hidden upstream detail")
+
+    monkeypatch.setattr(ingest_registry, method, fail)
+    body = {"name": "block_trade", "date": "2026-04-10", "input_by": "web"}
+    response = client.post("/api/ingest/run-interface", json=body)
+    assert response.status_code == 200 and response.json()["run"]["status"] == "failed"
+    assert os.environ["HTTPS_PROXY"] == "test-proxy"
+    audit = client.get("/api/ingest/inspect", params={"date": body["date"]})
+    run, = audit.json()["runs"]
+    assert run["status"] == "failed" and run["finished_at"] and audit.json()["error_count"] == 1
+    assert "hidden upstream detail" not in response.text + audit.text
+
+
+def test_ingest_api_loads_settings_before_suspending_proxy(monkeypatch):
+    import os
+    import main
+    from api.deps import get_provider_registry
+
+    seen = []
+    monkeypatch.delenv("TRADESYSTEM_USE_HTTP_PROXY", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "test-proxy")
+
+    def settings():
+        seen.append(os.environ.get("HTTPS_PROXY"))
+        return {}
+
+    def setup(config):
+        seen.append(os.environ.get("HTTPS_PROXY"))
+        return "stub"
+
+    monkeypatch.setattr(main, "load_config", settings)
+    monkeypatch.setattr(main, "setup_providers", setup)
+    assert get_provider_registry() == "stub"
+    assert seen == ["test-proxy", None] and os.environ["HTTPS_PROXY"] == "test-proxy"
+    monkeypatch.setenv("TRADESYSTEM_USE_HTTP_PROXY", "1")
+    assert get_provider_registry() == "stub"
+    assert seen[-2:] == ["test-proxy", "test-proxy"]
+
+
+def test_ingest_api_retry_limit_rejects_invalid_but_accepts_numeric_text(client, ingest_registry):
+    for bad in (-1, True, 1.5, "bad"):
+        assert client.post("/api/ingest/retry-run", json={"limit": bad, "input_by": "web"}).status_code == 422
+    assert client.post("/api/ingest/retry-run", json={"limit": "1", "input_by": "web"}).status_code == 200
+    assert ingest_registry.starts == 0 and ingest_registry.calls == []
+
+
+@pytest.mark.parametrize("with_backup", [False, True])
+def test_ingest_api_never_calls_a_failed_provider(client, monkeypatch, with_backup):
+    from api.deps import get_provider_registry
+    from providers.registry import ProviderRegistry
+
+    calls = []
+
+    class Source:
+        def __init__(self, ready):
+            self.ready = ready
+            self.name = "backup" if ready else "offline"
+            self.priority = 2 if ready else 1
+
+        def initialize(self):
+            return self.ready
+
+        def supports(self, method):
+            return method == "get_block_trade"
+
+        def get_block_trade(self, day):
+            calls.append(self.name)
+            return DataResult([{"trade_date": day}], self.name)
+
+    registry = ProviderRegistry()
+    registry.register(Source(False))
+    if with_backup:
+        registry.register(Source(True))
+    monkeypatch.setitem(client.app.dependency_overrides, get_provider_registry, lambda: registry)
+    body = {"name": "block_trade", "date": "2026-04-10", "input_by": "web"}
+    run = client.post("/api/ingest/run-interface", json=body).json()["run"]
+    assert calls == (["backup"] if with_backup else [])
+    assert run["status"] == ("success" if with_backup else "failed")
+    if with_backup:
+        assert run["provider"] == "backup"
+    else:
+        assert "初始化" in run["error"]
+
+
 class TestPlanningAndKnowledgeAPI:
     def test_knowledge_asset_flow(self, client):
         r = client.post(
@@ -1624,7 +1838,7 @@ class TestPlanningAndKnowledgeAPI:
         )
         assert r.status_code == 422
 
-    def test_ingest_api_flow(self, client):
+    def test_ingest_api_flow(self, client, ingest_registry):
         r = client.get("/api/ingest/interfaces")
         assert r.status_code == 200
         interfaces = r.json()
@@ -1740,7 +1954,7 @@ class TestPlanningAndKnowledgeAPI:
         assert "requested_groups" in retry_run_payload
         assert "attempted_groups" in retry_run_payload
 
-    def test_ingest_api_not_found(self, client):
+    def test_ingest_api_not_found(self, client, ingest_registry):
         r = client.post(
             "/api/ingest/run-interface",
             json={"name": "not_registered", "date": "2026-04-03", "input_by": "cursor"},
