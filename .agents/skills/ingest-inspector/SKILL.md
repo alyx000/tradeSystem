@@ -37,6 +37,8 @@ scripts/project-python scripts/main.py ingest inspect --date YYYY-MM-DD --stage 
 scripts/project-python scripts/main.py ingest health --date YYYY-MM-DD --days 7 --stage post_extended
 ```
 
+人工在网页执行单项、阶段或批量重试时，会按需初始化已配置的数据源并真实请求。没有可用配置时返回 503，日期无效返回 422。查看记录或重试摘要不会触发取数。Agent 仍只使用获准的标准 CLI。
+
 独立手工执行需明确授权并核对接口、时窗和并发，不能替代上述定时校验。示例中的 `USER` 替换为实际请求者。
 
 ```bash
