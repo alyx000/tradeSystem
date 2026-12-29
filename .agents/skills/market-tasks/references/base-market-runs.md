@@ -90,8 +90,8 @@ scripts/project-python scripts/main.py regulatory --query --date YYYY-MM-DD --ty
 
 ## 行业增量、调整风险与中字头
 
-- **行业增量（`raw_data.sector_increment`）**：随 20:00 盘后链统计全量沪深 A 股（含 ST 剔 B 股，采集时申万二级快照），展示增额、份额变化与市场净增额贡献；净增额过小不算贡献，缺口保留 `partial/source_failed`，复盘 HTML ② 同日只读消费；无新调度、业务表或推送开关。详见 [口径与验证](../../../../docs/sector-increment-and-trend-evidence.md)。
-- **活跃板块调整风险（`raw_data.sector_adjustment_risk`）**：随 20:00 盘后同批生成，覆盖行业＋概念活跃榜、日线 MACD 预警与 60 分钟确认，复盘 HTML ② 自动消费；单独补采运行 `scripts/project-python scripts/tools/sector_adjustment_risk.py --date YYYY-MM-DD --input-by codex_automation`，不得为此补跑整批 `post`。见 [说明](../../../../docs/sector-adjustment-risk.md)。
+- **行业增量（`raw_data.sector_increment`）**：随 20:00 盘后链统计全量沪深 A 股（含 ST 剔 B 股，采集时申万二级快照），展示增额、份额变化与市场净增额贡献；净增额过小不算贡献，缺口保留 `partial/source_failed`，复盘 HTML ② 同日只读消费；无新调度、业务表或推送开关。趋势主升同批记录前复权放量启动后的回踩观察，股东户数和已披露业绩只引用观察日前公告。见[趋势主升证据](stock-scanners.md)及 [口径与验证](../../../../docs/sector-increment-and-trend-evidence.md)。
+- **活跃板块调整风险（`raw_data.sector_adjustment_risk`）**：随 20:00 盘后同批生成，覆盖行业＋概念活跃榜、日线 MACD 预警及可得的 60 分钟确认，复盘 HTML ② 自动消费。保留本地 JSON 和 HTML，无独立推送、业务表或状态机。仅原任务有专项授权时，单独补采运行 `scripts/project-python scripts/tools/sector_adjustment_risk.py --date YYYY-MM-DD --input-by codex_automation`，不得为此补跑整批 `post`。见 [说明](../../../../docs/sector-adjustment-risk.md)。
 - **中字头赚钱效应**：随 20:00 `post` 复用全市场行情与事实日名称快照，统计简称以「中」开头的非 ST/退市/B 股；强势前三与上涨容量前三作 `[判断]` 核心观察，同值并列、缺源暂停排名，随盘后信封保存并在正式复盘 ④ 只读重算展示；不写最票/关注池/计划、不新增调度或推送。见 [说明](../../../../docs/zhong-prefix-effect.md)。
 
 ## 盘面跟踪（market_followup）

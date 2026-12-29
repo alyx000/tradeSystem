@@ -4,13 +4,17 @@
 
 同一入口附带复盘临时文件比对和容量趋势，外部应用缓存只统计。手工只记录巡检可用 `scripts/project-python -B scripts/automations/storage_maintenance.py --inspect-only --input-by USER`。周日的 plist 和调用参数不变。
 
-单独安装 `com.alyx.tradesystem.storage-maintenance.plist`，调用主项目 `storage-maintenance-runner.sh`。上海周日 14:10 运行，15:00 起不再启动新的文件交换。见[压缩范围、巡检与异常恢复](../../docs/storage-maintenance.md)。只在有异常时申请本机通知。安装后用 `launchctl start com.alyx.tradesystem.storage-maintenance` 核对 `/tmp/tradesystem-storage-maintenance.log`，窗口外应记录 `skipped`。不要重装其他任务。
+单独安装 `com.alyx.tradesystem.storage-maintenance.plist`，调用主项目 `storage-maintenance-runner.sh`。上海周日 14:10 运行，15:00 起不再启动新的文件交换。见[压缩范围、巡检与异常恢复](../../docs/storage-maintenance.md)。只在有异常时申请本机通知。安装后查自然触发的 `/tmp/tradesystem-storage-maintenance.log`，不手工触发或重装其他任务。
 
 ### 运行入口与推送设置（2026-12-12）
 
 使用 `scripts/project-python`。盘后主报告、涨停溢价回填、严重异动反馈、关注池日报、两融与指数联动、板块相关性、宏观快讯、盘前简报均暂停钉钉自动推送，继续原有采集和本地归档。观察池异动提醒暂停，核心关注的到价提醒保留。手动补跑遵守相同偏好。两日及每周交易复盘仅在本地交付，账本明细不外发。相关配置优先于下方历史说明。
 
 工作日 09:15、09:20、09:21、09:24 的竞价采样与正常交易时段分开。十分钟时槽保留封开板与题材扩散证据，盘后按事实日核对。盘中指数监控沿用各自的行情源、时段和回执。手动回验不补发历史。
+
+[0408 弱转强](../../docs/course-0408.md)复用主工作区的三个入口。22:45 `pattern-scan-runner.sh` 在原扫描后独立准备下一开放日并核对当日，07:00 `today-runner.sh pre` 在原盘前步骤后复核名单，已有名单不重新选股。原 `intraday-events-runner.sh` 在四个竞价槽合并采样，09:32 继续复核终值，09:42 单独归档 09:35、09:40 的价格对照。三个入口保留原任务退出码，0408 的记录另查本地报告及各入口日志。无需新增或重载 plist。历史补取不得伪装成实时结果。
+
+同一组入口另调用 `course_0408_monitor.py`。07:00 核对四模式名单，09:42 至 14:52 读取原十分钟快照，夜间生成次日名单并滚动核验 20 个开放日。只有 09:42 和夜间原六组处理后可调用 Astra。共用一把锁和 40 美元月度限额。设 `COURSE_0408_ASTRA_DISABLED=1` 仅暂停 0408 付费复核，`SHAPE_PILOT_DISABLED=1` 同时暂停三处付费。采样、计算与本地记录保留。核对 `data/reports/course-models/0408/monitor/index.html`，不手工触发正式任务。
 
 2026-12-12 [盘面跟踪](../../docs/market-followup.md)使用 `com.alyx.tradesystem.market-followup.plist` 和 `market-followup-runner.sh`，工作日 21:55 仅生成本地报告。日志为 `/tmp/tradesystem-market-followup.log`。休市跳过，错过时仅能补最近开放日的实时来源。
 
@@ -20,9 +24,17 @@
 
 适用：用户本机长期开机的 macOS。如果在 VPS 上跑，看仓库 `deploy/systemd/`。
 
+## 午间半场数据包
+
+工作日上海时间 12:10，`com.alyx.tradesystem.midday-review-sync.plist` 通过 `midday-review-sync-runner.sh` 处理当天 11:30 截点。仅在本地上交所开放日和 11:30–12:45 窗口内运行。与普通只读午间复盘分开，不触发模型或钉钉。
+
+原任务只允许原地同步本人私有目录中的 `midday-snapshot-latest.md`。日历、登录状态或权限无法核实时停止。先查 `/tmp/tradesystem-midday-review-sync.log`，分别核对本机缓存、目标身份、私有权限和内容。本地缓存与云端送达分别核验。不得为验收重启或补跑。
+
 ## 盘后六组形态复核
 
 `pattern-scan-runner.sh` 在工作日 22:45 原扫描结束后复用同一时钟，单独执行[盘后六组复核](../../docs/shape-pilot.md)。保留原扫描退出码和发送逻辑，复核不推送。2026-12-14 起最多 20 个 SSE 开放日，`SHAPE_PILOT_DISABLED=1` 可暂停。密钥沿用 `OPENAI_API_KEY`。核对 `/tmp/tradesystem-pattern-scan.log` 及 `data/reports/shape-pilot/scheduled/日期/report.json`，不为验证而重启原任务。
+
+[0323 六项监控](../../docs/course-0323.md)在 `intraday-summary-runner.sh` 既有每分钟时钟中等待 10:30 扫描归档，14:30、14:50、14:55 并行取价。原 `pattern-scan-runner.sh` 主扫描结束后并行做本日六项盘后核对，沿用现有 Tushare 环境取财报。`data/reports/course-models/0323/scheduled/日期/` 分盘中时点、`all/` 原筛选和 `astra/` 复核页。当天原六组与 0408 处理完后，由原入口在 23:55 前复核周线、完成月和 MA4，费用回执在 `data/reports/shape-pilot/0323/close/日期/`。`COURSE_0323_ASTRA_DISABLED=1` 仅停 0323 付费，保留采集。用 `scripts/project-python -B scripts/tools/course_0323.py --status --json` 核对，日志查 `[course-0323]`。不新增时钟，不重载 plist，不改原退出码。手工及历史禁用定时参数。
 
 ## 盘中异动采样
 
@@ -66,7 +78,7 @@
 - 在实际运行目录执行 `python3 scripts/main.py intraday-monitor status` 可读取当前有效期内的阈值规则。每条列出最近成功计算时间和当时采用的行情时间；失败批次不会刷新这两个时间。缺证据显示“未核验”。`--all` 包含配置内已过期和尚未开始的规则，`--json` 提供结构化结果。
 - `intraday-monitor-runner.sh` — 每3分钟tick；上海09:30～11:35/13:00～15:05进入Python，新增11:30指数成交额收盘窗口发布宽限；价格服务原有时段守卫不变。
 - `com.alyx.tradesystem.intraday-monitor.plist` — 单标的阈值 + 09:30～10:00（不含10:00）百亿成交额涨停板横截面监控；除相对 180 秒节拍外固定 09:59 做最后补扫，日志 `/tmp/tradesystem-intraday-monitor.log`
-- `intraday-summary-runner.sh` — 每分钟轻量 tick，只在上海半小时槽位后 5 分钟内调 `intraday-summary run`
+- `intraday-summary-runner.sh` — 原半小时扫描保留各时段的五分钟重试窗。每分钟时钟另供 0811、[0812](../../docs/course-0812.md) 五分钟复核和 0323 采样共用。
 - `com.alyx.tradesystem.intraday-summary.plist` — 全市场半小时快照差分摘要并推钉钉，日志 `/tmp/tradesystem-intraday-summary.log`
 
 ## 前置条件
@@ -564,6 +576,8 @@ python3 scripts/main.py intraday-monitor e2e-test --rule-id RULE_ID \
 该命令只在用户明确授权后执行，并要求一次性显式参数 `--confirm-real-push`；缺少确认时在初始化行情源前返回 `authorization_required`，不会访问日历、行情或钉钉。授权后使用当日新鲜真实行情和仅本次测试线发送醒目标注“测试”的钉钉消息，且不读写正式状态。只有退出码为 0、`status=complete` 且 `pushed=true` 才能视为真实链路验收成功。
 
 ## 全市场盘中半小时扫描
+
+0812 随原时钟运行，无需额外安装或重载。与 0811 共用闭合时点，独立进程并行核对，保留半小时扫描的退出码和原有通知。只查 `scripts/project-python -B scripts/tools/course_0812.py --status --json`、本地 `data/reports/course-models/0812/live/` 和原日志中 `[course-0812]` 行。定时身份为 `launchd`，禁止手工调用定时分支或补发。
 
 09:30 与 13:00 保存基线；10:00、10:30、11:00、11:30、13:30、14:00、14:30、15:00 用两点全市场实时快照生成最近半小时摘要并推钉钉。任务只认本地只读交易日历中的开放日；股票清单少于 4000、实时覆盖低于 95% 或行情陈旧时 fail-closed。缺少上一槽位时只发当前快照并明确标 `partial / 最近半小时未计算`。
 

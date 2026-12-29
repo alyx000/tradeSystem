@@ -1,15 +1,16 @@
 ---
 name: review-and-plan
-description: 协助用户完成「每日短线复盘（支持指定任意交易日，含多源数据核验、双线异动速查、实盘账本与主观思路整合、归档构建）」、「盘前完整交易预案（支持指定日期、防未来数据截断、隔夜外盘实时拉取、三套情景剧本与持仓执行清单）」并默认同步交付「交互式 HTML 作战看板」。与重型 9 路 HTML 复盘（daily-review）解耦。
+description: 协助用户完成「每日短线复盘（支持指定任意交易日，含多源数据核验、双线异动速查、实盘账本与主观思路整合、归档构建）」、「盘前完整交易预案（支持指定日期、防未来数据截断、隔夜外盘实时拉取、三套情景剧本与持仓执行清单）」并默认同步交付「交互式 HTML 作战看板」。另支持只读午间复盘与午后预案。与重型 9 路 HTML 复盘（daily-review）解耦。
 ---
 
 # Skill: 短线复盘与预案（review-and-plan）
 
-本 Skill 固化用户的高频短线研究闭环，**均支持指定任意交易日生成**，覆盖两个核心场景：
+本 Skill 固化用户的高频短线研究闭环，**均支持指定任意交易日生成**，覆盖三个研究场景和配套看板：
 
 1. **盘后短线复盘**（触发词：「生成今日复盘」「生成 `12-11` 复盘」「补做 `YYYY-MM-DD` 复盘」「生成今日手动复盘」「重新给我完整的一版」）
 2. **盘前完整预案**（触发词：「给我完整的预案」「生成今日盘前预案」「生成 `12-14` 预案」「今日交易预案」）
-3. **交互式 HTML 作战看板（默认自动同步交付）**：每次执行短线复盘或盘前预案时，**默认自动同步绘制 1 份独立交互式 HTML 作战看板 Artifact**（无需用户额外说「画 html」；也可按「画个 html / 做成交互看板 / 在浏览器打开」单独触发），按 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 强制置顶节点、当日最票、跨日情绪核心、次开放日观察锚与精简 5–8 大核心主线近 7 日每日方向追踪。
+3. **午间复盘与午后预案**。按 11:30 截点核对半场证据，输出六模块午间卡，默认只在本机展示。
+4. **交互式 HTML 作战看板（默认自动同步交付）**：每次执行短线复盘或盘前预案时，**默认自动同步绘制 1 份独立交互式 HTML 作战看板 Artifact**（无需用户额外说「画 html」；也可按「画个 html / 做成交互看板 / 在浏览器打开」单独触发），按 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 强制置顶节点、当日最票、跨日情绪核心、次开放日观察锚与精简 5–8 大核心主线近 7 日每日方向追踪。
 
 > 与 `daily-review` 的边界：`daily-review` 负责 9 路多 Agent 正式 HTML（`data/reports/复盘_*.html`）及数据库八步表单；本 Skill 负责**人机协作的精炼短线复盘（落盘 `data/handwritten-review/`）**与**盘前实盘执行预案**，确认录入前严格只读；**仅在用户明确回复「确认录入」后**，除本地归档与私有云端同步外，经用户常驻授权自动通过标准 CLI `daily-leaders confirm --date YYYY-MM-DD --input-by USER --leaders-file ...` 将已确认的「当日最票」写入 `daily_reviews` 第 5 步并同步 `leader_tracking`；始终**不写** `teacher_notes`、`trade_plans`、`watchlist`、`trading_cognitions` 或 `cognition_instances`，**不触发任何钉钉推送**。
 
@@ -165,11 +166,19 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 
 ---
 
-## 午间复盘与午后预案
+## 场景三：午间复盘与午后预案
 
-先读[午间规则](references/midday-review-rules.md)。使用 `collect_review_plan.py midday` 读取半场快照，核对上海时间 11:30 截点、交易日和来源。未覆盖项目留缺。只读研究默认本机交付，保留手写复盘的确认要求。私有同步仅限已单独获准的原任务，按本人可见权限、脱敏与回读校验，不随手工研究运行。
+按[午间规则](references/midday-review-rules.md)核对指定开放日的 11:30 快照。午间时段为上海时间 11:30–12:45。普通研究只读，不入库、不归档、不同步、不推送，默认不制作 HTML 看板。独立的私有快照只由[另行获准的原任务](../../../deploy/launchd/README.md#午间半场数据包)按原时段和隐私要求处理。
 
-## 场景三：交互式 HTML 复盘 × 盘前作战看板（默认自动同步交付）
+```bash
+scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_plan.py midday --date YYYY-MM-DD --at-time 11:30
+```
+
+- 优先核对开盘啦同日同刻的预测量能。仅在上交所日历逐日连续且可核对时，才可用近 20 个开放日实测比例估算，注明来源与缺口。
+- 核验 10:00、10:30、11:00、11:30 四档的同日时槽、完成状态和成交覆盖。只在相邻两档完整时比较行业持续性，缺档标未计算。断板只读 09:35 和 09:40 的回执，不重采、不补发。
+- 按模板列出总控卡、四档节奏、主线梯队、持仓核对、午休增量与午后预案。历史回看仅用截止时可证实的观察与成交，不把当前持仓当作历史持仓，不展示账户标识。
+
+## 场景四：交互式 HTML 复盘 × 盘前作战看板（默认自动同步交付）
 
 每次执行盘后短线复盘或盘前完整预案时，**默认自动同步生成 1 份独立交互式 HTML 作战看板 Artifact**（与 Markdown 复盘草稿/盘前预案一并交付；用户明确说“只要文字/不用画 html”时才跳过），**必须同时读取并严格遵守 [references/html-dashboard-rules.md](references/html-dashboard-rules.md) 与 `generative_ui` 规范**：
 
@@ -186,7 +195,8 @@ scripts/project-python .agents/skills/review-and-plan/scripts/collect_review_pla
 | [references/review-template-rules.md](references/review-template-rules.md) | 盘后短线复盘 15 条永久规则（含防拥挤高结构化排版规范）、标准章节与核验口径 |
 | [references/premarket-plan-rules.md](references/premarket-plan-rules.md) | 盘前完整预案 6 大板块模板、盯盘作战手册排版与持仓对齐规范 |
 | [references/html-dashboard-rules.md](references/html-dashboard-rules.md) | 交互式 HTML 作战看板必填清单（首页置顶节点/最票/情绪核心 + 5–8 大主线近 7 日方向追踪）与预览规范 |
-| [scripts/collect_review_plan.py](scripts/collect_review_plan.py) | 只读数据采集器（`post` / `pre` 双模式，支持任意 `--date` 与防未来数据截断） |
+| [references/midday-review-rules.md](references/midday-review-rules.md) | 午间六模块与量能来源核验 |
+| [scripts/collect_review_plan.py](scripts/collect_review_plan.py) | 只读数据采集器（`post` / `pre` / `midday` 三模式，支持任意 `--date` 与防未来数据截断） |
 | [scripts/lint_review_doc.py](scripts/lint_review_doc.py) | 归档前静态校验脚本（标题、相对时间词、异动夸大词、敏感字段、箭头上限） |
 | [scripts/sync_review_gdrive.py](scripts/sync_review_gdrive.py) | 确认录入后 Drive 自动备份脚本（核验私有未共享与零账户 ID，原地同步 `YYYY-MM-DD.md` 与 `index.html`；另配 Notion MCP 同步零账本手机盯盘卡） |
 | [scripts/sync_review_gcalendar.py](scripts/sync_review_gcalendar.py) | 确认录入后 Google Calendar 关键时间锚幂等同步脚本（硬拦截共享日历、零账本金额、按 `[ts-anchor:...]` 同步 09:10 Notion 入口、未来高优宏观/催化、出监与停牌披露截止日） |
