@@ -1,5 +1,5 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import KnowledgeWorkbench from '../pages/KnowledgeWorkbench'
@@ -36,6 +36,8 @@ beforeEach(() => {
   vi.mocked(api.listKnowledgeAssets).mockResolvedValue([])
   vi.mocked(api.getTeachers).mockResolvedValue([])
 })
+
+afterEach(() => vi.restoreAllMocks())
 
 describe('KnowledgeWorkbench', () => {
   it('renders headings and form fields', async () => {
@@ -94,6 +96,52 @@ describe('KnowledgeWorkbench', () => {
     })
     expect(screen.getByText('小鲍')).toBeInTheDocument()
     expect(screen.getAllByText('老师观点').length).toBeGreaterThan(0)
+  })
+
+  it('only deletes a confirmed ordinary asset in a mixed list', async () => {
+    vi.mocked(api.getNotes).mockResolvedValue([{
+      id: 42, teacher_id: 1, date: '2026-04-10', title: '老师笔记示例',
+      core_view: null, tags: null, sectors: null, created_at: '2026-04-10T10:00:00',
+    }])
+    vi.mocked(api.listKnowledgeAssets).mockResolvedValueOnce([
+      { asset_id: 'asset_42', asset_type: 'manual_note', title: '普通资料示例' },
+    ])
+    vi.mocked(api.deleteKnowledgeAsset).mockResolvedValueOnce({ ok: true })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(false).mockReturnValueOnce(true)
+    renderPage()
+
+    const teacher = within((await screen.findByText('老师笔记示例')).closest('li')!)
+    expect(teacher.getByRole('button', { name: '生成草稿' })).toBeEnabled()
+    const removeTeacher = teacher.getByRole('button', { name: '删除' })
+    fireEvent.click(removeTeacher)
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('老师笔记示例'))
+    expect(api.deleteNote).not.toHaveBeenCalled()
+    expect(api.deleteKnowledgeAsset).not.toHaveBeenCalled()
+    const asset = within(screen.getByText('普通资料示例').closest('li')!)
+    const remove = asset.getByRole('button', { name: '删除' })
+    fireEvent.click(remove)
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('普通资料示例'))
+    expect(api.deleteKnowledgeAsset).not.toHaveBeenCalled()
+    fireEvent.click(remove)
+    await waitFor(() => expect(screen.queryByText('普通资料示例')).not.toBeInTheDocument())
+    expect(api.deleteKnowledgeAsset).toHaveBeenCalledExactlyOnceWith('asset_42')
+    expect(api.deleteNote).not.toHaveBeenCalled()
+    expect(screen.getByText('老师笔记示例')).toBeInTheDocument()
+  })
+
+  it('keeps teacher and keyword filters separate from the ordinary asset type', async () => {
+    vi.mocked(api.getTeachers).mockResolvedValue([{ id: 1, name: '示例老师' }])
+    renderPage()
+    await screen.findByRole('option', { name: '示例老师' })
+    fireEvent.change(screen.getByLabelText('列表筛选老师'), { target: { value: '示例老师' } })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: ' 观察 ' } })
+    fireEvent.change(screen.getByLabelText('列表筛选资料类型'), { target: { value: 'news_note' } })
+    await waitFor(() => {
+      expect(api.getNotes).toHaveBeenLastCalledWith(expect.objectContaining({ teacher: '示例老师', keyword: '观察' }))
+      expect(api.listKnowledgeAssets).toHaveBeenLastCalledWith(expect.objectContaining({ asset_type: 'news_note', keyword: '观察' }))
+    })
+    expect(api.deleteNote).not.toHaveBeenCalled()
+    expect(api.deleteKnowledgeAsset).not.toHaveBeenCalled()
   })
 
   it('shows preview from raw_content_preview for raw-only note (no core_view)', async () => {

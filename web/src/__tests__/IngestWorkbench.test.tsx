@@ -174,6 +174,22 @@ describe('IngestWorkbench', () => {
     expect(screen.queryByText('0.0%')).not.toBeInTheDocument()
   })
 
+  it('copies the selected row link without changing the active interface or sort', async () => {
+    const currentView = '/ingest?date=2026-04-05&interface=anns_d&health_sort=streak'
+    renderPage(currentView)
+    const copy = await screen.findByRole('button', { name: '复制大宗交易排障链接' })
+    expect(screen.getByRole('button', { name: '复制当前视图链接' })).toBeEnabled()
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+
+    fireEvent.click(copy)
+
+    const target = `${window.location.origin}/ingest?date=2026-04-05&interface=block_trade&health_sort=streak`
+    expect(await screen.findByText(`已复制接口排障链接：${target}`)).toBeInTheDocument()
+    expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(target)
+    expect(copy).toHaveTextContent('已复制')
+    expect(screen.getByTestId('location-probe').textContent).toBe(currentView)
+  })
+
   it('renders ingest dashboard data', async () => {
     renderPage('/ingest?date=2026-04-05&stage=post_extended')
     expect(screen.getByText('采集诊断工作台')).toBeInTheDocument()
