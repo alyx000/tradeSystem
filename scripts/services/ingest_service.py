@@ -506,14 +506,17 @@ class IngestService:
                     int((datetime.fromisoformat(finished_at) - started_dt).total_seconds() * 1000),
                 )
                 note = "stale running record reconciled after interrupted ingest"
-                conn.execute(
+                # 候选查询之后，原请求可能已经完成，或被另一清理任务接管。
+                updated = conn.execute(
                     """
                     UPDATE ingest_runs
                     SET status = 'failed', row_count = 0, finished_at = ?, duration_ms = ?, notes = ?
-                    WHERE run_id = ?
+                    WHERE run_id = ? AND status = 'running' AND finished_at IS NULL AND started_at = ?
                     """,
-                    (finished_at, duration_ms, note, row["run_id"]),
+                    (finished_at, duration_ms, note, row["run_id"], started_at),
                 )
+                if updated.rowcount != 1:
+                    continue
                 conn.execute(
                     """
                     INSERT INTO ingest_errors

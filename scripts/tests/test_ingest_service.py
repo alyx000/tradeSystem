@@ -832,6 +832,62 @@ def test_execute_interface_marks_permission_error_non_retryable(tmp_path):
     assert error["retryable"] == 0
 
 
+@pytest.mark.parametrize("race", ["finished", "second_cleanup", "new_start"])
+def test_reconcile_rechecks_running_identity_before_writing(tmp_path, monkeypatch, race):
+    from datetime import datetime, timedelta
+
+    from ingest.registry import get_interface
+    from services import ingest_service
+
+    service = IngestService(str(tmp_path / "cleanup.db"))
+    day = "2026-04-10"
+    old = datetime.now() - timedelta(hours=2)
+
+    class Earlier(datetime):
+        @classmethod
+        def now(cls):
+            return old
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest_service, "datetime", Earlier)
+        key, stamp, *_ = service._begin_run(
+            get_interface("block_trade"), day, triggered_by="cli", input_by="test", notes="started",
+        )
+
+    class Interleaved(datetime):
+        fired = False
+
+        @classmethod
+        def fromisoformat(cls, value):
+            if value == stamp and not cls.fired:
+                cls.fired = True
+                # 已取出候选行，但尚未 UPDATE。另一连接完成采集、清理或更新启动时间。
+                if race == "finished":
+                    service._finalize_run(key, provider="stub", status="success", row_count=5,
+                                          notes="finished", started_at=stamp)
+                elif race == "second_cleanup":
+                    assert service.reconcile_stale_runs()["reconciled_count"] == 1
+                else:
+                    with get_connection(service.db_path) as conn:
+                        conn.execute("UPDATE ingest_runs SET started_at = ? WHERE run_id = ?",
+                                     (datetime.now().isoformat(), key))
+            return datetime.fromisoformat(value)
+
+    monkeypatch.setattr(ingest_service, "datetime", Interleaved)
+    result = service.reconcile_stale_runs()
+    assert Interleaved.fired and result["runs"] == [] and result["reconciled_count"] == 0
+    check = service.inspect(day)
+    run, = check["runs"]
+    if race == "finished":
+        assert run["status"] == "success" and run["row_count"] == 5 and run["notes"] == "finished"
+    elif race == "second_cleanup":
+        assert run["status"] == "failed"
+    else:
+        assert run["status"] == "running" and run["finished_at"] is None
+    assert len(check["errors"]) == (1 if race == "second_cleanup" else 0)
+    assert service.reconcile_stale_runs()["reconciled_count"] == 0
+
+
 def test_reconcile_stale_runs_marks_old_running_runs_failed(tmp_path):
     db_path = tmp_path / "test.db"
     conn = get_connection(db_path)
