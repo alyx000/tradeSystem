@@ -23,6 +23,7 @@ from time import monotonic
 from utils.realtime_quote import quote_is_fresh, shanghai_now
 
 from .base import DataProvider, DataResult, Confidence, Timeliness
+from .tdx_amount import MINUTE_ZERO_SENTINEL as _MINUTE_ZERO_SENTINEL
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,6 @@ _KLINE_WEEKLY = 5           # pytdx K 线周期：5=周线
 _KLINE_DAILY = 9            # pytdx K 线周期：9=日线（实测 880003 日线可取）
 _WEEKLY_COUNT = 20          # 取最近 20 根周线，够算 5 周均线 + 窗口冗余
 _DAILY_COUNT = 800          # 单次协议上限；覆盖当前740自然日及20月均线，非无限历史接口
-_MINUTE_ZERO_SENTINEL = 2.0 ** -127  # pytdx.helper.get_volume(0)，协议零不是实际正成交。
 _KLINE_MINUTE = 8
 _MINUTE_COUNT = 2
 _INTRADAY_BUDGET_SECONDS = 5.0
@@ -301,52 +301,78 @@ class TdxProvider(DataProvider):
                           note="最新1分钟K线close，并非逐笔价；不提供昨收及当日累计量额" +
                                ("; " + "; ".join(errors) if errors else ""))
 
-    def get_index_amount_5m(self, code, previous, today, cutoff):
-        """四宽基成交额专用：两日原生五分钟线来自同一节点、同一响应。"""
+    def get_index_amount_5m(self, code, previous, today, cutoff, *, width=None):
+        """两日同一响应。首选原生五分钟；失败再独立取一分钟，合用原五秒软预算。"""
         from services.index_volume_monitor.bar_archive import ENDS
         from services.index_volume_monitor.rules import INDEX_NAMES
-        source = "tdx:index_5min"
+        from .tdx_amount import minute_blocks, timestamp, values
+
         if code not in INDEX_NAMES or previous >= today or cutoff not in ENDS:
-            return DataResult(None, source, error="通达信指数成交额请求无效")
+            return DataResult(None, self.name, error="invalid_request")
+        if width is None:
+            width = 15 if int(cutoff[-2:]) % 15 == 0 else 5
+        if width not in (5, 15, 30) or (ENDS.index(cutoff) + 1) * 5 % width:
+            return DataResult(None, self.name, error="invalid_window")
         market = 1 if code.endswith(".SH") else 0
         wanted = {f"{day} {t}" for day in (previous, today) for t in ENDS
                   if day == previous or t <= cutoff}
 
-        def parse(bars):
+        def native(bars):
             selected, last = [], ""
             for row in bars:
-                if (not isinstance(row, dict) or row.get("code", code[:6]) != code[:6]
-                        or type(row.get("market", market)) is not int or row.get("market", market) != market):
-                    raise ValueError("指数身份错位")
-                stamp = row.get("datetime")
-                if (not isinstance(stamp, str) or stamp <= last or stamp[11:] not in ENDS
-                        or datetime.strptime(stamp, "%Y-%m-%d %H:%M").strftime("%Y-%m-%d %H:%M") != stamp):
-                    raise ValueError("指数时间网格异常")
+                stamp = timestamp(row, code, market)
+                if stamp[11:] not in ENDS:
+                    raise ValueError("off_grid")
+                if stamp <= last:
+                    raise ValueError("duplicate_time" if stamp == last else "out_of_order")
                 last = stamp
-                if stamp not in wanted:
-                    continue
-                values = {key: row.get(key) for key in ("open", "high", "low", "close", "amount")}
-                if (any(type(v) not in (int, float) or not math.isfinite(v) or v < 0.01 for v in values.values())
-                        or not values["low"] <= min(values["open"], values["close"])
-                        <= max(values["open"], values["close"]) <= values["high"]):
-                    raise ValueError("指数价格或成交额异常")
-                # pytdx 的 amount 是元，vol 是独立的原生成交量，不作金额替代。
-                values["amount"] = str(values["amount"])
-                selected.append(dict(ts_code=code, trade_time=stamp, period_minutes=5,
-                                     amount_unit="CNY", **values))
+                if stamp in wanted:
+                    selected.append(dict(ts_code=code, trade_time=stamp, period_minutes=5,
+                                         amount_unit="CNY", **values(row)))
             if len(selected) != len(wanted):
-                raise ValueError("两日应到五分钟线不全")
+                raise ValueError("missing_bars")
             return selected
 
-        api, rows, _ = self._connect(0, 128, code[:6], transform=parse, market=market,
-                                     budget_seconds=_INTRADAY_BUDGET_SECONDS,
-                                     socket_timeout=_INTRADAY_SOCKET_TIMEOUT)
-        if api is None or not rows:
-            return DataResult(None, source, error="通达信指数五分钟取数失败或缺根")
-        try:
-            return DataResult(rows, source, timeliness=Timeliness.RECENT)
-        finally:
-            api.disconnect()
+        partial = []
+
+        def aggregate(bars):
+            rows = minute_blocks(bars, code, market, previous, today, cutoff, width)
+            if len(rows) * 5 != 2 * width:
+                # 优先另一个完整节点；没有时保留单一响应中可独立判定的短窗。
+                if len(rows) > len(partial):
+                    partial[:] = rows
+                raise ValueError("missing_minutes")
+            return rows
+
+        deadline = monotonic() + _INTRADAY_BUDGET_SECONDS
+        failures = []
+        for category, count, transform, source in (
+                (0, 128, native, "tdx:index_5min"), (8, 512, aggregate, "tdx:index_1min")):
+            budget = deadline - monotonic()
+            if budget <= 0:
+                failures.append("budget_exhausted")
+                break
+            # 不记录原始异常、主站地址或响应内容。
+            reason = "no_response"
+            def checked(bars):
+                nonlocal reason
+                try:
+                    return transform(bars)
+                except ValueError as exc:
+                    reason = str(exc)
+                    raise
+            api, rows, _ = self._connect(category, count, code[:6], transform=checked, market=market,
+                                         budget_seconds=min(2.0, budget) if category == 0 else budget,
+                                         socket_timeout=_INTRADAY_SOCKET_TIMEOUT)
+            if api is not None:
+                api.disconnect()
+                if rows:
+                    return DataResult(rows, source, timeliness=Timeliness.RECENT,
+                                      note=failures[0] if failures else "")
+            failures.append(reason)
+        if partial:
+            return DataResult(partial, "tdx:index_1min", timeliness=Timeliness.RECENT, note=failures[0])
+        return DataResult(None, self.name, error=failures[-1], note=failures[0])
 
     def get_tdx_index_5m(self, code, days, cutoff):
         """取同一节点、沪市market=1的原生5分钟指数行情。保留请求身份和响应时间。"""

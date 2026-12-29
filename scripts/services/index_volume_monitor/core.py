@@ -14,7 +14,9 @@ ALERT_TITLE = "指数分时成交额放量"
 
 
 def verified_feed(event):
-    """校验原生五分钟来源，禁止通达信明细冒充东财归档证据。"""
+    """校验五分钟计算来源，禁止通达信明细冒充东财归档证据。"""
+    if event.get("source") == "tdx:index_1min":
+        return event.get("kline_endpoint") == "tdx_1m" and "data_origin" not in event
     if event.get("source") == "tdx:index_5min":
         return event.get("kline_endpoint") == "tdx" and "data_origin" not in event
     return (event.get("source") == "eastmoney:index_5min"
@@ -87,7 +89,8 @@ def checked_window_total(parts, whole):
 
 
 def compare_window(code: str, minutes: int, end: datetime, previous_day: str, rows: object,
-                   *, rule=INDEX_VOLUME_GROWTH, previous_window_amount=None, tdx=False) -> dict:
+                   *, rule=INDEX_VOLUME_GROWTH, previous_window_amount=None, tdx=False,
+                   minute_aggregate=False) -> dict:
     if (code not in rule.codes or type(minutes) is not int or not isinstance(rows,list) or not rows
             or end.tzinfo is None or end.utcoffset() != timedelta(hours=8)
             or (minutes,end) not in windows_at(end+MIN_DELAY,periods=rule.periods)
@@ -139,6 +142,9 @@ def compare_window(code: str, minutes: int, end: datetime, previous_day: str, ro
             "calculation":f"{base_minutes}分钟原值；{minutes}分钟为同一交易时段内相邻{minutes//base_minutes}根合计"}
     if tdx:
         evaluation.update(source="tdx:index_5min", kline_endpoint="tdx")
+        if minute_aggregate:
+            evaluation.update(source="tdx:index_1min", kline_endpoint="tdx_1m",
+                              calculation=f"同一通达信响应内两日各{minutes}根连续1分钟金额合计")
     if previous_window_amount is not None and None in parts:
         evaluation["calculation"] = "当日三根5分钟成交额合计，上日为已核验的15分钟整窗回执"
     if minutes == 15 and base_minutes == 5 and 5 in rule.periods and f"{previous_day} {labels[-1]}" in by_time:
@@ -284,6 +290,9 @@ def render_alert(events: list[dict], *, previous_windows=None, checked_ids=(), s
     backup = list(dict.fromkeys(e["name"] for e in events if e.get("source") == "tdx:index_5min"))
     if backup:
         baseline += " · 通达信备源：" + "、".join(backup)
+    minute = list(dict.fromkeys(e["name"] for e in events if e.get("source") == "tdx:index_1min"))
+    if minute:
+        baseline += " · 通达信1分钟汇总：" + "、".join(minute)
     if any(e.get("data_origin") for e in events):
         baseline += " · 含东财同源归档"
         origins = [e["data_origin"] for e in events if isinstance(e.get("data_origin"), dict)]

@@ -82,7 +82,7 @@ def _default_pusher():
     return DingTalkPusher(config={})
 
 
-def _fetch(registry, code, previous, day, single_request=False, cutoff=None):
+def _fetch(registry, code, previous, day, single_request=False, cutoff=None, width=None):
     try:
         options = {"max_attempts": 1} if single_request else {}
         result = registry.call_specific("eastmoney","get_index_intraday_bars",code,previous,day,period_minutes=5,**options)
@@ -94,7 +94,7 @@ def _fetch(registry, code, previous, day, single_request=False, cutoff=None):
             if (not single_request and cutoff and len(attempts) == 2
                     and attempts[-1].get("endpoint") == "eastmoney_7"
                     and can_retry(result.error, result.error, day)):
-                return _tdx_fallback(registry, code, previous, day, cutoff, result.error, attempts)
+                return _tdx_fallback(registry, code, previous, day, cutoff, result.error, attempts, width)
             return (None, result.error), attempts
         if not isinstance(result.data,list) or not result.data or any(
             not isinstance(row,dict) or type(row.get("period_minutes")) is not int
@@ -107,21 +107,32 @@ def _fetch(registry, code, previous, day, single_request=False, cutoff=None):
 
 
 
-def _tdx_fallback(registry, code, previous, day, cutoff, original_error, attempts):
+def _tdx_fallback(registry, code, previous, day, cutoff, original_error, attempts, width=None):
     transport = {"route": "direct", "endpoint": "tdx"}
+    allowed = {"wrong_identity", "malformed_time", "off_grid", "duplicate_time", "out_of_order",
+               "missing_bars", "bad_value", "bad_ohlc", "no_response", "missing_minutes",
+               "budget_exhausted"}
+    detail = "provider_exception"
     try:
         provider = registry.get_provider("tdx")
         if provider is None or not provider.supports("get_index_amount_5m") or (
                 not provider._initialized and not provider.initialize()):
-            return (None, original_error), attempts
-        reply = registry.call_specific("tdx", "get_index_amount_5m", code, previous, day, cutoff)
-        if (reply.success and reply.source == "tdx:index_5min" and isinstance(reply.data, list)
+            return (None, original_error), (*attempts, {**transport, "outcome": "unavailable"})
+        reply = registry.call_specific("tdx", "get_index_amount_5m", code, previous, day, cutoff,
+                                       width=width)
+        if reply.note in allowed:
+            attempts = (*attempts, {**transport, "outcome": "source_failed", "detail": reply.note})
+            transport = {"route": "direct", "endpoint": "tdx_1m"}
+        expected = "tdx:index_1min" if transport["endpoint"] == "tdx_1m" else "tdx:index_5min"
+        if (reply.success and reply.source == expected and isinstance(reply.data, list)
                 and reply.data and all(row["period_minutes"] == 5 for row in reply.data)):
             return (reply.data, None), (*attempts, {**transport, "outcome": "valid_bars"})
+        detail = reply.error if reply.error in allowed else "invalid_reply"
     except Exception:
-        # 备源错误不得掩盖原始失败或改变同窗定向补查资格。
+        # 保留原始失败和同窗补查资格，不回显网络异常正文。
         pass
-    return (None, original_error), (*attempts, {**transport, "outcome": "source_failed"})
+    outcome = "skipped" if detail == "budget_exhausted" else "source_failed"
+    return (None, original_error), (*attempts, {**transport, "outcome": outcome, "detail": detail})
 
 
 def _compare_with_fallback(code, period, end, previous, rows, error, rule, fallback):
@@ -164,7 +175,7 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
     results = {}
     transports = {}
     backup_codes = set()
-    tdx_codes = set()
+    tdx_codes = {}
     provider_error = None
     if needed:
         fallback = ArchiveFallback(reports / "ohlcv-5m", now, db_path=db_path)
@@ -186,15 +197,16 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
                 requested_codes = needed
                 cutoff = slots[0][1].strftime("%H:%M")
                 futures = {code:pool.submit(_fetch,registry,code,previous,now.date().isoformat(),
-                                            bool(retry), cutoff) for code in needed}
+                                            bool(retry), cutoff, max(p for p, _ in slots)) for code in needed}
                 for code, future in futures.items():
                     results[code], attempts = future.result()
                     if attempts:
                         transports[code] = attempts
                         if attempts[-1].get("endpoint") == "eastmoney_7" and results[code][0]:
                             backup_codes.add(code)
-                        if attempts[-1].get("endpoint") == "tdx" and results[code][0]:
-                            tdx_codes.add(code)
+                        endpoint = attempts[-1].get("endpoint")
+                        if endpoint in ("tdx", "tdx_1m") and results[code][0]:
+                            tdx_codes[code] = endpoint
         for code in needed:
             rows,error = results[code]
             for period,end in slots:
@@ -205,7 +217,8 @@ def _run_locked(registry, state, path, reports, slots, now, previous, input_by, 
                     if provider_error:
                         raise ValueError(provider_error)
                     if code in tdx_codes:
-                        e = compare_window(code, period, end, previous, rows, rule=rule, tdx=True)
+                        e = compare_window(code, period, end, previous, rows, rule=rule, tdx=True,
+                                           minute_aggregate=tdx_codes[code] == "tdx_1m")
                     elif code in backup_codes:
                         # 历史成交额可能随节点有微差，只用同一响应中的两日完整窗口。
                         e = compare_window(code, period, end, previous, rows, rule=rule)
