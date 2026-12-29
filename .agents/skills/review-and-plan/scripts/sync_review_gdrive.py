@@ -121,9 +121,20 @@ def _verify_private_folder(folder_id: str, *, max_retries: int) -> dict[str, Any
     return info
 
 
-def _list_folder_files(folder_id: str, *, max_retries: int) -> dict[str, list[dict[str, Any]]]:
+def _list_folder_files(
+    folder_id: str, *, max_retries: int, strict: bool = False,
+) -> dict[str, list[dict[str, Any]]]:
     raw = _run_cli("gdrive", ["readonly", "ls", folder_id, "--json"], max_retries=max_retries)
-    items = _parse_json_output(raw, "folder ls") or []
+    items = _parse_json_output(raw, "folder ls")
+    # 固定名称的午间快照只能在有效列表中确实没有同名项时新建。空回包和未知分页结构不可当作查无文件。
+    if strict and (not isinstance(items, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("name"), str) or not item["name"].strip()
+        or type(item.get("trashed", False)) is not bool
+        for item in items
+    )):
+        raise RuntimeError("无法核验目录清单")
+    items = items or []
     by_name: dict[str, list[dict[str, Any]]] = {}
     for item in items:
         if not isinstance(item, dict) or item.get("trashed") is True:
@@ -134,7 +145,14 @@ def _list_folder_files(folder_id: str, *, max_retries: int) -> dict[str, list[di
     return by_name
 
 
-def _extract_file_id(raw: str, fallback_id: str = "") -> str:
+def _extract_file_id(raw: str, fallback_id: str = "", *, require_receipt_id: bool = False) -> str:
+    if require_receipt_id:
+        # 更新目标来自写前查询，不能用它替代命令实际返回的标识。
+        response = _parse_json_output(raw, "file receipt")
+        file_id = response.get("id") if isinstance(response, dict) else None
+        if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+            raise RuntimeError("无法核验文件回执标识")
+        return file_id
     text = raw.strip()
     if text.startswith("{"):
         try:
@@ -161,6 +179,7 @@ def _sync_one_drive_file(
     existing_by_name: dict[str, list[dict[str, Any]]],
     dry_run: bool,
     max_retries: int,
+    require_receipt_id: bool = False,
 ) -> dict[str, Any]:
     matches = existing_by_name.get(remote_name, [])
     if len(matches) > 1:
@@ -179,7 +198,7 @@ def _sync_one_drive_file(
                 ["mutate", "update", file_id, str(local_path), "--mime-type", mime_type, "--json"],
                 max_retries=max_retries,
             )
-            file_id = _extract_file_id(raw, fallback_id=file_id)
+            file_id = _extract_file_id(raw, fallback_id=file_id, require_receipt_id=require_receipt_id)
     else:
         file_id = ""
         action = "upload"
@@ -189,7 +208,7 @@ def _sync_one_drive_file(
                 ["mutate", "upload", str(local_path), "--parent", folder_id, "--mime-type", mime_type, "--json"],
                 max_retries=max_retries,
             )
-            file_id = _extract_file_id(raw)
+            file_id = _extract_file_id(raw, require_receipt_id=require_receipt_id)
 
     return {
         "remote_name": remote_name,

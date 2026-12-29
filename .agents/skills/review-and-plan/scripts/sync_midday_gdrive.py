@@ -266,7 +266,7 @@ def main() -> int:
         return 0
 
     try:
-        existing = _list_folder_files(args.folder_id, max_retries=args.max_retries)
+        existing = _list_folder_files(args.folder_id, max_retries=args.max_retries, strict=True)
         matches = existing.get(args.remote_name, [])
         if len(matches) > 1:
             raise RuntimeError("存在同名快照")
@@ -283,6 +283,7 @@ def main() -> int:
                 mime_type="text/markdown",
                 folder_id=args.folder_id,
                 existing_by_name=existing,
+                require_receipt_id=True,
                 dry_run=args.dry_run,
                 max_retries=args.max_retries,
             )

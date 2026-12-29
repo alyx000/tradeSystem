@@ -152,3 +152,75 @@ def test_local_cache_rejects_link(sync, tmp_path):
     sync.LOCAL_CACHE_PATH.symlink_to(target)
     assert sync.main() == 1
     assert target.read_text() == "original"
+
+
+def test_private_cache_refuses_a_symbolic_link(sync, tmp_path):
+    sys.argv[2:] = ["USER", "--skip-drive"]
+    original = tmp_path / "previous.md"
+    original.write_text("saved")
+    sync.LOCAL_CACHE_PATH.parent.mkdir(exist_ok=True, parents=True)
+    sync.LOCAL_CACHE_PATH.symlink_to(original)
+    sync._verify_private_folder = lambda *a, **kw: pytest.fail("unexpected Drive access")
+    assert sync.main() == 1
+    assert original.read_text() == "saved"
+
+
+def test_duplicate_names_block_before_lookup_or_upload(sync):
+    sync._list_folder_files = lambda *a, **kw: {
+        sync.DEFAULT_REMOTE_NAME: [{"id": "existing"}, {"id": "duplicate"}],
+    }
+    assert sync.main() == 1
+
+
+@pytest.mark.parametrize("change", [{"id": "other"}, {"trashed": None}, {"shared": True}])
+def test_file_identity_checked_before_update(sync, change):
+    sync._run_cli = lambda *a, **kw: json.dumps({**metadata(sync), **change})
+    assert sync.main() == 1
+
+
+def test_mismatched_update_receipt_never_reports_success(sync, capsys):
+    written = []
+    sync._run_cli = lambda *a, **kw: json.dumps(metadata(sync))
+    sync._sync_one_drive_file = lambda **kw: written.append(True) or {"file_id": "other"}
+    assert sync.main() == 1 and written == [True]
+    assert '"synced"' not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("listing", ["", "null", "{}", '{"files":[]}', "[null]", "[{}]",
+                                     '[{"name":"other","trashed":null}]'])
+def test_invalid_directory_never_starts_an_upload(sync, monkeypatch, listing):
+    helper = sys.modules["sync_review_gdrive"]
+    sync._list_folder_files = helper._list_folder_files
+    monkeypatch.setattr(helper, "_run_cli", lambda *a, **kw: listing)
+    assert sync.main() == 1
+
+
+@pytest.mark.parametrize("reply", ["", "{}", "null", '{"id":null}', '{"id":false}', "unreadable"])
+def test_empty_update_receipt_cannot_reuse_the_old_id(sync, monkeypatch, reply, capsys):
+    helper = sys.modules["sync_review_gdrive"]
+    sync._run_cli = lambda *a, **kw: json.dumps(metadata(sync))
+    calls = []
+    def fake_update(binary, args, **kw):
+        calls.append(args[:3])
+        return reply
+    monkeypatch.setattr(helper, "_run_cli", fake_update)
+    sync._sync_one_drive_file = helper._sync_one_drive_file
+    assert sync.main() == 1
+    assert calls == [["mutate", "update", "existing"]]
+    assert '"synced"' not in capsys.readouterr().out
+
+
+def test_verified_empty_directory_allows_one_upload(sync, monkeypatch):
+    helper = sys.modules["sync_review_gdrive"]
+    calls = []
+    def fake_cli(binary, args, **kw):
+        calls.append(args[1])
+        if args[1] == "ls":
+            return "[]"
+        return json.dumps(metadata(sync))
+    monkeypatch.setattr(helper, "_run_cli", fake_cli)
+    sync._run_cli = fake_cli
+    sync._list_folder_files = helper._list_folder_files
+    sync._sync_one_drive_file = helper._sync_one_drive_file
+    assert sync.main() == 0
+    assert calls == ["ls", "upload", "info"]
