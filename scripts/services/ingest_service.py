@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 from typing import Any
@@ -31,6 +31,49 @@ from ingest.labels import (
 from ingest.registry import get_interface, list_interfaces
 from providers.base import DataResult
 from providers.raw_payload_meta import build_compact_source_meta
+
+
+# 错误记录里的日期和阶段必须能回指原失败批次。早期记录允许没有 target_date。
+_MATCHING_FAILURE = """
+    EXISTS (
+        SELECT 1 FROM ingest_runs AS original
+        WHERE original.run_id = ingest_errors.run_id
+          AND original.status = 'failed'
+          AND original.interface_name = ingest_errors.interface_name
+          AND original.stage = ingest_errors.stage
+          AND original.biz_date = ingest_errors.biz_date
+          AND (original.target_date IS NULL OR original.target_date = ingest_errors.biz_date)
+    )
+"""
+
+
+def _can_retry(group: dict[str, Any]) -> bool:
+    interface = get_interface(group["interface_name"])
+    if not interface or interface["stage"] != group["stage"]:
+        return False
+    try:
+        return date.fromisoformat(group["biz_date"]).isoformat() == group["biz_date"]
+    except (TypeError, ValueError):
+        return False
+
+
+def _retry_day_matches(interface: dict[str, Any], row: Any, day: str) -> bool:
+    if not isinstance(row, dict):
+        return False
+    name = interface["interface_name"]
+    dates = (day, day.replace("-", ""))
+    if name == "margin" and "requested_date" in row:
+        # 两融汇总按请求日查最近已披露日，不能强求披露日等于请求日。
+        raw = str(row.get("trade_date"))
+        try:
+            disclosed = date.fromisoformat(raw)
+            requested = date.fromisoformat(day)
+        except ValueError:
+            return False
+        return (str(row["requested_date"]) in dates and disclosed <= requested
+                and raw in (disclosed.isoformat(), disclosed.isoformat().replace("-", "")))
+    field = "date" if name == "research_report_list" else interface["params_policy"]
+    return str(row.get(field)) in dates
 
 
 @dataclass
@@ -346,10 +389,14 @@ class IngestService:
         self,
         interface_name: str | None = None,
         stage: str | None = None,
+        *,
+        for_execution: bool = False,
     ) -> list[dict[str, Any]]:
         with get_db(self.db_path) as conn:
             migrate(conn)
             where = "retryable = 1 AND resolved_at IS NULL"
+            if for_execution:
+                where += " AND " + _MATCHING_FAILURE
             params: list[Any] = []
             if interface_name:
                 where += " AND interface_name = ?"
@@ -376,7 +423,7 @@ class IngestService:
         with get_db(self.db_path) as conn:
             migrate(conn)
             cursor = conn.execute(
-                """
+                f"""
                 UPDATE ingest_errors
                 SET resolved_at = datetime('now')
                 WHERE interface_name = ?
@@ -385,6 +432,7 @@ class IngestService:
                   AND resolved_at IS NULL
                   AND stage = ?
                   AND id <= ?
+                  AND {_MATCHING_FAILURE}
                 """,
                 (interface_name, target_date, stage, max_error_id),
             )
@@ -397,26 +445,27 @@ class IngestService:
         triggered_by: str = "api",
         input_by: str | None = None,
     ) -> dict[str, Any]:
-        groups = self._list_retryable_groups()
-        selected = groups[:limit] if limit is not None else groups
+        # 摘要仍展示未解决的历史记录。无法安全重试的组不发请求，也不消耗限额。
+        groups = [g for g in self._list_retryable_groups(for_execution=True) if _can_retry(g)]
+        selected = groups[:max(0, limit)] if limit is not None else groups
         runs: list[dict[str, Any]] = []
         resolved_errors = 0
         for group in selected:
-            interface_name = group.get("interface_name")
-            target_date = group.get("biz_date")
-            if not interface_name or not target_date:
-                continue
+            interface_name = group["interface_name"]
+            target_date = group["biz_date"]
             result = self.execute_interface(
                 interface_name,
                 target_date,
                 triggered_by=triggered_by,
                 input_by=input_by,
-                _resolve_errors=False,
+                _batch_retry=True,
             )
             run = result.get("run")
             if isinstance(run, dict):
                 runs.append(run)
-                if run.get("status") in {"success", "empty"}:
+                if (not self.repair_only and run.get("status") == "success"
+                        and run.get("interface_name") == interface_name and run.get("stage") == group["stage"]
+                        and run.get("biz_date") == run.get("target_date") == target_date):
                     resolved_errors += self._resolve_retryable_errors(
                         interface_name=interface_name,
                         target_date=target_date,
@@ -595,7 +644,12 @@ class IngestService:
                 ),
             )
             # 在创建本次运行的同一事务内锁定上限。请求期间新增的失败留待下次核验。
-            max_error_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ingest_errors").fetchone()[0]
+            max_error_id = conn.execute(
+                f"""SELECT COALESCE(MAX(id), 0) FROM ingest_errors
+                    WHERE interface_name = ? AND biz_date = ? AND stage = ?
+                      AND retryable = 1 AND resolved_at IS NULL AND {_MATCHING_FAILURE}""",
+                (interface["interface_name"], target_date, interface["stage"]),
+            ).fetchone()[0]
         return run_id, started_at, params, max_error_id
 
     def _finalize_run(
@@ -1011,7 +1065,7 @@ class IngestService:
         *,
         triggered_by: str = "cli",
         input_by: str | None = None,
-        _resolve_errors: bool = True,
+        _batch_retry: bool = False,
     ) -> dict[str, Any]:
         interface = get_interface(name)
         if not interface:
@@ -1026,7 +1080,7 @@ class IngestService:
             target_date,
             triggered_by=triggered_by,
             input_by=input_by,
-            resolve_errors=_resolve_errors,
+            batch_retry=_batch_retry,
         )
         return {
             "status": run["status"],
@@ -1043,7 +1097,7 @@ class IngestService:
         *,
         triggered_by: str,
         input_by: str | None,
-        resolve_errors: bool = True,
+        batch_retry: bool = False,
     ) -> dict[str, Any]:
         run_id, started_at, params, max_error_id = self._begin_run(
             interface,
@@ -1072,8 +1126,16 @@ class IngestService:
         else:
             result = self._call_registered_interface(interface, target_date, params)
         provider = result.source or interface["provider_method"]
+        wrong_day = (
+            (batch_retry or max_error_id > 0) and not self.repair_only and result.success
+            and interface["params_policy"] in {"trade_date", "float_date"}
+            and any(not _retry_day_matches(interface, row, target_date)
+                    for row in self._normalize_rows(result.data))
+        )
+        if wrong_day:
+            result = DataResult(None, provider, error="重试回包日期缺失或与业务日期不符")
         if not result.success:
-            error_type, retryable = self._classify_provider_error(result.error)
+            error_type, retryable = ("validation", 0) if wrong_day else self._classify_provider_error(result.error)
             self._record_error(
                 run_id,
                 interface,
@@ -1129,7 +1191,7 @@ class IngestService:
             notes=notes,
             started_at=started_at,
         )
-        if resolve_errors and not self.repair_only and status == "success" and max_error_id:
+        if not batch_retry and not self.repair_only and status == "success" and max_error_id:
             self._resolve_retryable_errors(
                 interface_name=interface["interface_name"], target_date=target_date,
                 stage=interface["stage"], max_error_id=max_error_id,

@@ -50,7 +50,7 @@ scripts/project-python scripts/main.py ingest run-interface --name block_trade -
 
 1. 先用 `inspect` / `health` 确认失败范围、stage、interface 和时间窗口。
 2. 再核对是否有已授权、可审计的定向处理入口。
-3. 执行后回看 `inspect` / `runs` / `errors`，确认状态变化。
+3. 执行后回看 `inspect` / `runs` / `errors`，确认状态变化。 重试摘要保留未解决错误。批量重试仅选择能对应原失败批次、有效业务日和当前阶段的组。单日接口重试须核对回包日期，两融汇总区分请求日与实际披露日。空回包、部分结果、错日或重试期间新增的失败不能算作已恢复。
 4. 若问题指向 provider、service 或状态流转缺陷，再切到仓库维护工作流。
 
 ## 禁止事项

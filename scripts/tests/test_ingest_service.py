@@ -380,6 +380,161 @@ def test_retry_unresolved_groups_reruns_and_resolves_errors(tmp_path):
     assert unresolved["cnt"] == 0
 
 
+def _retry_fixture(tmp_path, *, name="block_trade", day="2026-04-10"):
+    from ingest.registry import get_interface
+
+    method = get_interface(name)["provider_method"]
+    results = {method: DataResult(None, "stub", error="network timeout")}
+    service = IngestService(str(tmp_path / "retry.db"), registry=_FakeRegistry(_FakeProvider({method}, results)))
+    error_run = service.execute_interface(name, day, input_by="test")["run"]["run_id"]
+    return service, results, method, error_run
+
+
+def test_batch_retry_empty_keeps_the_original_error(tmp_path):
+    service, results, method, key = _retry_fixture(tmp_path, name="adj_factor")
+    results[method] = DataResult([], "stub")
+    result = service.retry_unresolved_groups(input_by="test")
+    assert result["runs"][0]["status"] == "empty"
+    assert result["resolved_errors"] == 0
+    assert service.retry_summary()["retryable_count"] == 1
+    error, = service.inspect("2026-04-10")["errors"]
+    assert error["run_id"] == key and error["resolved_at"] is None
+
+
+@pytest.mark.parametrize("bad", ["20260409", "2026-04-11", None])
+def test_retry_rejects_mixed_days_before_replacing_payload(tmp_path, bad):
+    service, results, method, key = _retry_fixture(tmp_path)
+    day = "2026-04-10"
+    rows = [{"trade_date": day}, {"trade_date": bad} if bad else {}]
+    results[method] = DataResult(rows, "stub")
+    result = service.retry_unresolved_groups(input_by="test")
+    assert result["runs"][0]["status"] == "failed"
+    assert result["resolved_errors"] == 0
+    assert service.retry_summary()["retryable_count"] == 1
+    errors = service.inspect(day)["errors"]
+    assert any(e["run_id"] == key and not e["resolved_at"] for e in errors)
+    assert any(e["error_type"] == "validation" and not e["retryable"] for e in errors)
+    with get_connection(service.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM raw_interface_payloads").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("mismatch", ["stage", "invalid_day", "target", "interface", "finished_as_success"])
+def test_retry_skips_inconsistent_history_before_applying_limit(tmp_path, mismatch):
+    day = "2026-04-10"
+    service, results, method, first = _retry_fixture(tmp_path)
+    service.execute_interface("block_trade", "2026-04-09", input_by="test")
+    with get_connection(service.db_path) as conn:
+        if mismatch == "stage":
+            for table in ("ingest_runs", "ingest_errors"):
+                conn.execute(f"UPDATE {table} SET stage='backfill' WHERE run_id=?", (first,))
+        elif mismatch == "invalid_day":
+            conn.execute("UPDATE ingest_errors SET biz_date='2026-04-31' WHERE run_id=?", (first,))
+            conn.execute("UPDATE ingest_runs SET biz_date='2026-04-31', target_date='2026-04-31' WHERE run_id=?", (first,))
+        elif mismatch == "target":
+            conn.execute("UPDATE ingest_runs SET target_date='2026-04-08' WHERE run_id=?", (first,))
+        elif mismatch == "interface":
+            conn.execute("UPDATE ingest_runs SET interface_name='margin' WHERE run_id=?", (first,))
+        else:
+            conn.execute("UPDATE ingest_runs SET status='success' WHERE run_id=?", (first,))
+    results[method] = DataResult([{"trade_date": "20260409"}], "stub")
+    result = service.retry_unresolved_groups(limit=1, input_by="test")
+    assert [run["biz_date"] for run in result["runs"]] == ["2026-04-09"]
+    assert result["resolved_errors"] == 1
+    with get_connection(service.db_path) as conn:
+        assert conn.execute("SELECT resolved_at FROM ingest_errors WHERE run_id=?", (first,)).fetchone()[0] is None
+    assert service.retry_unresolved_groups(input_by="test")["attempted_groups"] == 0
+
+
+def test_retry_does_not_resolve_an_unrelated_error_in_the_same_group(tmp_path):
+    service, results, method, old = _retry_fixture(tmp_path)
+    service.execute_interface("block_trade", "2026-04-10", input_by="test")
+    with get_connection(service.db_path) as conn:
+        conn.execute("UPDATE ingest_runs SET target_date='2026-04-08' WHERE run_id=?", (old,))
+    results[method] = DataResult([{"trade_date": "20260410"}], "stub")
+    assert service.retry_unresolved_groups(input_by="test")["resolved_errors"] == 1
+    errors = service.inspect("2026-04-10")["errors"]
+    assert [e["run_id"] for e in errors if not e["resolved_at"]] == [old]
+
+
+@pytest.mark.parametrize("disclosed", ["2026-04-11", "20260431", "2026-W15-2", None])
+def test_margin_retry_rejects_future_or_invalid_disclosure_date(tmp_path, disclosed):
+    service, results, method, _ = _retry_fixture(tmp_path, name="margin")
+    results[method] = DataResult({"trade_date": disclosed, "requested_date": "2026-04-10"}, "stub")
+    result = service.retry_unresolved_groups(input_by="test")
+    assert result["runs"][0]["status"] == "failed"
+    assert result["resolved_errors"] == 0
+
+
+def test_nonpositive_limit_never_sends_retry_requests(tmp_path):
+    service, _, _, _ = _retry_fixture(tmp_path)
+    service.execute_interface("block_trade", "2026-04-09", input_by="test")
+    for limit in (0, -1):
+        assert service.retry_unresolved_groups(limit=limit)["attempted_groups"] == 0
+
+
+def test_batch_retry_preserves_margin_disclosure_lag(tmp_path):
+    service, results, method, _ = _retry_fixture(tmp_path, name="margin")
+    results[method] = DataResult({"trade_date": "2026-04-09", "requested_date": "2026-04-10",
+                                  "exchanges": [], "total_rzrqye_yi": 1}, "stub")
+    result = service.retry_unresolved_groups(input_by="test")
+    assert result["runs"][0]["status"] == "success"
+    assert result["resolved_errors"] == 1
+
+
+@pytest.mark.parametrize("source_day,expected", [("20260410", "success"), ("20260409", "failed"), (None, "failed")])
+def test_dragon_tiger_retry_uses_provider_trade_date(tmp_path, source_day, expected):
+    from unittest.mock import MagicMock
+
+    import pandas as pd
+    from providers.tushare_provider import TushareProvider
+
+    service, results, method, _ = _retry_fixture(tmp_path, name="top_inst")
+    provider = TushareProvider.__new__(TushareProvider)
+    provider.config = {}
+    provider.pro = MagicMock()
+    row = {"ts_code": "000001.SZ", "name": "测试样本", "l_buy": 10, "l_sell": 2}
+    if source_day is not None:
+        row["trade_date"] = source_day
+    provider.pro.top_list.return_value = pd.DataFrame([row])
+    results[method] = provider.get_dragon_tiger("2026-04-10")
+    assert results[method].data[0].get("trade_date") == source_day
+    retry = service.retry_unresolved_groups(input_by="test")
+    assert retry["runs"][0]["status"] == expected
+    assert retry["resolved_errors"] == (expected == "success")
+
+
+@pytest.mark.parametrize("source_day,expected", [("2026-04-10", "success"), ("20260409", "failed")])
+def test_share_float_retry_checks_unlock_date_not_announcement(tmp_path, source_day, expected):
+    service, results, method, _ = _retry_fixture(tmp_path, name="share_float")
+    results[method] = DataResult([{"ann_date": "20260302", "float_date": source_day}], "stub")
+    result = service.retry_unresolved_groups(input_by="test")
+    assert result["runs"][0]["status"] == expected
+    assert result["resolved_errors"] == (expected == "success")
+
+
+def test_single_retry_wrong_day_keeps_prior_archive_and_pending_error(tmp_path):
+    day = "2026-04-10"
+    service, results, method, _ = _retry_fixture(tmp_path)
+    results[method] = DataResult([{"trade_date": day, "ts_code": "000001.SZ"}], "stub")
+    assert service.execute_interface("block_trade", day, input_by="test")["status"] == "success"
+    results[method] = DataResult(None, "stub", error="network timeout")
+    service.execute_interface("block_trade", day, input_by="test")
+    results[method] = DataResult([{"trade_date": "20260409"}], "stub")
+    assert service.execute_interface("block_trade", day, input_by="test")["status"] == "failed"
+    assert service.retry_summary()["retryable_count"] == 1
+    with get_connection(service.db_path) as conn:
+        rows = conn.execute("SELECT payload_json FROM raw_interface_payloads").fetchall()
+        assert [json.loads(r[0])["rows"][0]["trade_date"] for r in rows] == [day]
+
+
+def test_retry_does_not_require_trade_date_for_quarterly_disclosures(tmp_path):
+    service, results, method, _ = _retry_fixture(tmp_path, name="disclosure_date")
+    results[method] = DataResult([{"end_date": "20260331"}], "stub")
+    result = service.retry_unresolved_groups(input_by="test")
+    assert result["runs"][0]["status"] == "success"
+    assert result["resolved_errors"] == 1
+
+
 def test_retry_leaves_newer_failure_unresolved(tmp_path, monkeypatch):
     db_path = str(tmp_path / "test.db")
     day = "2026-04-02"

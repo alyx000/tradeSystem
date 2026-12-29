@@ -2109,6 +2109,7 @@ class TushareProvider(DataProvider):
                     "code": row["ts_code"],
                     "name": row["name"],
                     "reason": row.get("reason", ""),
+                    "trade_date": str(row.get("trade_date")) if row.get("trade_date") is not None else None,
                     "buy_amount": float(row.get("l_buy", 0) or 0),
                     "sell_amount": float(row.get("l_sell", 0) or 0),
                     "net_amount": float(row.get("net_amount", 0) or 0),
