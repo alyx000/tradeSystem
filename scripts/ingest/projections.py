@@ -6,6 +6,22 @@ from typing import Any, NamedTuple
 _INDUSTRY_FLOW = {"moneyflow_ind_ths", "moneyflow_ind_dc"}
 _CONCEPT_FLOW = {"moneyflow_cnt_ths", "moneyflow_concept_dc"}
 _SECTOR_FLOW = _INDUSTRY_FLOW | _CONCEPT_FLOW
+ENTITY_INTERFACES = _SECTOR_FLOW | {"top_inst", "block_trade", "limit_cpt_list"}
+
+
+def snapshot_key(name: str) -> tuple[str, str] | None:
+    """写入和空回包撤销共用同一个事实类型与市场代码。"""
+    if name in _SECTOR_FLOW:
+        fact_type = "sector_fund_flow" if name in _INDUSTRY_FLOW else "concept_fund_flow"
+        return fact_type, "THS" if name.endswith("_ths") else "DC"
+    return {
+        "margin": ("margin_stats", "CN"),
+        "top_inst": ("watchlist_context", "CN"),
+        "daily_info": ("market_stats", "CN"),
+        "limit_step": ("limit_ladder", "CN"),
+        "limit_cpt_list": ("strongest_sectors", "CN"),
+        "moneyflow_mkt_dc": ("market_moneyflow", "CN"),
+    }.get(name)
 
 
 class MarketSnapshot(NamedTuple):
@@ -51,6 +67,11 @@ def _highest_board(rows: list[dict[str, Any]]) -> int:
 
 
 def market_snapshot(name: str, data: Any, *, target_date: str) -> MarketSnapshot | None:
+    # 北向净额口径存疑，moneyflow_hsgt 仅归档原始回包。
+    key = snapshot_key(name)
+    if key is None:
+        return None
+    fact_type, code = key
     if name == "margin":
         if not isinstance(data, dict):
             return None
@@ -61,36 +82,29 @@ def market_snapshot(name: str, data: Any, *, target_date: str) -> MarketSnapshot
             "total_rzrqye_yi": data.get("total_rzrqye_yi"),
             "exchanges": data.get("exchanges", []),
         }
-        return MarketSnapshot("margin_stats", "A股市场", facts)
+        return MarketSnapshot(fact_type, "A股市场", facts)
 
-    # 北向净额口径存疑，moneyflow_hsgt 仅归档原始回包，不派生资金流快照。
-    if name not in _SECTOR_FLOW and name not in (
-        "top_inst", "daily_info", "limit_step", "limit_cpt_list", "moneyflow_mkt_dc",
-    ):
-        return None
     rows = _dict_rows(data)
     if not rows:
         return None
     if name == "top_inst":
-        return MarketSnapshot("watchlist_context", "龙虎榜机构席位", _institution_stats(rows))
+        return MarketSnapshot(fact_type, "龙虎榜机构席位", _institution_stats(rows))
     if name == "daily_info":
-        return MarketSnapshot("market_stats", "A股市场交易统计", {"record_count": len(rows), "rows": rows[:30]})
+        return MarketSnapshot(fact_type, "A股市场交易统计", {"record_count": len(rows), "rows": rows[:30]})
     if name == "limit_step":
-        return MarketSnapshot("limit_ladder", "连板天梯", {
+        return MarketSnapshot(fact_type, "连板天梯", {
             "record_count": len(rows), "highest_board": _highest_board(rows), "rows": rows[:50],
         })
     if name == "limit_cpt_list":
-        return MarketSnapshot("strongest_sectors", "最强板块统计", {
+        return MarketSnapshot(fact_type, "最强板块统计", {
             "record_count": len(rows), "top_sectors": rows[:20],
         })
     if name in _SECTOR_FLOW:
-        code = "THS" if name.endswith("_ths") else "DC"
         facts = {"record_count": len(rows), "top_rows": rows[:20], "unit": "yi"}
-        if name in _INDUSTRY_FLOW:
-            return MarketSnapshot("sector_fund_flow", "板块资金流向", facts, code)
-        return MarketSnapshot("concept_fund_flow", "概念板块资金流向", facts, code)
+        label = "板块资金流向" if name in _INDUSTRY_FLOW else "概念板块资金流向"
+        return MarketSnapshot(fact_type, label, facts, code)
     if name == "moneyflow_mkt_dc":
-        return MarketSnapshot("market_moneyflow", "大盘资金流向", rows[0] if len(rows) == 1 else {"rows": rows[:10]})
+        return MarketSnapshot(fact_type, "大盘资金流向", rows[0] if len(rows) == 1 else {"rows": rows[:10]})
     return None
 
 
