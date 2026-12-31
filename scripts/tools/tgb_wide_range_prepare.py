@@ -17,6 +17,26 @@ def replace_once(text, old, new):
 
 
 def collection_script(text):
+    # 保持完整截面原有调用顺序。遇到缺口才提前取一次证券名录，供核验和后续筛选共用。
+    if "factor-raw-" in text:
+        join = "  f=f.merge(af[['ts_code','adj_factor']],on='ts_code',how='left',validate='one_to_one')"
+        check = """  if not set(f.ts_code) <= set(af.ts_code):
+   from tools.tgb_wide_range_factors import complete_listing_factors
+   if basic is None:
+    basic=pd.DataFrame(call(reg,'get_stock_basic_list',T))
+    basic.to_pickle(root/'basic.pkl')
+   af=complete_listing_factors(d,f,af,basic,(hist,*frames),reg,receipt,root)
+   af.to_pickle(root/('factor-raw-'+d+'.pkl'))
+   pd.to_pickle(receipt,root/'source_receipt.pkl')
+"""
+        if "complete_listing_factors" not in text:
+            loop = " for d in dates:"
+            fetch = " basic=pd.DataFrame(call(reg,'get_stock_basic_list',T));"
+            text = replace_once(text, loop, " basic=None\n" + loop)
+            text = replace_once(text, fetch, " if basic is None:" + fetch + "\n ")
+            text = replace_once(text, join, check + join)
+        elif text.count(check + join) != 1:
+            raise ValueError("上市首日复权因子核验位置或版本不符")
     # 旧模板已有 MA30 标记也需要接入，必须在保存本期日线和筛选之前完成。
     bind = "a = align_for_run(a, receipt=receipt, folder=root)"
     if "daily.pkl" in text and bind not in text:
