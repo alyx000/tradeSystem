@@ -6,15 +6,23 @@
 
 原任务先按[本机核对](automation-local-checks.md)锁定日期和已有回执，封存后以同一命令读取 MA30 名单差分。出现待核验时保留原证据和通知边界。
 
-新批次由 `tgb_wide_range_prepare.py` 在保存日线前接入北交所因子核验。因子跳变但昨收未除权时，核对涨幅及相邻成交日的同股区间因子。仅在独立区间证明比值为 1 时按末日基准换算，保留 `source_adj_factor` 和来源回执。真实除权比例不变，证据冲突则中止。既有归档不改。
+新批次由 `tgb_wide_range_prepare.py` 在行情和复权因子联结前检查缺行。只有缺口全部属于名录证实的上市首日、历史缓存和本批此前交易日均无该股行情，且当日三次因子核对额度足够时，才按缺失代码向同一 Tushare 来源查询 `stk_factor_pro`。逐股限一次，计入该日原有上限。只接受唯一同股同日记录，开高低收须与原日线逐项相等，因子须为有限正数。
+
+补充核验时，`factor-market-日期.pkl` 保存全市场原始截面，`factor-reference-日期-代码.pkl` 保存个股核验回包，`attempts.txt` 记录实际次数和时间。全部通过才将核验过的因子行追加到供筛选和验收共用的 `factor-raw-日期.pkl`，并在 `source_receipt.pkl` 记录来源。首次失败及其封存附件保持原样。
+
+**唯一可单列的缺口为已核实的上市首日新股。** 技术因子接口明确返回空表时，还须由同日单股日线核实代码、日期、开高低收、量和额。原始行情保留在 `quote-raw-日期.pkl`，单股核验留在 `listing-daily-日期-代码.pkl`，逐股写入 `listing-gaps-日期.csv` 并计为 `sample_insufficient`。不填默认因子，不算停牌。其余行情仍须全部联结有效因子，至少 4,000 只。只把联结后的日线写入 `market-日期.pkl` 和 `daily.pkl`，股票积累满 100 根有效日线后才有资格计算。非首日缺行、身份不明、错日、重复、冲突或非法因子均停止筛选。
+
+独立复算和封存再次核对单列明细。遇到首日缺口时，行情总数包含单列股，回执同时写入 `matched_rows`、`factor_coverage=partial`、`ipo_factor_gap_codes` 与 `status=partial`。本地报告和符合原发送条件的变动摘要展示匹配数、总数与缺口代码。首日缺口本身不触发变动通知。交易日前夜复用沿已验签的原行情归档核对缺口，即便来源是补采子目录也保留原说明。
+
+保存日线前另做北交所因子核验。因子跳变但昨收未除权时，核对涨幅及相邻成交日的同股区间因子。仅在独立区间证明比值为 1 时按末日基准换算，保留 `source_adj_factor` 和来源回执。真实除权比例不变，证据冲突则中止。既有归档不改。
 
 现行初筛使用近 5 根有效日线平均振幅至少 10%，近 10 根均量至少为紧邻其前 60 根均量的 1.5 倍且至少 5 根严格高于该倍数，近 20 根至少两次不重叠跌后修复，近 20 根净涨跌绝对值不超过 20%、收盘净位移与逐日收盘变动绝对值之和的比不超过 0.35，最新收盘位于此前 15 根高低范围。修复指单日下跌至少 3% 后，接下来 1～3 根内收盘收复跌前收盘。沪深北 A 股剔除 ST、退市股、B 股，要求至少 100 根有效日线，价格前复权，成交量不复权。
 
 用户额外要求最新前复权收盘价不低于含当日的最近 30 根有效日线前复权收盘均值。相等允许，缺有效 MA30 排除。以上阈值为研究口径，箱体边界、堆量起点成本线及板块联动仍需另行核对。
 
-1. 既有任务按原流程在 `data/reports/tgb-wide-range/runs/YYYY-MM-DD/` 准备该日 `collect.py` 和 `finalize.py`。执行 `python3 scripts/tools/tgb_wide_range_prepare.py --run-date YYYY-MM-DD --input-by automation-5` 将 MA30 条件应用到这两个脚本。已应用时幂等，已开始或已封存的日期目录拒绝改写。此工具用于既有采集脚本，采集本身仍由原任务负责。
+1. 既有任务按原流程在 `data/reports/tgb-wide-range/runs/YYYY-MM-DD/` 准备该日 `collect.py`、`finalize.py` 和当期使用的 `verify.py`、`screen-recheck.py`、`sector-evidence.py`。执行 `scripts/project-python -B scripts/tools/tgb_wide_range_prepare.py --run-date YYYY-MM-DD --input-by automation-5`。行业涨跌幅读完整原始行情。已核实的单列股首日量价通过日线缓存元数据随观察窗口保留，只在核对单股区间原始量价时使用。准备步骤可重复执行，采集开始后禁止重写。采集本身仍由原任务负责。
 2. 按原流程采集、逐票核对并归档。全量附件和候选附件保留 `close_qfq`、`ma30_qfq`、`ma30_pass` 和 `legacy_match`，全量初筛说明排除原因。在完成核验的 `verification.txt` 写入 `screen_rules=ma30_v1`，与 `report.md`、`candidates.csv` 一同纳入 `SHA256SUMS`，保留运行日、行情日、候选总数、增减数及比较基线的两个日期。
-3. 采集失败仍归档 `status=source_failed` 和尝试回执。有证据时记录 `market_date_target`、`failed_interface`。候选未计算时保留这一状态。
+3. 采集失败仍归档 `status=source_failed` 和尝试回执。有证据时记录 `market_date_target`、`failed_interface`。候选未计算时保留这一状态。若 `get_adj_factor` 仅缺一个行情代码，回执用 `error=missing_factor_for_quoted_security` 并写明 `market_rows`、`matched_rows`、`missing_code`。失败提示核对数量和代码格式后展示缺口。
 
 ## 通知
 

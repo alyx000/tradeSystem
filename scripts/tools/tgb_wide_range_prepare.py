@@ -8,6 +8,10 @@ from datetime import date
 
 RUNS = Path(__file__).resolve().parents[2] / "data/reports/tgb-wide-range/runs"
 MARKER = "# wide-range MA30 rule"
+GAP_IMPORT = """import sys
+sys.path.insert(0, str(next(p for p in r.resolve().parents if p.name == 'runs').parents[3] / 'scripts'))
+from tools.tgb_wide_range_factors import checked_listing_gaps, coverage_text
+"""
 
 
 def replace_once(text, old, new):
@@ -17,6 +21,37 @@ def replace_once(text, old, new):
 
 
 def collection_script(text):
+    # 保持完整截面原有调用顺序。遇到缺口才提前取一次证券名录，供核验和后续筛选共用。
+    if "factor-raw-" in text:
+        join = "  f=f.merge(af[['ts_code','adj_factor']],on='ts_code',how='left',validate='one_to_one')"
+        check = """  if not set(f.ts_code) <= set(af.ts_code):
+   from tools.tgb_wide_range_factors import complete_listing_factors, separate_listing_quotes
+   if basic is None:
+    basic=pd.DataFrame(call(reg,'get_stock_basic_list',T))
+    basic.to_pickle(root/'basic.pkl')
+   af=complete_listing_factors(d,f,af,basic,(hist,*frames),reg,receipt,root)
+   matched=separate_listing_quotes(d,f,af,basic,(hist,*frames),root)
+   listing_gaps[d]=set(f.ts_code)-set(matched.ts_code)
+   f=matched
+   af.to_pickle(root/('factor-raw-'+d+'.pkl'))
+   pd.to_pickle(receipt,root/'source_receipt.pkl')
+"""
+        if "complete_listing_factors" not in text:
+            loop = " for d in dates:"
+            fetch = " basic=pd.DataFrame(call(reg,'get_stock_basic_list',T));"
+            text = replace_once(text, loop, " basic=None\n listing_gaps={}\n" + loop)
+            text = replace_once(text, fetch, " if basic is None:" + fetch + "\n ")
+            text = replace_once(text, join, check + join)
+            if "for code,g in a.groupby" in text:
+                screen = "for code,g in a.groupby('ts_code'):"
+                text = replace_once(text, screen, """latest.update(listing_gaps.get(T, set()))
+reason['sample_insufficient'] += len(listing_gaps.get(T, set()))
+""" + screen)
+                text = text.replace("个开放日全市场行情，共{sum(len(f) for f in frames)}行，全部匹配同日复权因子",
+                                    "个开放日全市场行情，原始{sum(map(len, frames))+sum(map(len, listing_gaps.values()))}行，"
+                                    "联结后{sum(map(len, frames))}行，首日单列{sum(map(len, listing_gaps.values()))}行")
+        elif text.count(check + join) != 1:
+            raise ValueError("上市首日复权因子核验位置或版本不符")
     # 旧模板已有 MA30 标记也需要接入，必须在保存本期日线和筛选之前完成。
     bind = "a = align_for_run(a, receipt=receipt, folder=root)"
     if "daily.pkl" in text and bind not in text:
@@ -24,6 +59,10 @@ def collection_script(text):
             raise ValueError("存在其他版本的因子核验，须核对脚本")
         anchor = "a.to_pickle(root/'daily.pkl')"
         text = replace_once(text, anchor, "from tools.factor_cache import align_for_run\n" + bind + "\n" + anchor)
+    if "complete_listing_factors" in text and "daily.pkl" in text and "carry_listing_quotes" not in text:
+        anchor = "a.to_pickle(root/'daily.pkl')"
+        text = replace_once(text, anchor, "from tools.tgb_wide_range_factors import carry_listing_quotes\n"
+                            "carry_listing_quotes(a, hist, root, listing_gaps)\n" + anchor)
     if MARKER in text:
         if "ok=legacy_match and ma30_pass" not in text:
             raise ValueError("MA30规则标记与筛选不一致")
@@ -62,8 +101,53 @@ lines += ['', f'[事实] 收盘须不低于含当日的近30根有效日线前�
 p=r/'report.md';""")
 
 
+def verification_script(text):
+    if "verification_history" in text or "daily.pkl" not in text:
+        return text
+    anchor = "T=a.trade_date.max()"
+    return replace_once(text, anchor, "from tools.tgb_wide_range_factors import verification_history\n"
+                        "a=verification_history(a)\n" + anchor)
+
+
+def sector_script(text):
+    # 同业涨跌幅无需复权。单列的新股也有真实涨跌幅，使用全量原始截面。
+    old = "q=pd.read_pickle(r/('market-'+day+'.pkl'))"
+    return text.replace(old, "q=pd.read_pickle(r/('quote-raw-'+day+'.pkl'))")
+
+
+def recheck_script(text):
+    """独立复算只排除已由原始附件重新验明的首日新股。"""
+    if "factor-raw-" not in text or "checked_listing_gaps" in text:
+        return text
+    anchor = "assert q.index.is_unique"
+    text = replace_once(text, anchor, GAP_IMPORT + """ipo_gaps = checked_listing_gaps(r, day, a)
+q = q.drop(index=ipo_gaps)
+""" + anchor)
+    text = text.replace("'quotes',len(q),", "'quotes',len(q)+len(ipo_gaps),'matched',len(q),")
+    return text.replace("len(set(b.index)-set(q.index))", "len(set(b.index)-set(q.index)-set(ipo_gaps))")
+
+
+def _audit_coverage(text):
+    if "factor-raw-" not in text or "checked_listing_gaps" in text:
+        return text
+    text = replace_once(text, "latest = set(q.ts_code)", GAP_IMPORT + """ipo_gaps = checked_listing_gaps(r, T, a)
+latest = set(q.ts_code) | set(ipo_gaps)""")
+    text = replace_once(text, "def status(code):",
+                        "counts.update(dict.fromkeys(ipo_gaps, 1))\ndef status(code):\n"
+                        "    if code in ipo_gaps:\n        return 'sample_insufficient'")
+    text = replace_once(text, "目标日 {len(q)} 条行情与同日 {len(af)} 条唯一因子有效联结率100%",
+                        "{coverage_text(ipo_gaps, len(q), len(af))}")
+    receipt = "(r / 'verification.txt').write_text("
+    return replace_once(text, receipt, """if ipo_gaps:
+    assert not set(ipo_gaps).intersection(s.code) and not set(ipo_gaps).intersection(base.code)
+    meta.update(status='partial', market_rows=len(latest), matched_rows=len(q),
+                factor_coverage='partial', ipo_factor_gap_codes=','.join(ipo_gaps))
+""" + receipt)
+
+
 def audit_script(text, input_by):
     """Insert the presentation step after the run receipt exists and before the report is sealed."""
+    text = _audit_coverage(text)
     marker = "# wide-range local report"
     if marker in text:
         calls = [line for line in text.splitlines() if line.startswith("finalize_local_report(_run, ")]
@@ -122,8 +206,14 @@ def main():
         if any((run / name).exists() for name in started):
             parser.error("仅可为未开始采集的日期准备筛选脚本")
         scripts = {run / "collect.py": collection_script, run / "finalize.py": finalization_script}
+        for name, transform in (("verify.py", verification_script), ("sector-evidence.py", sector_script)):
+            if (run / name).is_file():
+                scripts[run / name] = transform
     if audit.exists() or args.audit_only:
         scripts[audit] = lambda text: audit_script(text, args.input_by)
+    recheck = run / "screen-recheck.py"
+    if recheck.exists() and not (run / "screen-recheck.txt").exists():
+        scripts[recheck] = recheck_script
     updated = {path: transform(path.read_text()) for path, transform in scripts.items()}
     for path, content in updated.items():
         compile(content, str(path), "exec")

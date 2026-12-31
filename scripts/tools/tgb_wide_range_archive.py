@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import os
+import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -93,6 +94,25 @@ def verified_codes(folder, item):
     return set(codes)
 
 
+def listing_gap_note(run, receipt, current, *, draft=False):
+    if not receipt.get("ipo_factor_gap_codes") and receipt.get("factor_coverage") != "partial":
+        return ""
+    day = date.fromisoformat(receipt["market_date"]).isoformat()
+    codes = receipt["ipo_factor_gap_codes"].split(",")
+    total, matched = int(receipt["market_rows"]), int(receipt["matched_rows"])
+    raw = checked_artifact(run, f"listing-gaps-{day}.csv", draft=draft)
+    rows = list(csv.DictReader(io.StringIO(raw)))
+    if (receipt["status"] != "partial" or receipt.get("factor_coverage") != "partial"
+            or not all(re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", code) for code in codes)
+            or set(codes).intersection(current) or matched < 4000 or total - matched != len(set(codes))
+            or codes != sorted(set(codes)) or [r["ts_code"] for r in rows] != codes
+            or any(r["trade_date"] != day or r["list_date"] != day or r["status"] != "sample_insufficient"
+                   or r["factor_status"] != "missing" or r["reference_status"] != "empty" for r in rows)):
+        raise ValueError("首日新股样本与复权因子覆盖回执不符")
+    return (f"全市场复权因子覆盖不完整，匹配 {matched}/{total}。"
+            f"{'、'.join(codes)} 当日上市，缺因子，按样本不足单列。其余行情均已匹配。")
+
+
 def verify_reuse(runs, receipt, codes, market):
     base_day = receipt["comparison_baseline_run"]
     relative = Path(receipt.get("comparison_baseline_archive", base_day))
@@ -106,7 +126,16 @@ def verify_reuse(runs, receipt, codes, market):
             or prior.get("screen_rules") != receipt.get("screen_rules")):
         raise ValueError("复用来源回执不符")
     if verified_codes(base, prior) != codes:
-        raise ValueError("复用的行情名单不同")
+        raise ValueError("同一行情日复用的名单不同")
+    if prior.get("archive_reused") == "true":
+        base, prior = verify_reuse(runs, prior, codes, market)
+    if listing_gap_note(base, prior, codes):
+        keys = ("market_rows", "matched_rows", "factor_coverage", "ipo_factor_gap_codes")
+        if receipt["status"] != "partial" or any(receipt[k] != prior[k] for k in keys if k in receipt):
+            raise ValueError("复用的首日新股覆盖与来源不一致")
+    elif receipt.get("ipo_factor_gap_codes") or receipt.get("factor_coverage") == "partial":
+        raise ValueError("复用来源无首日新股缺口")
+    return base, prior
 
 
 def archived_day(runs, run_day, market_day, today, tomorrow):
@@ -138,6 +167,8 @@ def archived_day(runs, run_day, market_day, today, tomorrow):
                 if not today and receipt.get("archive_reused") == "true":
                     verify_reuse(runs, receipt, codes, market_day)
                     status = "reused"
+                else:
+                    listing_gap_note(archive, receipt, codes)
             elif status == "skipped":
                 if today or tomorrow:
                     raise ValueError("应运行日期被跳过")
