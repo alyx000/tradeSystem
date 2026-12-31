@@ -46,11 +46,13 @@ class DiscordPusher(MessagePusher):
                     timeout=10,
                 )
                 if resp.status_code not in (200, 204):
-                    logger.error(f"Discord 发送失败: {resp.status_code} {resp.text}")
+                    status = resp.status_code if type(resp.status_code) is int else "未知"
+                    logger.error("Discord 发送失败，HTTP %s", status)
                     return False
             return True
-        except Exception as e:
-            logger.error(f"Discord 发送异常: {e}")
+        except Exception as exc:
+            # 请求异常可能包含 Webhook 地址，响应正文也可能回显消息。
+            logger.error("Discord 发送异常，%s", type(exc).__name__)
             return False
 
     def _split(self, text: str, max_len: int) -> list[str]:
