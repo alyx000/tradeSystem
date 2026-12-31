@@ -7,6 +7,8 @@ import hashlib
 import io
 import json
 import math
+import os
+import re
 import signal
 import sqlite3
 from collections import Counter, defaultdict
@@ -23,7 +25,10 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from tools.tgb_wide_range_archive import atomic_write, audit_calendar, checked_artifact, checked_bytes, read_receipt, verify_delivery_date
+from tools.tgb_wide_range_archive import (
+    atomic_write, audit_calendar, checked_artifact, checked_bytes, listing_gap_note,
+    read_receipt, verify_delivery_date, verify_reuse,
+)
 from tools.tgb_wide_range_evidence import attendance, local_report, open_dates, repair_count, repair_text, transition
 from tools import tgb_wide_range_review as review
 
@@ -516,7 +521,16 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
                   "get_stock_st": "ST名单", "get_stock_daily_range": "逐票区间行情"}
         stage = stages.get(receipt.get("failed_interface"), "详见采集收据")
         title = f"宽幅震荡采集失败｜{run_date}"
-        body = f"### {title}\n\n{target_line}。失败环节：{stage}。本次候选变化没有形成可发布结果。"
+        detail = "本次候选变化没有形成可发布结果。"
+        if (receipt.get("failed_interface") == "get_adj_factor"
+                and receipt.get("error") == "missing_factor_for_quoted_security"):
+            total, matched = receipt.get("market_rows", ""), receipt.get("matched_rows", "")
+            code = receipt.get("missing_code", "")
+            if (re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", code)
+                    and all(re.fullmatch(r"[0-9]{1,6}", n) for n in (total, matched))
+                    and int(total) == int(matched) + 1):
+                detail = f"行情与因子匹配 {matched}/{total}，缺少 {code} 的同日因子。候选及增减未计算。"
+        body = f"### {title}\n\n{target_line}。失败环节：{stage}。{detail}"
         return [status, run_date], title, body
     if status not in {"complete", "partial"}:
         raise ValueError("无法识别采集状态")
@@ -533,6 +547,18 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
     current = read_candidates(run, require_ma30=ma30_applied, draft=draft)
     if len(current) != int(receipt["candidates"]) or market_date > run_date:
         raise ValueError("本期候选计数或行情日期与归档基线不符")
+    source, evidence = run, receipt
+    if receipt.get("archive_reused") == "true":
+        source, evidence = verify_reuse(REPORTS / "runs", receipt, set(current), market_date)
+    gap_note = listing_gap_note(source, evidence, current, draft=draft and source == run)
+    if report and gap_note:
+        heading, _, rest = original.partition("\n")
+        gap_link = os.path.relpath(source / f"listing-gaps-{market_date}.csv", run)
+        line = f"[事实] {gap_note} [首日新股明细]({gap_link})"
+        if gap_note not in original:
+            original = f"{heading}\n\n{line}\n\n{rest}"
+        elif source != run:
+            original = original.replace(f"[首日新股明细](listing-gaps-{market_date}.csv)", f"[首日新股明细]({gap_link})")
     raw_current = current
     def filtered_report():
         excluded = {k: r["name"] for k, r in raw_current.items() if k not in current}
@@ -632,6 +658,8 @@ def plan(run, run_date, *, archive_industry_by=None, require_ma30=False, previou
         f"与 {base_market} 按同一套筛选条件比较，上次 {len(previous)} 只，本次 {len(current)} 只，"
         f"新增 {len(added)} 只，退出 {len(removed)} 只，保留 {retained} 只。",
     ]
+    if gap_note:
+        sections.append(gap_note)
     if repairs:
         sections.append(f"近20根日线内，按堆量起点后的修复记录统计，{repairs}。")
         sections.append(review.summary(views))

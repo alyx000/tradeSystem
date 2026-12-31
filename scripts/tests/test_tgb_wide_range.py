@@ -90,6 +90,69 @@ def test_prepare_does_not_edit_a_started_run(tmp_path, monkeypatch):
     assert collector.read_text() == "unchanged\n"
 
 
+def test_missing_coverage_notice_only_uses_validated_counts_and_code(tmp_path):
+    run = tmp_path / "2026-12-31"
+    receipt = dict(run_date=run.name, market_date_target=run.name, status="source_failed",
+                   failed_interface="get_adj_factor", error="missing_factor_for_quoted_security",
+                   market_rows=5580, matched_rows=5579, missing_code="920316.BJ")
+    seal(run, **receipt)
+    event, _, body = notify.plan(run, run.name)
+    assert event == ["source_failed", run.name]
+    assert "5579/5580" in body and "920316.BJ" in body and "未计算" in body
+    for overrides in (dict(missing_code="untrusted text"), dict(matched_rows="5581"),
+                      dict(market_rows="wrong"), dict(error="another failure")):
+        seal(run, **(receipt | overrides))
+        _, _, message = notify.plan(run, run.name)
+        assert "untrusted" not in message and "920316.BJ" not in message and "复权因子" in message
+
+
+def test_listing_gap_does_not_change_the_delta_or_make_a_silent_day_eligible(tmp_path, monkeypatch):
+    monkeypatch.setattr(notify, "REPORTS", tmp_path)
+    monkeypatch.setattr(notify, "read_industries", lambda *a, **kw: ({}, "archive", "", "", ""))
+    prev, day, code = "2026-12-30", "2026-12-31", "920316.BJ"
+    old, run = tmp_path / "runs" / prev, tmp_path / "runs" / day
+    seal(old, rows=[], run_date=prev, market_date=prev, status="partial", screen_rules="ma30_v1")
+    fname = f"listing-gaps-{day}.csv"
+    data = csv_bytes(["ts_code", "trade_date", "list_date", "status", "factor_status", "reference_status"],
+                     [[code, day, day, "sample_insufficient", "missing", "empty"]])
+    fields = dict(run_date=day, market_date=day, status="partial", screen_rules="ma30_v1",
+                  candidates_removed=0, comparison_baseline_run=prev, comparison_baseline_market=prev,
+                  market_rows=5580, matched_rows=5579, factor_coverage="partial", ipo_factor_gap_codes=code,
+                  attachments={fname: data})
+    seal(run, rows=[], candidates_added=0, **fields)
+    assert notify.plan(run, day, require_ma30=True) is None
+    assert "5579/5580" in notify.plan(run, day, report=True)
+    seal(run, rows=[("000001.SZ", "示例", 10, 10, True)], candidates_added=1, **fields)
+    event, _, body = notify.plan(run, day, require_ma30=True)
+    assert event == ["delta", day, ["000001.SZ"], []]
+    assert "5579/5580" in body and code in body and "样本不足" in body
+    retry = run / "retry-203009"
+    seal(retry, rows=[], candidates_added=0, **fields)
+    eve = tmp_path / "runs" / "2027-01-03"
+    reuse = dict(run_date=eve.name, market_date=day, screen_rules="ma30_v1", status="partial",
+                 rows=[], candidates_removed=0, candidates_added=0, archive_reused="true",
+                 comparison_baseline_run=day, comparison_baseline_market=day,
+                 comparison_baseline_archive=f"{day}/{retry.name}")
+    seal(eve, **reuse)
+    assert notify.plan(eve, eve.name) is None
+    body = notify.plan(eve, eve.name, report=True)
+    assert "5579/5580" in body and f"../{day}/{retry.name}/{fname}" in body
+    seal(eve, **reuse, matched_rows=5580)
+    with pytest.raises(ValueError, match="首日新股覆盖"):
+        notify.plan(eve, eve.name)
+    seal(eve, **reuse)
+    (retry / fname).write_text("bad")
+    with pytest.raises(ValueError, match="归档校验"):
+        notify.plan(eve, eve.name)
+    (run / fname).write_text("bad")
+    with pytest.raises(ValueError, match="归档校验"):
+        notify.plan(run, day, require_ma30=True)
+    for change in (dict(status="complete"), dict(matched_rows=5580), dict(ipo_factor_gap_codes="x")):
+        seal(run, rows=[], candidates_added=0, **(fields | change))
+        with pytest.raises(ValueError, match="首日新股"):
+            notify.plan(run, day, require_ma30=True)
+
+
 def test_full_notification_ma30_and_silent_branches(tmp_path, monkeypatch):
     monkeypatch.setattr(notify, "REPORTS", tmp_path)
     monkeypatch.setattr(notify, "read_industries", lambda day, allow_live: (
