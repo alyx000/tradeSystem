@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import hashlib
 import json
+from sqlite3 import Connection
 from typing import Any
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from contextlib import closing
 from db.connection import get_db, get_readonly_connection
 from ingest.coverage import audit
 from ingest.health import failure_group, summarize_health
-from ingest.projections import fact_entities, market_snapshot
+from ingest.projections import ENTITY_INTERFACES, fact_entities, market_snapshot, snapshot_key
 from db.migrate import migrate
 from ingest.labels import (
     bool_label,
@@ -31,6 +32,9 @@ from ingest.labels import (
 from ingest.registry import get_interface, list_interfaces
 from providers.base import DataResult
 from providers.raw_payload_meta import build_compact_source_meta
+
+
+_INACTIVE_RUN = "采集批次已结束或启动时间变化，未保存本次结果"
 
 
 # 错误记录里的日期和阶段必须能回指原失败批次。早期记录允许没有 target_date。
@@ -657,6 +661,7 @@ class IngestService:
 
     def _finalize_run(
         self,
+        conn: Connection,
         run_id: str,
         *,
         provider: str,
@@ -664,7 +669,7 @@ class IngestService:
         row_count: int,
         notes: str,
         started_at: str,
-    ) -> None:
+    ) -> bool:
         finished_at = datetime.now().isoformat(timespec="microseconds")
         duration_ms = max(
             0,
@@ -678,19 +683,20 @@ class IngestService:
         )
         if self.repair_only:
             notes = "ops-repair:" + notes
-        with get_db(self.db_path) as conn:
-            migrate(conn)
-            conn.execute(
-                """
-                UPDATE ingest_runs
-                SET provider = ?, status = ?, row_count = ?, finished_at = ?, duration_ms = ?, notes = ?
-                WHERE run_id = ?
-                """,
-                (provider, status, row_count, finished_at, duration_ms, notes, run_id),
-            )
+        # 数据源请求在事务外，返回前原运行可能已被超时清理。
+        updated = conn.execute(
+            """
+            UPDATE ingest_runs
+            SET provider = ?, status = ?, row_count = ?, finished_at = ?, duration_ms = ?, notes = ?
+            WHERE run_id = ? AND started_at = ? AND status = 'running' AND finished_at IS NULL
+            """,
+            (provider, status, row_count, finished_at, duration_ms, notes, run_id, started_at),
+        )
+        return updated.rowcount == 1
 
     def _record_error(
         self,
+        conn: Connection,
         run_id: str,
         interface: dict[str, Any],
         target_date: str,
@@ -700,25 +706,23 @@ class IngestService:
         context: dict[str, Any] | None = None,
         retryable: int = 1,
     ) -> None:
-        with get_db(self.db_path) as conn:
-            migrate(conn)
-            conn.execute(
-                """
-                INSERT INTO ingest_errors
-                (run_id, interface_name, biz_date, stage, error_type, error_message, retryable, context_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    interface["interface_name"],
-                    target_date,
-                    interface["stage"],
-                    error_type,
-                    error_message,
-                    retryable,
-                    json.dumps(context or {}, ensure_ascii=False),
-                ),
-            )
+        conn.execute(
+            """
+            INSERT INTO ingest_errors
+            (run_id, interface_name, biz_date, stage, error_type, error_message, retryable, context_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                interface["interface_name"],
+                target_date,
+                interface["stage"],
+                error_type,
+                error_message,
+                retryable,
+                json.dumps(context or {}, ensure_ascii=False),
+            ),
+        )
 
     def _normalize_rows(self, data: Any) -> list[Any]:
         if data is None:
@@ -729,6 +733,7 @@ class IngestService:
 
     def _store_payload(
         self,
+        conn: Connection,
         interface: dict[str, Any],
         target_date: str,
         *,
@@ -738,6 +743,13 @@ class IngestService:
         repair_run_id: str | None = None,
     ) -> tuple[str, int]:
         rows = self._normalize_rows(result.data)
+        name = interface["interface_name"]
+        # 只有明确的空列表可撤销旧事实。缺失回包和无效行不能当成空榜。
+        if name in ENTITY_INTERFACES or snapshot_key(name) is not None:
+            if result.data is None or any(not isinstance(row, dict) or not row for row in rows):
+                raise ValueError("派生事实需要结构化记录")
+            if name == "margin" and rows and not isinstance(result.data, dict):
+                raise ValueError("两融汇总应为单条记录")
         payload = {
             "interface_name": interface["interface_name"],
             "provider": provider,
@@ -810,63 +822,61 @@ class IngestService:
         else:
             query = {"request": dict(params), "snapshot_date": target_date}
         source_meta = build_compact_source_meta(result, rows, payload_hash, query)
-        with get_db(self.db_path) as conn:
-            migrate(conn)
-            if self.repair_only:
-                from ingest.operations import Blocked, has_payload
-                if not conn.in_transaction:
-                    conn.execute("BEGIN IMMEDIATE")
-                if not repair_run_id or conn.execute(
-                    """SELECT 1 FROM ingest_runs WHERE (biz_date=? OR target_date=?)
-                       AND status='running' AND run_id!=? LIMIT 1""",
-                    (target_date, target_date, repair_run_id),
-                ).fetchone():
-                    raise Blocked("出现并发采集，未保存新回包")
-                if has_payload(conn, target_date, interface["interface_name"]) or conn.execute(
-                    "SELECT 1 FROM raw_interface_payloads WHERE interface_name=? AND dedupe_key=?",
-                    (interface["interface_name"], dedupe_key),
-                ).fetchone():
-                    raise Blocked("补采期间出现回包，已保留原件")
-            payload_status = "success" if rows else "empty"
-            if interface["interface_name"] == "margin_detail":
-                from providers.margin_detail import preserve_previous_rows, verified_receipt
-                note = verified_receipt(rows, source_meta, target_date)
-                if not note:
-                    raise ValueError("逐证券两融回执未核验")
-                if note["status"] == "partial":
-                    payload_status = "partial"
-                if not conn.in_transaction:
-                    conn.execute("BEGIN IMMEDIATE")
-                prior = conn.execute(
-                    "SELECT payload_json,payload_hash,source_meta_json FROM raw_interface_payloads WHERE interface_name=? AND dedupe_key=?",
-                    ("margin_detail", dedupe_key),
-                ).fetchone()
-                if prior and preserve_previous_rows(prior[0], prior[1], prior[2], rows, target_date):
-                    return dedupe_key, len(rows)
-            conn.execute(
-                f"""
-                INSERT INTO raw_interface_payloads
-                (interface_name, provider, stage, biz_date, target_date, raw_table, dedupe_key,
-                 payload_json, payload_hash, row_count, status, params_json, source_meta_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(interface_name, dedupe_key) DO UPDATE SET{_upsert_set}
-                """,
-                (
-                    interface["interface_name"],
-                    provider,
-                    interface["stage"],
-                    target_date,
-                    target_date,
-                    interface["raw_table"],
-                    dedupe_key,
-                    payload_json,
-                    payload_hash,
-                    len(rows),
-                    payload_status,
-                    json.dumps(params, ensure_ascii=False),
-                    json.dumps(source_meta, ensure_ascii=False),
-                ),
-            )
+        if self.repair_only:
+            from ingest.operations import Blocked, has_payload
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            if not repair_run_id or conn.execute(
+                """SELECT 1 FROM ingest_runs WHERE (biz_date=? OR target_date=?)
+                   AND status='running' AND run_id!=? LIMIT 1""",
+                (target_date, target_date, repair_run_id),
+            ).fetchone():
+                raise Blocked("出现并发采集，未保存新回包")
+            if has_payload(conn, target_date, interface["interface_name"]) or conn.execute(
+                "SELECT 1 FROM raw_interface_payloads WHERE interface_name=? AND dedupe_key=?",
+                (interface["interface_name"], dedupe_key),
+            ).fetchone():
+                raise Blocked("补采期间出现回包，已保留原件")
+        payload_status = "success" if rows else "empty"
+        if interface["interface_name"] == "margin_detail":
+            from providers.margin_detail import preserve_previous_rows, verified_receipt
+            note = verified_receipt(rows, source_meta, target_date)
+            if not note:
+                raise ValueError("逐证券两融回执未核验")
+            if note["status"] == "partial":
+                payload_status = "partial"
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(
+                "SELECT payload_json,payload_hash,source_meta_json FROM raw_interface_payloads WHERE interface_name=? AND dedupe_key=?",
+                ("margin_detail", dedupe_key),
+            ).fetchone()
+            if prior and preserve_previous_rows(prior[0], prior[1], prior[2], rows, target_date):
+                return dedupe_key, len(rows)
+        conn.execute(
+            f"""
+            INSERT INTO raw_interface_payloads
+            (interface_name, provider, stage, biz_date, target_date, raw_table, dedupe_key,
+             payload_json, payload_hash, row_count, status, params_json, source_meta_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(interface_name, dedupe_key) DO UPDATE SET{_upsert_set}
+            """,
+            (
+                interface["interface_name"],
+                provider,
+                interface["stage"],
+                target_date,
+                target_date,
+                interface["raw_table"],
+                dedupe_key,
+                payload_json,
+                payload_hash,
+                len(rows),
+                payload_status,
+                json.dumps(params, ensure_ascii=False),
+                json.dumps(source_meta, ensure_ascii=False),
+            ),
+        )
         return dedupe_key, len(rows)
 
     def _build_payload_dedupe_key(
@@ -891,6 +901,7 @@ class IngestService:
 
     def _upsert_market_fact_snapshot(
         self,
+        conn: Connection,
         *,
         biz_date: str,
         fact_type: str,
@@ -903,69 +914,67 @@ class IngestService:
     ) -> str:
         subject_code = subject_code or ""
         snapshot_id = f"{biz_date}:{fact_type}:{subject_type}:{subject_code}"
-        with get_db(self.db_path) as conn:
-            migrate(conn)
-            conn.execute(
-                """
-                INSERT INTO market_fact_snapshots
-                (snapshot_id, biz_date, fact_type, subject_type, subject_code, subject_name,
-                 facts_json, source_interfaces_json, confidence, inserted_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-                ON CONFLICT(biz_date, fact_type, subject_type, subject_code) DO UPDATE SET
-                    subject_name = excluded.subject_name,
-                    facts_json = excluded.facts_json,
-                    source_interfaces_json = excluded.source_interfaces_json,
-                    confidence = excluded.confidence,
-                    updated_at = datetime('now')
-                """,
-                (
-                    snapshot_id,
-                    biz_date,
-                    fact_type,
-                    subject_type,
-                    subject_code or None,
-                    subject_name,
-                    json.dumps(facts, ensure_ascii=False, sort_keys=True),
-                    json.dumps(source_interfaces, ensure_ascii=False),
-                    confidence,
-                ),
-            )
+        conn.execute(
+            """
+            INSERT INTO market_fact_snapshots
+            (snapshot_id, biz_date, fact_type, subject_type, subject_code, subject_name,
+             facts_json, source_interfaces_json, confidence, inserted_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+            ON CONFLICT(biz_date, fact_type, subject_type, subject_code) DO UPDATE SET
+                subject_name = excluded.subject_name,
+                facts_json = excluded.facts_json,
+                source_interfaces_json = excluded.source_interfaces_json,
+                confidence = excluded.confidence,
+                updated_at = datetime('now')
+            """,
+            (
+                snapshot_id,
+                biz_date,
+                fact_type,
+                subject_type,
+                subject_code or None,
+                subject_name,
+                json.dumps(facts, ensure_ascii=False, sort_keys=True),
+                json.dumps(source_interfaces, ensure_ascii=False),
+                confidence,
+            ),
+        )
         return snapshot_id
 
     def _replace_fact_entities(
         self,
+        conn: Connection,
         *,
         biz_date: str,
         interface_name: str,
         entities: list[dict[str, Any]],
     ) -> int:
-        with get_db(self.db_path) as conn:
-            migrate(conn)
+        conn.execute(
+            "DELETE FROM fact_entities WHERE biz_date = ? AND interface_name = ?",
+            (biz_date, interface_name),
+        )
+        for entity in entities:
             conn.execute(
-                "DELETE FROM fact_entities WHERE biz_date = ? AND interface_name = ?",
-                (biz_date, interface_name),
+                """
+                INSERT INTO fact_entities
+                (biz_date, interface_name, entity_type, entity_code, entity_name, role, attributes_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    biz_date,
+                    interface_name,
+                    entity["entity_type"],
+                    entity.get("entity_code"),
+                    entity["entity_name"],
+                    entity["role"],
+                    json.dumps(entity.get("attributes", {}), ensure_ascii=False, sort_keys=True),
+                ),
             )
-            for entity in entities:
-                conn.execute(
-                    """
-                    INSERT INTO fact_entities
-                    (biz_date, interface_name, entity_type, entity_code, entity_name, role, attributes_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        biz_date,
-                        interface_name,
-                        entity["entity_type"],
-                        entity.get("entity_code"),
-                        entity["entity_name"],
-                        entity["role"],
-                        json.dumps(entity.get("attributes", {}), ensure_ascii=False, sort_keys=True),
-                    ),
-                )
         return len(entities)
 
     def _derive_snapshots(
         self,
+        conn: Connection,
         interface: dict[str, Any],
         *,
         target_date: str,
@@ -974,8 +983,17 @@ class IngestService:
         name = interface["interface_name"]
         snapshot = market_snapshot(name, result.data, target_date=target_date)
         if snapshot is None:
+            key = snapshot_key(name)
+            if key is not None:
+                conn.execute(
+                    """DELETE FROM market_fact_snapshots
+                       WHERE biz_date=? AND fact_type=? AND subject_type='market'
+                         AND subject_code=? AND source_interfaces_json=?""",
+                    (target_date, *key, json.dumps([name], ensure_ascii=False)),
+                )
             return []
         snapshot_id = self._upsert_market_fact_snapshot(
+            conn,
             biz_date=target_date,
             fact_type=snapshot.fact_type,
             subject_type="market",
@@ -988,18 +1006,20 @@ class IngestService:
 
     def _derive_fact_entities(
         self,
+        conn: Connection,
         interface: dict[str, Any],
         *,
         target_date: str,
         result: DataResult,
     ) -> int:
-        entities = fact_entities(interface["interface_name"], result.data)
-        if not entities:
+        name = interface["interface_name"]
+        if name not in ENTITY_INTERFACES:
             return 0
         return self._replace_fact_entities(
+            conn,
             biz_date=target_date,
-            interface_name=interface["interface_name"],
-            entities=entities,
+            interface_name=name,
+            entities=fact_entities(name, result.data),
         )
 
     def _call_registered_interface(
@@ -1093,6 +1113,60 @@ class IngestService:
             "run": run,
         }
 
+    def _persist_result(
+        self,
+        interface: dict[str, Any],
+        target_date: str,
+        *,
+        run_id: str,
+        started_at: str,
+        params: dict[str, Any],
+        result: DataResult,
+        provider: str,
+    ) -> dict[str, Any]:
+        # _begin_run 已初始化表。请求在事务外，回包、派生表和完成回执一起提交。
+        with get_db(self.db_path) as conn:
+            dedupe_key, row_count = self._store_payload(
+                conn, interface, target_date, provider=provider, params=params, result=result,
+                repair_run_id=run_id if self.repair_only else None,
+            )
+            status = "success" if row_count > 0 else "empty"
+            notes = "provider execution complete"
+            snapshot_ids, entity_count = [], 0
+            if not (row_count == 0 and interface.get("preserve_nonempty_on_empty")):
+                if self.repair_only:
+                    conn.execute("SAVEPOINT projections")
+                try:
+                    snapshot_ids = self._derive_snapshots(conn, interface, target_date=target_date, result=result)
+                    entity_count = self._derive_fact_entities(conn, interface, target_date=target_date, result=result)
+                except Exception:
+                    if not self.repair_only:
+                        raise
+                    # 受限补采保留唯一一次原始回包，撤回所有未完成的派生写入。
+                    conn.execute("ROLLBACK TO projections")
+                    snapshot_ids, entity_count = [], 0
+                    status, notes = "partial", "原始回包已保存，派生结果未核验"
+                if self.repair_only:
+                    conn.execute("RELEASE projections")
+            if interface["interface_name"] == "margin_detail":
+                detail = json.loads(result.note)
+                if detail["status"] == "partial":
+                    status = "partial"
+                notes = f"逐证券披露状态={detail['status']}；交易所明细条数={detail['exchanges']}"
+            if not self._finalize_run(
+                conn, run_id, provider=provider, status=status, row_count=row_count,
+                notes=notes, started_at=started_at,
+            ):
+                conn.rollback()
+                return {"status": "failed", "row_count": 0, "error": _INACTIVE_RUN}
+        return {
+            "status": status,
+            "row_count": row_count,
+            "dedupe_key": dedupe_key,
+            "snapshot_ids": snapshot_ids,
+            "entity_count": entity_count,
+        }
+
     def _execute_interface_config(
         self,
         interface: dict[str, Any],
@@ -1119,10 +1193,6 @@ class IngestService:
                     for row in self._normalize_rows(result.data)
                 ):
                     raise Blocked("补采回包缺少目标交易日或日期错位")
-                if result.success:
-                    dedupe_key, row_count = self._store_payload(
-                        interface, target_date, provider=result.source or interface["provider_method"],
-                        params=params, result=result, repair_run_id=run_id)
             except Exception as exc:
                 message = str(exc) if isinstance(exc, Blocked) else "补采请求或存储异常"
                 result = DataResult(None, interface["provider_method"], error=message)
@@ -1137,64 +1207,36 @@ class IngestService:
         )
         if wrong_day:
             result = DataResult(None, provider, error="重试回包日期缺失或与业务日期不符")
-        if not result.success:
+        if result.success:
+            try:
+                outcome = self._persist_result(
+                    interface, target_date, run_id=run_id, started_at=started_at,
+                    params=params, result=result, provider=provider,
+                )
+            except Exception as exc:
+                # 不记录异常原文，避免回包字段进入日志和响应。校验和落库异常均不自动重试。
+                invalid = isinstance(exc, (ValueError, TypeError, OverflowError))
+                message = "原始回包或派生字段格式异常" if invalid else "原始回包或派生结果保存失败"
+                if self.repair_only and isinstance(exc, Blocked):
+                    message = str(exc)
+                result = DataResult(None, provider, error=message)
+                error_type, retryable = ("validation" if invalid else "storage"), 0
+        else:
             error_type, retryable = ("validation", 0) if wrong_day else self._classify_provider_error(result.error)
-            self._record_error(
-                run_id,
-                interface,
-                target_date,
-                error_type=error_type,
-                error_message=result.error,
-                context={"provider_method": interface["provider_method"]},
-                retryable=retryable,
-            )
-            self._finalize_run(
-                run_id,
-                provider=provider,
-                status="failed",
-                row_count=0,
-                notes=result.error,
-                started_at=started_at,
-            )
-            return self._enrich_run_record({
-                "run_id": run_id,
-                "interface_name": interface["interface_name"],
-                "provider": provider,
-                "stage": interface["stage"],
-                "biz_date": target_date,
-                "target_date": target_date,
-                "status": "failed",
-                "row_count": 0,
-                "params": params,
-                "error": result.error,
-            })
 
-        if not self.repair_only:
-            dedupe_key, row_count = self._store_payload(interface, target_date, provider=provider, params=params, result=result)
-        status = "success" if row_count > 0 else "empty"
-        notes = "provider execution complete"
-        snapshot_ids, entity_count = [], 0
-        try:
-            snapshot_ids = self._derive_snapshots(interface, target_date=target_date, result=result)
-            entity_count = self._derive_fact_entities(interface, target_date=target_date, result=result)
-        except Exception:
-            if not self.repair_only:
-                raise
-            status, notes = "partial", "原始回包已保存，派生结果未核验"
-        if interface["interface_name"] == "margin_detail":
-            detail = json.loads(result.note)
-            if detail["status"] == "partial":
-                status = "partial"
-            notes = f"逐证券披露状态={detail['status']}；交易所明细条数={detail['exchanges']}"
-        self._finalize_run(
-            run_id,
-            provider=provider,
-            status=status,
-            row_count=row_count,
-            notes=notes,
-            started_at=started_at,
-        )
-        if not batch_retry and not self.repair_only and status == "success" and max_error_id:
+        if not result.success:
+            with get_db(self.db_path) as conn:
+                finalized = self._finalize_run(
+                    conn, run_id, provider=provider, status="failed", row_count=0,
+                    notes=result.error, started_at=started_at,
+                )
+                if finalized:
+                    self._record_error(
+                        conn, run_id, interface, target_date, error_type=error_type, error_message=result.error,
+                        context={"provider_method": interface["provider_method"]}, retryable=retryable,
+                    )
+            outcome = {"status": "failed", "row_count": 0, "error": result.error if finalized else _INACTIVE_RUN}
+        elif not batch_retry and not self.repair_only and outcome["status"] == "success" and max_error_id:
             self._resolve_retryable_errors(
                 interface_name=interface["interface_name"], target_date=target_date,
                 stage=interface["stage"], max_error_id=max_error_id,
@@ -1206,10 +1248,6 @@ class IngestService:
             "stage": interface["stage"],
             "biz_date": target_date,
             "target_date": target_date,
-            "status": status,
-            "row_count": row_count,
             "params": params,
-            "dedupe_key": dedupe_key,
-            "snapshot_ids": snapshot_ids,
-            "entity_count": entity_count,
+            **outcome,
         })

@@ -169,6 +169,26 @@ def test_must_bind_ingest_to_current_batch(service, stamp):
     assert not service.registry.calls
 
 
+def test_projection_repair_keeps_raw_without_half_written_facts(service, monkeypatch):
+    monkeypatch.setattr(ops, "SAFE", {"limit_cpt_list"})
+    service.registry.rows = [{"trade_date": DAY, "name": "甲"}]
+    with get_db(service.db_path) as conn:
+        conn.execute("""CREATE TRIGGER fail BEFORE INSERT ON fact_entities
+                        BEGIN SELECT RAISE(ABORT, 'private-detail'); END""")
+    run = service.execute_interface("limit_cpt_list", DAY, input_by="test")["run"]
+    assert run["status"] == "partial" and run["row_count"] == 1
+    assert run["snapshot_ids"] == [] and run["entity_count"] == 0
+    assert not ops.verify_attempt(service.db_path, DAY, run)
+    with closing(get_readonly_connection(service.db_path)) as conn:
+        assert conn.execute("SELECT row_count FROM raw_interface_payloads").fetchone()[0] == 1
+        assert not conn.execute("SELECT 1 FROM market_fact_snapshots").fetchall()
+        assert not conn.execute("SELECT 1 FROM fact_entities").fetchall()
+        assert not conn.execute("SELECT 1 FROM ingest_runs WHERE status='running'").fetchall()
+    with pytest.raises(ops.Blocked):
+        service.execute_interface("limit_cpt_list", DAY, input_by="test")
+    assert len(service.registry.calls) == 1
+
+
 def test_derived_failure_retains_receipt_without_false_success(service, monkeypatch):
     import sqlite3
 

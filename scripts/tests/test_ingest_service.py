@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from db.connection import get_connection
+from db.connection import get_connection, get_db
 from db.migrate import migrate
 from providers.base import DataResult
 from services.ingest_service import IngestService
@@ -863,8 +863,9 @@ def test_reconcile_rechecks_running_identity_before_writing(tmp_path, monkeypatc
                 cls.fired = True
                 # 已取出候选行，但尚未 UPDATE。另一连接完成采集、清理或更新启动时间。
                 if race == "finished":
-                    service._finalize_run(key, provider="stub", status="success", row_count=5,
-                                          notes="finished", started_at=stamp)
+                    with get_db(service.db_path) as conn:
+                        service._finalize_run(conn, key, provider="stub", status="success", row_count=5,
+                                              notes="finished", started_at=stamp)
                 elif race == "second_cleanup":
                     assert service.reconcile_stale_runs()["reconciled_count"] == 1
                 else:
@@ -1128,20 +1129,21 @@ def test_store_payload_uses_params_in_dedupe_key(tmp_path):
         "enabled_by_default": False,
     }
 
-    first_key, _ = service._store_payload(
-        interface,
-        "2026-04-03",
-        provider="fake:share_float",
-        params={"ts_code": "300750.SZ", "ann_date": "20260401", "float_date": "20260410"},
-        result=DataResult(data=[{"ts_code": "300750.SZ", "float_date": "20260410"}], source="fake"),
-    )
-    second_key, _ = service._store_payload(
-        interface,
-        "2026-04-03",
-        provider="fake:share_float",
-        params={"ts_code": "300750.SZ", "ann_date": "20260402", "float_date": "20260411"},
-        result=DataResult(data=[{"ts_code": "300750.SZ", "float_date": "20260411"}], source="fake"),
-    )
+    with get_db(db_path) as conn:
+        first_key, _ = service._store_payload(
+            conn, interface,
+            "2026-04-03",
+            provider="fake:share_float",
+            params={"ts_code": "300750.SZ", "ann_date": "20260401", "float_date": "20260410"},
+            result=DataResult(data=[{"ts_code": "300750.SZ", "float_date": "20260410"}], source="fake"),
+        )
+        second_key, _ = service._store_payload(
+            conn, interface,
+            "2026-04-03",
+            provider="fake:share_float",
+            params={"ts_code": "300750.SZ", "ann_date": "20260402", "float_date": "20260411"},
+            result=DataResult(data=[{"ts_code": "300750.SZ", "float_date": "20260411"}], source="fake"),
+        )
 
     conn = get_connection(db_path)
     rows = conn.execute(
@@ -1167,10 +1169,11 @@ def _store_then_empty(tmp_path, interface):
     migrate(conn)
     conn.close()
     service = IngestService(str(db_path))
-    service._store_payload(interface, "2026-06-12", provider="t", params={},
-                           result=DataResult(data=[{"x": 1}], source="t"))
-    service._store_payload(interface, "2026-06-12", provider="t", params={},
-                           result=DataResult(data=[], source="t"))
+    with get_db(db_path) as conn:
+        service._store_payload(conn, interface, "2026-06-12", provider="t", params={},
+                               result=DataResult(data=[{"x": 1}], source="t"))
+        service._store_payload(conn, interface, "2026-06-12", provider="t", params={},
+                               result=DataResult(data=[], source="t"))
     conn = get_connection(db_path)
     row = conn.execute(
         "SELECT row_count, status FROM raw_interface_payloads WHERE interface_name = ?",
@@ -1334,6 +1337,154 @@ def test_regulatory_empty_rerun_keeps_raw_but_records_latest_empty_run(tmp_path)
     assert source_meta["query"]["effective_trading_date"] == "2026-07-24"
 
 
+@pytest.mark.parametrize("name, snapshots, entities", [
+    ("limit_cpt_list", 1, 1), ("block_trade", 0, 1), ("daily_info", 1, 0),
+    ("top_inst", 1, 1), ("moneyflow_ind_ths", 1, 1), ("margin", 1, 0),
+])
+def test_projection_empty_rerun_only_removes_owned_facts(tmp_path, name, snapshots, entities):
+    from ingest.registry import get_interface
+
+    day, other_day = "2026-04-10", "2026-04-09"
+    other = "moneyflow_ind_dc"
+    method = get_interface(name)["provider_method"]
+    row = {"code": "A", "name": "甲", "net_amount": 1}
+    results = {method: DataResult(row if name == "margin" else [row], "stub"),
+               get_interface(other)["provider_method"]: DataResult([row], "stub")}
+    service = IngestService(str(tmp_path / "test.db"), registry=_FakeRegistry(_FakeProvider(set(results), results)))
+    for item, date in [(name, day), (name, other_day), (other, day)]:
+        run = service.execute_interface(item, date, input_by="test")["run"]
+        if item == name:
+            assert (len(run["snapshot_ids"]), run["entity_count"]) == (snapshots, entities)
+
+    results[method] = DataResult([], "stub")
+    for _ in range(2):
+        assert service.execute_interface(name, day, input_by="test")["status"] == "empty"
+    with get_connection(service.db_path) as conn:
+        assert conn.execute("SELECT row_count FROM raw_interface_payloads WHERE biz_date=? AND interface_name=?",
+                            (day, name)).fetchone()[0] == 0
+        assert [r[0] for r in conn.execute("SELECT subject_code FROM market_fact_snapshots WHERE biz_date=?",
+                                            (day,))] == ["DC"]
+        assert [r[0] for r in conn.execute("SELECT interface_name FROM fact_entities WHERE biz_date=?",
+                                            (day,))] == [other]
+        assert conn.execute("SELECT count(*) FROM market_fact_snapshots WHERE biz_date=?", (other_day,)).fetchone()[0] == snapshots
+        assert conn.execute("SELECT count(*) FROM fact_entities WHERE biz_date=?", (other_day,)).fetchone()[0] == entities
+
+
+@pytest.mark.parametrize("case", ["unnamed", "protected", "shared", "provider_failure"])
+def test_projection_replacement_respects_ownership_and_retained_payload(tmp_path, monkeypatch, case):
+    from ingest.registry import get_interface
+
+    name, day = "limit_cpt_list", "2026-04-10"
+    method = get_interface(name)["provider_method"]
+    results = {method: DataResult([{"name": "甲"}], "stub")}
+    service = IngestService(str(tmp_path / "test.db"), registry=_FakeRegistry(_FakeProvider({method}, results)))
+    service.execute_interface(name, day, input_by="test")
+    if case == "protected":
+        monkeypatch.setitem(get_interface(name), "preserve_nonempty_on_empty", True)
+    if case == "shared":
+        with get_connection(service.db_path) as conn:
+            conn.execute("UPDATE market_fact_snapshots SET source_interfaces_json=?", (json.dumps([name, "other"]),))
+    results[method] = DataResult([{"rank": 2}] if case == "unnamed" else [], "stub",
+                                 error="timeout" if case == "provider_failure" else "")
+    result = service.execute_interface(name, day, input_by="test")
+    assert result["status"] == {"unnamed": "success", "provider_failure": "failed"}.get(case, "empty")
+    retained = case in ("protected", "provider_failure")
+    with get_connection(service.db_path) as conn:
+        raw = json.loads(conn.execute("SELECT payload_json FROM raw_interface_payloads").fetchone()[0])["rows"]
+        snapshot = json.loads(conn.execute("SELECT facts_json FROM market_fact_snapshots").fetchone()[0])
+        assert snapshot["top_sectors"] == ([{"rank": 2}] if case == "unnamed" else [{"name": "甲"}])
+        assert raw == ([] if case == "shared" else snapshot["top_sectors"])
+        assert [r[0] for r in conn.execute("SELECT entity_name FROM fact_entities")] == (["甲"] if retained else [])
+
+
+@pytest.mark.parametrize("late", ["empty", "rows", "failure", "restarted"])
+def test_projection_late_callback_cannot_overwrite_reconciled_run(tmp_path, monkeypatch, late):
+    name, method, day = "limit_cpt_list", "get_limit_cpt_list", "2026-04-10"
+    rows = [{"name": "甲"}]
+    registry = _FakeRegistry(_FakeProvider({method}, {method: DataResult(rows, "stub")}))
+    service = IngestService(str(tmp_path / "test.db"), registry=registry)
+    service.execute_interface(name, day, input_by="test")
+
+    def late_return(*args):
+        if late == "restarted":
+            with get_connection(service.db_path) as conn:
+                conn.execute("UPDATE ingest_runs SET started_at='2026-04-11T12:00:00' WHERE status='running'")
+        else:
+            assert service.reconcile_stale_runs(stale_minutes=0)["reconciled_count"] == 1
+        if late == "failure":
+            return DataResult(None, "stub", error="timeout")
+        return DataResult([{"name": "乙"}] if late == "rows" else [], "stub")
+
+    monkeypatch.setattr(registry, "call", late_return)
+    run = service.execute_interface(name, day, input_by="test")["run"]
+    assert run["status"] == "failed" and run["row_count"] == 0
+    with get_connection(service.db_path) as conn:
+        assert json.loads(conn.execute("SELECT payload_json FROM raw_interface_payloads").fetchone()[0])["rows"] == rows
+        assert json.loads(conn.execute("SELECT facts_json FROM market_fact_snapshots").fetchone()[0])["top_sectors"] == rows
+        assert [r[0] for r in conn.execute("SELECT entity_name FROM fact_entities")] == ["甲"]
+        saved = conn.execute("SELECT * FROM ingest_runs WHERE run_id=?", (run["run_id"],)).fetchone()
+        if late == "restarted":
+            assert saved["status"] == "running" and not saved["finished_at"]
+            assert not conn.execute("SELECT 1 FROM ingest_errors").fetchall()
+        else:
+            assert saved["status"] == "failed" and "reconciled" in saved["notes"]
+            assert [r[0] for r in conn.execute("SELECT error_message FROM ingest_errors")] == [saved["notes"]]
+
+
+@pytest.mark.parametrize("bad", [None, {}, [{}], ["unexpected"], [{"name": "乙"}, None]])
+@pytest.mark.parametrize("name", ["limit_cpt_list", "block_trade", "margin"])
+def test_projection_malformed_rows_cannot_clear_previous_success(tmp_path, name, bad):
+    from ingest.registry import get_interface
+
+    method = get_interface(name)["provider_method"]
+    day = "2026-04-10"
+    row = {"code": "A", "name": "甲", "trade_date": day}
+    results = {method: DataResult(row if name == "margin" else [row], "stub")}
+    service = IngestService(str(tmp_path / "test.db"), registry=_FakeRegistry(_FakeProvider({method}, results)))
+    assert service.execute_interface(name, day, input_by="test")["status"] == "success"
+    results[method] = DataResult(bad, "stub")
+    assert service.execute_interface(name, day, input_by="test")["status"] == "failed"
+    error, = service.inspect(day)["errors"]
+    assert error["error_type"] == "validation" and not error["retryable"]
+    with get_connection(service.db_path) as conn:
+        assert json.loads(conn.execute("SELECT payload_json FROM raw_interface_payloads").fetchone()[0])["rows"] == [row]
+        assert conn.execute("SELECT count(*) FROM market_fact_snapshots").fetchone()[0] == (name != "block_trade")
+        assert conn.execute("SELECT count(*) FROM fact_entities").fetchone()[0] == (name != "margin")
+
+
+@pytest.mark.parametrize("failure", ["conversion", "entity_insert", "finalize"])
+def test_projection_failure_rolls_back_entire_replacement_and_closes_run(tmp_path, failure):
+    name, method, day = "top_inst", "get_dragon_tiger", "2026-04-10"
+    row = {"code": "A", "name": "甲", "trade_date": day, "net_amount": 1}
+    results = {method: DataResult([row], "stub")}
+    service = IngestService(str(tmp_path / "test.db"), registry=_FakeRegistry(_FakeProvider({method}, results)))
+    assert service.execute_interface(name, day, input_by="test")["status"] == "success"
+    results[method] = DataResult(None, "stub", error="timeout")
+    service.execute_interface(name, day, input_by="test")
+    with get_connection(service.db_path) as conn:
+        if failure == "entity_insert":
+            conn.execute("""CREATE TRIGGER fail BEFORE INSERT ON fact_entities
+                            BEGIN SELECT RAISE(ABORT, 'private-detail'); END""")
+        if failure == "finalize":
+            conn.execute("""CREATE TRIGGER fail BEFORE UPDATE ON ingest_runs WHEN NEW.status='success'
+                            BEGIN SELECT RAISE(ABORT, 'private-detail'); END""")
+    new = dict(row, name="乙", net_amount="private-detail" if failure == "conversion" else 2)
+    results[method] = DataResult([new], "stub")
+    result = service.retry_unresolved_groups(input_by="test")
+    run, = result["runs"]
+    assert run["status"] == "failed" and run["row_count"] == result["resolved_errors"] == 0
+    assert service.retry_summary()["retryable_count"] == 1
+    assert "private-detail" not in str((run, service.inspect(day)))
+    with get_connection(service.db_path) as conn:
+        assert json.loads(conn.execute("SELECT payload_json FROM raw_interface_payloads").fetchone()[0])["rows"] == [row]
+        facts = json.loads(conn.execute("SELECT facts_json FROM market_fact_snapshots").fetchone()[0])
+        assert facts["top_positive_stocks"][0]["name"] == "甲"
+        assert [r[0] for r in conn.execute("SELECT entity_name FROM fact_entities")] == ["甲"]
+        assert not conn.execute("SELECT 1 FROM ingest_runs WHERE status='running' OR finished_at IS NULL").fetchall()
+        error = conn.execute("SELECT error_type, retryable FROM ingest_errors WHERE run_id=?", (run["run_id"],)).fetchone()
+        assert tuple(error) == ("validation" if failure == "conversion" else "storage", 0)
+
+
 def test_limit_cpt_list_run_creates_sector_snapshot_and_entities(tmp_path):
     db_path = tmp_path / "test.db"
     registry = _FakeRegistry(
@@ -1439,7 +1590,9 @@ def test_snapshot_only_writes_supported_nonempty_facts(name, data, expected, mon
     service = IngestService()
     save = Mock(return_value="id")
     monkeypatch.setattr(service, "_upsert_market_fact_snapshot", save)
-    ids = service._derive_snapshots({"interface_name": name}, target_date="2026-04-03", result=DataResult(data, "mock"))
+    ids = service._derive_snapshots(
+        Mock(), {"interface_name": name}, target_date="2026-04-03", result=DataResult(data, "mock"),
+    )
     if expected is None:
         save.assert_not_called()
         assert ids == []
