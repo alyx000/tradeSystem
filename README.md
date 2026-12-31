@@ -238,6 +238,7 @@ API 路由完整清单见 [Skills 依赖索引](.agents/skills/INDEX.md#api-端�
 - **基础环境**：复制 `scripts/.env.example` 为 `scripts/.env`，填入 `TUSHARE_TOKEN` 与推送凭据。采集阶段自动临时清除 `HTTP_PROXY`/`HTTPS_PROXY` 避免 Tushare 误走代理（必须走代理时设 `TRADESYSTEM_USE_HTTP_PROXY=1`）。
 - **LLM 配置**：默认走 Antigravity CLI（`ANTIGRAVITY_BIN`、`LLM_TIMEOUT_SECONDS`、`LLM_MODEL`）；纯文本分析也支持 OpenAI 官方 API（`LLM_PROVIDER=openai`、`OPENAI_API_KEY`、`LLM_MODEL`，详见 [OpenAI API 接入](docs/openai-api.md)）。
 - **多渠道推送**：钉钉使用 `DINGTALK_WEBHOOK_TOKEN` / `DINGTALK_WEBHOOK_SECRET`；亦支持 Discord、企业微信并行配置（`scripts/config.yaml` 中 `push.*` 段，凭据写入 `scripts/.env`）。
+- 钉钉和企业微信仅凭 HTTP 200 和整数 `errcode=0` 确认推送成功。
 
 ## 同花顺自选
 

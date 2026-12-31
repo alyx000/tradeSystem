@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import logging
 import requests
-from .base import MessagePusher
+from .base import MessagePusher, webhook_error
 
 logger = logging.getLogger(__name__)
 
@@ -26,38 +26,25 @@ class WechatPusher(MessagePusher):
             logger.warning("企业微信: 未配置 webhook")
         return self.enabled
 
+    def _post(self, payload: dict) -> bool:
+        try:
+            resp = requests.post(self.webhook_url, json=payload, timeout=10)
+            error = webhook_error(resp)
+            if error is not None:
+                logger.error("企业微信发送失败，%s", error)
+                return False
+            return True
+        except Exception as exc:
+            logger.error("企业微信发送异常，%s", type(exc).__name__)
+            return False
+
     def send_text(self, text: str, channel: str = "default") -> bool:
         if not self.enabled:
             return False
-        try:
-            resp = requests.post(
-                self.webhook_url,
-                json={
-                    "msgtype": "text",
-                    "text": {"content": text[:4096]},
-                },
-                timeout=10,
-            )
-            return resp.status_code == 200
-        except Exception as e:
-            logger.error(f"企业微信发送异常: {e}")
-            return False
+        return self._post({"msgtype": "text", "text": {"content": text[:4096]}})
 
     def send_markdown(self, title: str, content: str, channel: str = "default") -> bool:
         if not self.enabled:
             return False
-        try:
-            # 企业微信 markdown 格式
-            md_content = f"## {title}\n\n{content}"
-            resp = requests.post(
-                self.webhook_url,
-                json={
-                    "msgtype": "markdown",
-                    "markdown": {"content": md_content[:4096]},
-                },
-                timeout=10,
-            )
-            return resp.status_code == 200
-        except Exception as e:
-            logger.error(f"企业微信发送异常: {e}")
-            return False
+        md_content = f"## {title}\n\n{content}"
+        return self._post({"msgtype": "markdown", "markdown": {"content": md_content[:4096]}})

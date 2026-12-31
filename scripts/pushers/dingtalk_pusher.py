@@ -8,23 +8,15 @@ import hashlib
 import hmac
 import logging
 import os
-import re
 import time
 import urllib.parse
 
 import requests
 
-from .base import MessagePusher
+from .base import MessagePusher, webhook_error
 from utils import schedule_meter
 
 logger = logging.getLogger(__name__)
-
-_CREDENTIAL_RE = re.compile(r"(access_token|sign)=[^&\s'\"]+", re.IGNORECASE)
-
-
-def _redact(text: str) -> str:
-    """脱敏 access_token / sign 查询参数，防止异常日志泄漏凭据。"""
-    return _CREDENTIAL_RE.sub(r"\1=<redacted>", text)
 
 
 class DingTalkPusher(MessagePusher):
@@ -62,27 +54,18 @@ class DingTalkPusher(MessagePusher):
 
     def _post(self, url: str, payload: dict) -> bool:
         try:
-            sess = requests.Session()
-            sess.trust_env = self.trust_env
-            schedule_meter.count("ding_attempt")
-            resp = sess.post(url, json=payload, timeout=10)
-            if resp.status_code != 200:
-                logger.error(
-                    f"DingTalk 发送失败: {resp.status_code} {getattr(resp, 'text', '')}"
-                )
+            with requests.Session() as sess:
+                sess.trust_env = self.trust_env
+                schedule_meter.count("ding_attempt")
+                resp = sess.post(url, json=payload, timeout=10)
+            error = webhook_error(resp)
+            if error is not None:
+                logger.error("DingTalk 发送失败，%s", error)
                 return False
-            data = resp.json()
-            if data.get("errcode") != 0:
-                logger.error(
-                    f"DingTalk 发送失败: {data.get('errcode')} {data.get('errmsg', '')}"
-                )
-                return False
-            if type(data.get("errcode")) is int and type(resp.status_code) is int:
-                schedule_meter.count("ding_ack")
+            schedule_meter.count("ding_ack")
             return True
-        except Exception as e:
-            # 脱敏：requests 异常 message 常含完整 URL（带 access_token / sign）
-            logger.error("DingTalk 发送异常: %s: %s", type(e).__name__, _redact(str(e)))
+        except Exception as exc:
+            logger.error("DingTalk 发送异常，%s", type(exc).__name__)
             return False
 
     def send_markdown(self, title: str, content: str, channel: str = "default") -> bool:

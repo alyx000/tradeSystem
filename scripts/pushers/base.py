@@ -7,6 +7,21 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 
+def webhook_error(response) -> str | None:
+    """钉钉和企业微信需要平台确认。返回可安全记录的错误摘要，避免写入响应原文。"""
+    status = response.status_code
+    if type(status) is not int:
+        return "HTTP 状态码无效"
+    if status != 200:
+        return f"HTTP {status}"
+    data = response.json()
+    code = data.get("errcode") if isinstance(data, dict) else None
+    # Python 中 False、0.0 与 0 相等，不能视为整数成功码。
+    if type(code) is not int:
+        return "平台错误码缺失或类型无效"
+    return None if code == 0 else f"平台错误码 {code}"
+
+
 class MessagePusher(ABC):
     """消息推送基类"""
 
