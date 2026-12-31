@@ -39,6 +39,8 @@ class DiscordPusher(MessagePusher):
         try:
             # 如果内容过长，分段发送
             chunks = self._split(content, MAX_LENGTH)
+            if not chunks:
+                return False
             for chunk in chunks:
                 resp = requests.post(
                     webhook_url,
@@ -54,20 +56,35 @@ class DiscordPusher(MessagePusher):
             return False
 
     def _split(self, text: str, max_len: int) -> list[str]:
-        """按行分割长文本"""
-        if len(text) <= max_len:
-            return [text]
+        """优先整行分段，超长行按字符拆开。补充平面字符按两个长度单位预留。"""
         chunks = []
-        current = ""
-        for line in text.split("\n"):
-            if len(current) + len(line) + 1 > max_len:
-                if current:
-                    chunks.append(current)
-                current = line
-            else:
-                current = current + "\n" + line if current else line
-        if current:
-            chunks.append(current)
+        current = []
+        used = 0
+
+        def flush():
+            nonlocal used
+            part = "".join(current)
+            # 恰好满段后只剩换行时，不追加一条空白消息。
+            if part.strip():
+                chunks.append(part)
+            current.clear()
+            used = 0
+
+        for line in text.splitlines(keepends=True):
+            size = len(line.encode("utf-16-le")) // 2
+            if size <= max_len < used + size and "".join(current).strip():
+                flush()
+            if used + size <= max_len:
+                current.append(line)
+                used += size
+                continue
+            for char in line:
+                width = 2 if ord(char) > 0xFFFF else 1
+                if used + width > max_len:
+                    flush()
+                current.append(char)
+                used += width
+        flush()
         return chunks
 
     def send_text(self, text: str, channel: str = "default") -> bool:
