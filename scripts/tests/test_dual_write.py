@@ -210,6 +210,81 @@ class TestSyncDailyMarket:
         assert row["premium_first_open"] is None
 
 
+class TestArchiveDate:
+    day = "2026-04-01"
+    other = "2026-04-02"
+
+    @pytest.mark.parametrize("bad", [
+        {"date": other},
+        {"date": other, "raw_data": {"date": day}},
+        {"date": day, "raw_data": {"date": other}},
+        {"raw_data": {"date": other}},
+        {"date": None},
+        {"date": day, "raw_data": {"date": None}},
+        {"date": day, "raw_data": []},
+    ])
+    def test_invalid_snapshot_never_replaces_verified_market(self, db_path, tmp_path, monkeypatch, bad):
+        pending = tmp_path / "pending.json"
+        monkeypatch.setattr("db.dual_write.PENDING_WRITES_PATH", pending)
+        assert sync_daily_market_to_db(self.day, {"date": self.day, "total_amount": 0}, db_path)
+        with pytest.raises(ValueError):
+            sync_daily_market_to_db(self.day, {**bad, "total_amount": 99}, db_path)
+        with get_db(db_path) as conn:
+            assert Q.get_daily_market(conn, self.day)["total_amount"] == 0
+        assert not pending.exists()
+
+    @pytest.mark.parametrize("source", ["archive", "pending", "serialized"])
+    def test_invalid_retry_preserves_pending_and_previous_value(self, db_path, tmp_path, monkeypatch, source):
+        pending = tmp_path / "pending.json"
+        monkeypatch.setattr("db.dual_write.PENDING_WRITES_PATH", pending)
+        assert sync_daily_market_to_db(self.day, {"total_amount": 1}, db_path)
+        bad = {"date": self.day, "raw_data": {"date": self.other, "total_amount": 2}}
+        row = {"date": self.day, "total_amount": 2}
+        if source == "archive":
+            path = tmp_path / "daily" / self.day / "post-market.yaml"
+            path.parent.mkdir(parents=True)
+            path.write_text(yaml.safe_dump(bad))
+        else:
+            row["raw_data"] = bad if source == "pending" else json.dumps(bad)
+        record_pending("daily_market", row, "fixture")
+        record_pending("daily_market", {"date": self.other, "total_amount": 3}, "fixture")
+        assert retry_pending(db_path) == (1, 1)
+        remaining, = json.loads(pending.read_text())
+        assert remaining["data"] == row and "日期" in remaining["error"]
+        with get_db(db_path) as conn:
+            assert Q.get_daily_market(conn, self.day)["total_amount"] == 1
+            assert Q.get_daily_market(conn, self.other)["total_amount"] == 3
+
+    @pytest.mark.parametrize("bad_day", ["2026-02-30", "20260401", ""])
+    def test_invalid_target_cannot_become_retry_path(self, db_path, tmp_path, monkeypatch, bad_day):
+        pending = tmp_path / "pending.json"
+        monkeypatch.setattr("db.dual_write.PENDING_WRITES_PATH", pending)
+        record_pending("daily_market", {"date": bad_day, "total_amount": 3}, "fixture")
+        assert retry_pending(db_path) == (0, 1)
+        with get_db(db_path) as conn:
+            assert not conn.execute("SELECT 1 FROM daily_market").fetchall()
+        assert "日期" in json.loads(pending.read_text())[0]["error"]
+
+    def test_mismatched_quotes_do_not_update_holdings(self, db_path):
+        with get_db(db_path) as conn:
+            hid = Q.upsert_holding(conn, stock_code="000001.SZ", stock_name="样本", entry_price=10, status="active")
+            Q.update_holding(conn, hid, current_price=11)
+        bad = {"date": self.day, "raw_data": {"date": self.other},
+               "holdings_data": [{"code": "000001", "close": 20}]}
+        with pytest.raises(ValueError):
+            sync_holdings_quotes_from_post_market(self.day, bad, db_path)
+        with get_db(db_path) as conn:
+            assert conn.execute("SELECT current_price FROM holdings WHERE id=?", (hid,)).fetchone()[0] == 11
+
+    def test_feedback_observation_date_is_independent(self, db_path):
+        data = {"date": self.day, "raw_data": {"date": self.day, "total_amount": 0},
+                "premium_backfill": {"prev_date": self.day, "trade_date": self.other}}
+        assert sync_daily_market_to_db(self.day, data, db_path)
+        with get_db(db_path) as conn:
+            row = Q.get_daily_market(conn, self.day)
+            assert row["total_amount"] == 0 and json.loads(row["raw_data"]) == data
+
+
 class TestPendingWrites:
     def test_db_failure_writes_pending(self, tmp_path, sample_yaml_data, monkeypatch):
         pending_path = tmp_path / "pending_writes.json"

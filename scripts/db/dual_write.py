@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import closing, nullcontext
+from datetime import date
 from pathlib import Path
 
 from .connection import get_db, get_readonly_connection
@@ -35,6 +36,28 @@ def record_pending(table: str, data: dict, error: str) -> None:
     logger.warning("Recorded pending write for %s: %s", table, error)
 
 
+def _check_market_day(day: str) -> None:
+    try:
+        if date.fromisoformat(day).isoformat() == day:
+            return
+    except (TypeError, ValueError):
+        pass
+    raise ValueError("盘后行情目标日期无效")
+
+
+def _check_market_envelope(day: str, envelope: dict) -> None:
+    """兼容无日期的旧版扁平数据，仅核对盘后信封与采集层，不约束次日反馈日期。"""
+    _check_market_day(day)
+    if not isinstance(envelope, dict) or not envelope:
+        raise ValueError("盘后行情归档为空或格式错误")
+    source = envelope.get("raw_data", envelope)
+    if not isinstance(source, dict) or not source:
+        raise ValueError("盘后行情采集层为空或格式错误")
+    for layer in (envelope, source):
+        if "date" in layer and layer["date"] != day:
+            raise ValueError("盘后行情归档日期与目标日期不符")
+
+
 def retry_pending(db_path: str | Path | None = None, *, daily_dir: Path | None = None) -> tuple[int, int]:
     """重试 pending_writes 中的失败记录。返回 (成功数, 失败数)。"""
     from services.post_feedback import retry_feedback
@@ -55,15 +78,20 @@ def retry_pending(db_path: str | Path | None = None, *, daily_dir: Path | None =
         table = item["table"]
         data = item["data"]
         try:
-            path = feedback_dir / data["date"] / "post-market.yaml" if table == "daily_market" else None
+            path = None
+            if table == "daily_market":
+                _check_market_day(data.get("date"))
+                path = feedback_dir / data["date"] / "post-market.yaml"
             lock = archive_lock(path) if path and path.is_file() else nullcontext()
             with lock, get_db(db_path) as conn:
                 if table == "daily_market":
                     if path.is_file():
                         archive = read_archive(path)
-                        if archive.get("date", data["date"]) != data["date"]:
-                            raise ValueError(f"{data['date']} 重试时发现归档日期错位")
+                        _check_market_envelope(data["date"], archive)
                         data = _extract_market_row(data["date"], archive)
+                    elif "raw_data" in data:
+                        # 没有归档文件时重用待写行，其 raw_data 存的是完整信封。
+                        _check_market_envelope(data["date"], parse_post_market_envelope(data["raw_data"]))
                     _upsert_market_row(conn, data)
                 elif table == "teacher_notes":
                     teacher_name = data.get("teacher_name", "unknown")
@@ -122,7 +150,8 @@ def _upsert_market_row(conn, row):
 
 def sync_daily_market_to_db(date_str: str, yaml_data: dict,
                             db_path: str | Path | None = None) -> bool:
-    """将盘后行情 YAML 数据同步写入 DB。返回是否成功。"""
+    """日期或结构错误直接拒绝。数据库写入失败才进入待重试队列。"""
+    _check_market_envelope(date_str, yaml_data)
     row = _extract_market_row(date_str, yaml_data)
     try:
         with get_db(db_path) as conn:
@@ -205,6 +234,7 @@ def sync_holdings_quotes_from_post_market(
 
     if not quotes:
         return 0
+    _check_market_envelope(date_str, envelope)
 
     from . import queries as Q
 
