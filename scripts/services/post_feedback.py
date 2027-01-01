@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import yaml
 
 from db.connection import get_db
+from db.dual_write import _check_market_envelope
 from utils.post_archive import archive_lock, atomic_text, atomic_write_archive, read_archive
 from utils.trade_date import verified_previous_session
 
@@ -22,6 +23,8 @@ _PENDING = ".post-market-feedback.pending.json"
 
 
 def source_digest(envelope):
+    # 校验日期但不改变已有反馈意图的摘要算法。
+    _check_market_envelope(envelope.get("date"), envelope)
     raw = envelope.get("raw_data")
     if not isinstance(raw, dict):
         raise ValueError("盘后归档缺少原始行情")
@@ -36,6 +39,7 @@ def _observation_day(conn, envelope, source):
         return None
     outcome = premium.get("trade_date")
     try:
+        _check_market_envelope(source, envelope)
         if date.fromisoformat(outcome).isoformat() != outcome or verified_previous_session(conn, outcome) != source:
             return None
     except (TypeError, ValueError, sqlite3.Error):
@@ -164,6 +168,8 @@ def _publish_locked(path, intent, db_path):
 
 
 def publish_feedback(path, original, updates, db_path=None):
+    if original.get("date") != path.parent.name:
+        raise ValueError("反馈源归档日期与目标日期不符")
     intent = {"source_sha256": source_digest(original), "blocks": updates}
     with archive_lock(path):
         pending = path.with_name(_PENDING)
@@ -207,7 +213,7 @@ def feedback_view(conn, source, envelope, path, *, as_of=None):
         try:
             archived = read_archive(path)
             archived_blocks, archived_day = checked_blocks(conn, archived, source)
-            if (archived_day and (not outcome or outcome == archived_day)
+            if (out.get("date") == source and archived_day and (not outcome or outcome == archived_day)
                     and archived_day <= cutoff and source_digest(archived) == source_digest(out)):
                 outcome = archived_day
                 known = {**archived_blocks, **known}

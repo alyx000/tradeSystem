@@ -55,6 +55,41 @@ def test_dual_write_and_repeat_preserve_unrelated_fields(archive):
     assert not reconcile_daily_market(db, path.parent.parent)
 
 
+@pytest.mark.parametrize("side", ["archive", "database"])
+def test_misaligned_source_preserves_feedback_intent(archive, monkeypatch, side):
+    _, db, path, original = archive
+    pending = path.with_name(feedback._PENDING)
+    intent = {"source_sha256": feedback.source_digest(original), "blocks": blocks()}
+    pending.write_text(json.dumps(intent))
+    changed = {**original, "raw_data": {**original["raw_data"], "date": OUTCOME}}
+    if side == "archive":
+        atomic_write_archive(path, changed)
+    with get_db(db) as conn:
+        if side == "database":
+            conn.execute("UPDATE daily_market SET raw_data=? WHERE date=?", (json.dumps(changed), SOURCE))
+        before_db = Q.get_daily_market(conn, SOURCE)
+    before_file = path.read_bytes()
+    monkeypatch.setattr("db.dual_write.PENDING_WRITES_PATH", path.parent / "test-pending.json")
+    assert retry_pending(db, daily_dir=path.parent.parent) == (0, 1)
+    assert json.loads(pending.read_text()) == intent
+    assert path.read_bytes() == before_file
+    with get_db(db) as conn:
+        assert Q.get_daily_market(conn, SOURCE) == before_db
+
+
+@pytest.mark.parametrize("outer, inner", [(OUTCOME, OUTCOME), (SOURCE, OUTCOME)])
+def test_misaligned_source_cannot_publish_or_expose_feedback(archive, outer, inner):
+    _, db, path, original = archive
+    bad = {**original, "date": outer, "raw_data": {**original["raw_data"], "date": inner}}
+    with pytest.raises(ValueError):
+        feedback.publish_feedback(path, bad, blocks(), db)
+    assert read_archive(path) == original
+    with get_db(db) as conn:
+        view = feedback.feedback_view(conn, SOURCE, {**bad, **blocks()}, path, as_of=OUTCOME)
+        assert "premium_backfill" not in view and "t1_feedback_dates" not in view
+        assert "premium_backfill" not in json.loads(Q.get_daily_market(conn, SOURCE)["raw_data"])
+
+
 def test_atomic_failure_replay_without_provider(archive, monkeypatch):
     _, db, path, original = archive
     def interrupted(*args):
