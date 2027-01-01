@@ -352,6 +352,130 @@ class TestReconcile:
         assert len(diffs) == 1
         assert diffs[0]["issue"] == "missing_in_db"
 
+    @pytest.mark.parametrize("file_value,raw_value,column", [
+        (None, 0, 0), (0, None, None), (0, 0, None), (0, None, 0), (0, 2, 0),
+    ])
+    def test_reconcile_zero_and_missing(self, db_path, tmp_path, file_value, raw_value, column):
+        day = "2026-04-01"
+        path = tmp_path / "daily" / day / "post-market.yaml"
+        path.parent.mkdir(parents=True)
+
+        def envelope(value):
+            data = {"date": day}
+            if value is not None:
+                data["total_amount"] = value
+            return {"date": day, "raw_data": data}
+
+        path.write_text(yaml.safe_dump(envelope(file_value)), encoding="utf-8")
+        with get_db(db_path) as conn:
+            Q.upsert_daily_market(conn, {"date": day, "total_amount": column, "raw_data": envelope(raw_value)})
+        diffs = reconcile_daily_market(db_path, path.parent.parent)
+        assert diffs == [{"date": day, "field": "total_amount", "yaml": file_value,
+                          "db": column, "db_raw": raw_value}]
+
+    @pytest.mark.parametrize("side", ["yaml", "db"])
+    @pytest.mark.parametrize("broken", [
+        {"date": "2026-04-02", "raw_data": {"total_amount": 1}},
+        {"date": "2026-04-01", "raw_data": {"date": "2026-04-02", "total_amount": 1}},
+        {"raw_data": []}, {"total_amount": {"private": 1}}, None,
+    ])
+    def test_reconcile_bad_archive_and_continue(self, db_path, tmp_path, side, broken):
+        day = "2026-04-01"
+        root = tmp_path / "daily"
+        path = root / day / "post-market.yaml"
+        path.parent.mkdir(parents=True)
+        valid = {"date": day, "total_amount": 1}
+        assert sync_daily_market_to_db(day, valid, db_path)
+        path.write_text(yaml.safe_dump(valid), encoding="utf-8")
+        if side == "yaml":
+            path.write_text("raw_data: [" if broken is None else yaml.safe_dump(broken), encoding="utf-8")
+        else:
+            with get_db(db_path) as conn:
+                conn.execute("UPDATE daily_market SET raw_data=? WHERE date=?",
+                             ("{" if broken is None else json.dumps(broken), day))
+        later = root / "2026-04-02" / "post-market.yaml"
+        later.parent.mkdir()
+        later.write_text("total_amount: 0\n", encoding="utf-8")
+        files = [db_path, path, later]
+        before = [(f.read_bytes(), f.stat().st_mtime_ns) for f in files]
+        assert reconcile_daily_market(db_path, root) == [
+            {"date": day, "issue": "invalid_yaml" if side == "yaml" else "invalid_db_envelope"},
+            {"date": "2026-04-02", "issue": "missing_in_db"},
+        ]
+        assert before == [(f.read_bytes(), f.stat().st_mtime_ns) for f in files]
+
+    def test_reconcile_db_only_day_and_empty_input(self, db_path, tmp_path):
+        root = tmp_path / "daily"
+        assert reconcile_daily_market(db_path, root) == [{"issue": "no_records"}]
+        assert sync_daily_market_to_db("2026-04-01", {"total_amount": 0}, db_path)
+        assert reconcile_daily_market(db_path, root) == [{"date": "2026-04-01", "issue": "missing_in_yaml"}]
+        assert not root.exists()
+        root.mkdir()
+        assert reconcile_daily_market(db_path, root) == [{"date": "2026-04-01", "issue": "missing_in_yaml"}]
+
+    def test_reconcile_legacy_zero_and_independent_column(self, db_path, tmp_path):
+        day = "2026-04-01"
+        path = tmp_path / "daily" / day / "post-market.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text("total_volume: 0\n", encoding="utf-8")
+        with get_db(db_path) as conn:
+            Q.upsert_daily_market(conn, {"date": day, "total_amount": 0, "limit_up_count": 5,
+                                         "raw_data": {"total_amount": 0}})
+        assert reconcile_daily_market(db_path, path.parent.parent) == []
+
+    def test_reconcile_cli_reports_invalid_values_without_printing_them(self, db_path, tmp_path, monkeypatch, capsys):
+        from db import cli
+
+        root = tmp_path / "daily"
+        monkeypatch.setattr(cli, "reconcile_daily_market", lambda: reconcile_daily_market(db_path, root))
+        cli._cmd_reconcile()
+        assert "no_records" in capsys.readouterr().out
+        day = "2026-04-01"
+        path = root / day / "post-market.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text("total_amount: 0\n", encoding="utf-8")
+        assert sync_daily_market_to_db(day, {"total_amount": 0}, db_path)
+        cli._cmd_reconcile()
+        assert "数据一致" in capsys.readouterr().out
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE daily_market SET total_amount='unexpected text' WHERE date=?", (day,))
+        cli._cmd_reconcile()
+        output = capsys.readouterr().out
+        assert "invalid_db_value" in output and "unexpected text" not in output
+
+    def test_reconcile_invalid_day_and_non_file(self, db_path, tmp_path):
+        root = tmp_path / "daily"
+        (root / "2026-02-30").mkdir(parents=True)
+        (root / "2026-02-30" / "post-market.yaml").write_text("total_amount: 1\n", encoding="utf-8")
+        (root / "2026-04-01" / "post-market.yaml").mkdir(parents=True)
+        assert reconcile_daily_market(db_path, root) == [
+            {"issue": "invalid_date"}, {"date": "2026-04-01", "issue": "invalid_yaml"},
+        ]
+
+    @pytest.mark.parametrize("body", [
+        "total_amount: !!bool unexpected", "total_amount: !!timestamp unexpected",
+        "total_amount: !!int ''", pytest.param(None, id="permission-denied"),
+    ])
+    def test_reconcile_load_error_is_local_to_day(self, db_path, tmp_path, monkeypatch, body):
+        root = tmp_path / "daily"
+        path = root / "2026-04-01" / "post-market.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text(body or "total_amount: 1", encoding="utf-8")
+        assert sync_daily_market_to_db("2026-04-02", {"total_amount": 0}, db_path)
+        if body is None:
+            original = type(path).stat
+
+            def deny_one(item, *args, **kwargs):
+                if item == path:
+                    raise PermissionError("unexpected")
+                return original(item, *args, **kwargs)
+
+            monkeypatch.setattr(type(path), "stat", deny_one)
+        assert reconcile_daily_market(db_path, root) == [
+            {"date": "2026-04-01", "issue": "invalid_yaml"},
+            {"date": "2026-04-02", "issue": "missing_in_yaml"},
+        ]
+
 
 class TestHoldingsQuoteDetailsFromEnvelope:
     def test_close_and_pnl(self):

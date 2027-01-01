@@ -56,6 +56,8 @@ flowchart TB
 
 结构化业务数据以 SQLite 为主，表定义见 [schema.py](../../scripts/db/schema.py)。每日行情及复盘的 YAML 归档和数据库按[双写逻辑](../../scripts/db/dual_write.py)核对。查询时区分事实日、取得时点和观察日，历史回看以指定事实日为截止。
 
+用 `scripts/project-python scripts/main.py db reconcile` 只读核对两侧日期、盘后归档和次日反馈。上证收盘、成交额与涨停数逐项核对 YAML、库内原始归档和数据库列，缺失与零分开报告。两份归档都未提供的指标不对照独立补充列。无记录、单侧缺档、错日或损坏会提示异常，坏档不阻断后续日期。
+
 | 数据 | 用途和回查方式 |
 | --- | --- |
 | `ingest_runs`、`ingest_errors` | 用 `run_id` 关联运行记录和错误。核对接口、阶段、日期、请求者、行数、错误类型和解决状态。 |
