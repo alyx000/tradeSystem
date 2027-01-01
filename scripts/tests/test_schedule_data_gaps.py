@@ -29,12 +29,17 @@ def snapshot(block, stamp=STAMP):
 
 @pytest.mark.parametrize('arrival', ['none', 'db', 'provider', 'version'])
 def test_repeated_gap_probes_each_time_but_prefills_only_on_change(monkeypatch, arrival):
+    # FastAPI 在首次导入路由时绑定依赖，须在替换 CLI 的数据源工厂前加载。
+    from api import deps
+    from api.routes import review
+
+    original_registry = deps.get_provider_registry
     conn = Mock()
     monkeypatch.setattr(cli, 'get_connection', Mock(return_value=conn))
     monkeypatch.setattr(cli, 'is_open_day', lambda *a: True)
-    monkeypatch.setattr('api.deps.get_provider_registry', Mock())
+    monkeypatch.setattr(deps, 'get_provider_registry', Mock())
     prefill = Mock(return_value={})
-    monkeypatch.setattr('api.routes.review.build_daily_leaders_prefill', prefill)
+    monkeypatch.setattr(review, 'build_daily_leaders_prefill', prefill)
     monkeypatch.setattr(cli, 'check_window', Mock())
     stop, send = Mock(), Mock(return_value=True)
     monkeypatch.setattr('services.daily_leaders.store.write_readiness_stop', stop)
@@ -77,6 +82,8 @@ def test_repeated_gap_probes_each_time_but_prefills_only_on_change(monkeypatch, 
     assert repair.call_count == (23 if arrival in {'db', 'version'} else 24)
     assert conn.close.call_count == 24
     assert proposal.call_count == prefill.call_count == (1 if arrival == 'none' else 2)
+
+    assert review.get_provider_registry is original_registry
 
 
 def test_probe_accepts_new_dated_empty_receipt_only_after_validation(monkeypatch):
