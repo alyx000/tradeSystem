@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from contextlib import closing, nullcontext
 from datetime import date
 from pathlib import Path
@@ -480,35 +481,90 @@ def _extract_market_row(date_str: str, envelope: dict) -> dict:
     }
 
 
+_RECONCILE_FIELDS = ("sh_index_close", "total_amount", "limit_up_count")
+
+
+def _valid_market_number(value) -> bool:
+    return value is None or (type(value) in (int, float) and math.isfinite(value))
+
+
+def _checked_market_values(day: str, envelope: dict) -> dict:
+    _check_market_envelope(day, envelope)
+    values = _extract_market_row(day, envelope)
+    for key in _RECONCILE_FIELDS:
+        if not _valid_market_number(values[key]):
+            raise ValueError("盘后对账字段不是有限数值")
+    return values
+
+
 def reconcile_daily_market(db_path: str | Path | None = None,
                            daily_dir: Path | None = None) -> list[dict]:
-    """对账：比对 daily/ YAML 和 daily_market 表的关键字段，报告差异。"""
+    """只读核对两侧日期、归档、关键列和次日反馈，坏档不阻断其他日期。"""
+    import yaml
+
     from services.post_feedback import FEEDBACK_KEYS, checked_blocks
     from utils.post_archive import read_archive
     from . import queries as Q
 
     base = daily_dir or PROJECT_ROOT / "daily"
-    if not base.exists():
-        return []
+    archives = {}
+    if base.exists():
+        for folder in base.iterdir():
+            path = folder / "post-market.yaml"
+            try:
+                path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                # 探测时无权访问等价于该日无法读取，不能当成没有归档。
+                path = None
+            archives[folder.name] = path
 
     diffs = []
     with closing(get_readonly_connection(db_path)) as conn:
-        for day_dir in sorted(base.iterdir()):
-            if not day_dir.is_dir():
-                continue
-            pm_path = day_dir / "post-market.yaml"
-            if not pm_path.exists():
-                continue
-            yaml_data = read_archive(pm_path)
+        conn.execute("BEGIN")
+        days = set(archives)
+        for row in conn.execute("SELECT date FROM daily_market"):
+            if isinstance(row["date"], str):
+                days.add(row["date"])
+            else:
+                diffs.append({"issue": "invalid_date"})
+        if not days and not diffs:
+            return [{"issue": "no_records"}]
 
-            date_str = day_dir.name
+        for date_str in sorted(days):
+            try:
+                _check_market_day(date_str)
+            except ValueError:
+                diffs.append({"issue": "invalid_date"})
+                continue
+            if date_str not in archives:
+                diffs.append({"date": date_str, "issue": "missing_in_yaml"})
+                continue
+            try:
+                path = archives[date_str]
+                if path is None or not path.is_file():
+                    raise ValueError("盘后归档不是普通文件")
+                try:
+                    yaml_data = read_archive(path)
+                except (LookupError, AttributeError) as exc:
+                    # PyYAML 的显式标量构造器可能直接抛出内置异常。
+                    raise ValueError("盘后归档标量错误") from exc
+                yaml_row = _checked_market_values(date_str, yaml_data)
+            except (OSError, yaml.YAMLError, TypeError, ValueError, OverflowError, RecursionError):
+                diffs.append({"date": date_str, "issue": "invalid_yaml"})
+                continue
             db_row = Q.get_daily_market(conn, date_str)
-
             if not db_row:
                 diffs.append({"date": date_str, "issue": "missing_in_db"})
                 continue
+            try:
+                db_envelope = parse_post_market_envelope(db_row.get("raw_data"))
+                raw_row = _checked_market_values(date_str, db_envelope)
+            except (TypeError, ValueError, OverflowError, RecursionError):
+                diffs.append({"date": date_str, "issue": "invalid_db_envelope"})
+                continue
 
-            db_envelope = parse_post_market_envelope(db_row.get("raw_data")) or {}
             yaml_blocks, yaml_outcome = checked_blocks(conn, yaml_data, date_str)
             db_blocks, db_outcome = checked_blocks(conn, db_envelope, date_str)
             for key in FEEDBACK_KEYS:
@@ -518,14 +574,15 @@ def reconcile_daily_market(db_path: str | Path | None = None,
                     diffs.append({"date": date_str, "field": key, "issue": "feedback_mismatch",
                                   "yaml_outcome": yaml_outcome if key in yaml_blocks else None,
                                   "db_outcome": db_outcome if key in db_blocks else None})
-            yaml_row = _extract_market_row(date_str, yaml_data)
-            for key in ("sh_index_close", "total_amount", "limit_up_count"):
-                yaml_val = yaml_row.get(key)
-                db_val = db_row.get(key)
-                if yaml_val is not None and db_val is not None and yaml_val != db_val:
-                    diffs.append({
-                        "date": date_str, "field": key,
-                        "yaml": yaml_val, "db": db_val,
-                    })
+            for key in _RECONCILE_FIELDS:
+                yaml_val, raw_val, db_val = yaml_row[key], raw_row[key], db_row.get(key)
+                # 两份信封均未提供该指标时，保留独立补充的数据库列。
+                if yaml_val is None and raw_val is None:
+                    continue
+                if not _valid_market_number(db_val):
+                    diffs.append({"date": date_str, "field": key, "issue": "invalid_db_value"})
+                elif yaml_val != db_val or yaml_val != raw_val:
+                    diffs.append({"date": date_str, "field": key, "yaml": yaml_val,
+                                  "db": db_val, "db_raw": raw_val})
 
     return diffs
