@@ -41,6 +41,7 @@ opencode.json
 docs/*
 !docs/storage-maintenance.md
 !docs/branch-management.md
+!docs/datasource-fallback-reference.md
 !docs/codex-prompts.md
 !docs/margin-detail-disclosure.md
 !docs/architecture/
