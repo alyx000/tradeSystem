@@ -123,13 +123,15 @@ def audit(conn, start, end, stage, name, *, now=None):
                SELECT id, ROW_NUMBER() OVER (
                    PARTITION BY biz_date,stage,interface_name ORDER BY inserted_at DESC,id DESC
                ) AS rn
-               FROM raw_interface_payloads WHERE biz_date BETWEEN ? AND ? AND target_date=biz_date
+               FROM raw_interface_payloads WHERE biz_date BETWEEN ? AND ?
            )
-           SELECT biz_date,stage,interface_name,status,row_count,provider,payload_json,payload_hash
+           SELECT biz_date,stage,interface_name,status,row_count,provider,payload_json,payload_hash,target_date
            FROM raw_interface_payloads WHERE id IN (SELECT id FROM ranked WHERE rn=1)""", (start, end)):
         if (r[1], r[2]) in expected or (r[1], r[2]) in (
                 ("post_core", "adj_factor"), ("post_extended", "regulatory_suspend")):
-            payloads[tuple(r[:3])] = _payload_status(r, securities=securities)
+            # 先选出最新回包再核对目标日，避免错日或空日期被过滤后旧包顶替。
+            *record, target = r
+            payloads[tuple(r[:3])] = _payload_status(record, securities=securities) if target == r[0] else None
     issues = []
     for day in due:
         for phase, interface in expected:

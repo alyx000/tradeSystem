@@ -322,3 +322,38 @@ def test_health_uses_last_write_before_payload_id(service, latest_id, expected):
     assert coverage["verified"] == expected
     if expected == 0:
         assert coverage["issues"][0]["reason"] == "原始回包校验失败"
+
+
+@pytest.mark.parametrize("target", ["2026-12-10", None])
+@pytest.mark.parametrize("second_write,verified", [
+    ("2026-12-11 11:59:59", 1),
+    ("2026-12-11 12:00:00", 0),
+    ("2026-12-11 12:00:01", 0),
+])
+def test_health_checks_target_only_after_ranking(service, target, second_write, verified):
+    normal = IngestService(service.db_path, Registry())
+    run = normal.execute_interface("adj_factor", DAY, triggered_by="system", input_by="test")
+    assert run["status"] == "success"
+    with get_db(service.db_path) as conn:
+        conn.execute("UPDATE raw_interface_payloads SET inserted_at='2026-12-11 12:00:00'")
+        conn.execute("""INSERT INTO raw_interface_payloads
+            (interface_name,provider,stage,biz_date,target_date,raw_table,dedupe_key,
+             payload_json,payload_hash,row_count,status,params_json,inserted_at)
+            SELECT interface_name,provider,stage,biz_date,?,raw_table,'other',
+             payload_json,payload_hash,row_count,status,params_json,?
+            FROM raw_interface_payloads WHERE interface_name='adj_factor'""", (target, second_write))
+
+    health = normal.health_summary(end_date=DAY, days=1, interface_name="adj_factor")
+    assert health["coverage"]["verified"] == verified
+    if verified:
+        assert health["status_label"] == "稳定"
+        return
+
+    assert health["status_label"] == "部分完成"
+    assert health["coverage"]["issues"][0]["reason"] == "原始回包校验失败"
+    issue = next(i for i in ops.overview(DAY, service.db_path)["coverage"]["issues"]
+                 if i["interface"] == "adj_factor")
+    assert issue["reason"] == "原始回包校验失败" and issue["hold"]
+    assert not ops.verify_attempt(service.db_path, DAY, run["run"])
+    assert not ops.repair(DAY, "test", service)["attempts"]
+    assert not service.registry.calls
