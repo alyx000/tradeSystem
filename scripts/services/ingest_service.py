@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from contextlib import closing
 from db.connection import get_db, get_readonly_connection
-from ingest.coverage import audit
+from ingest.coverage import audit, row_day_matches
 from ingest.health import failure_group, summarize_health
 from ingest.projections import ENTITY_INTERFACES, fact_entities, market_snapshot, snapshot_key
 from db.migrate import migrate
@@ -59,25 +59,6 @@ def _can_retry(group: dict[str, Any]) -> bool:
         return date.fromisoformat(group["biz_date"]).isoformat() == group["biz_date"]
     except (TypeError, ValueError):
         return False
-
-
-def _retry_day_matches(interface: dict[str, Any], row: Any, day: str) -> bool:
-    if not isinstance(row, dict):
-        return False
-    name = interface["interface_name"]
-    dates = (day, day.replace("-", ""))
-    if name == "margin" and "requested_date" in row:
-        # 两融汇总按请求日查最近已披露日，不能强求披露日等于请求日。
-        raw = str(row.get("trade_date"))
-        try:
-            disclosed = date.fromisoformat(raw)
-            requested = date.fromisoformat(day)
-        except ValueError:
-            return False
-        return (str(row["requested_date"]) in dates and disclosed <= requested
-                and raw in (disclosed.isoformat(), disclosed.isoformat().replace("-", "")))
-    field = "date" if name == "research_report_list" else interface["params_policy"]
-    return str(row.get(field)) in dates
 
 
 @dataclass
@@ -1202,7 +1183,7 @@ class IngestService:
         wrong_day = (
             (batch_retry or max_error_id > 0) and not self.repair_only and result.success
             and interface["params_policy"] in {"trade_date", "float_date"}
-            and any(not _retry_day_matches(interface, row, target_date)
+            and any(not row_day_matches(interface, row, target_date)
                     for row in self._normalize_rows(result.data))
         )
         if wrong_day:

@@ -4,9 +4,30 @@ import re
 import json
 from collections import Counter
 from datetime import date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from .registry import list_interfaces
+from .registry import get_interface, list_interfaces
+
+
+def row_day_matches(interface: dict[str, Any], row: Any, day: str) -> bool:
+    """核对单日接口的业务日期，供覆盖检查与重试共用。"""
+    if not isinstance(row, dict):
+        return False
+    name = interface["interface_name"]
+    dates = (day, day.replace("-", ""))
+    if name == "margin" and "requested_date" in row:
+        # 两融汇总按请求日查最近已披露日，不能强求披露日等于请求日。
+        raw = str(row.get("trade_date"))
+        try:
+            disclosed = date.fromisoformat(raw)
+            requested = date.fromisoformat(day)
+        except ValueError:
+            return False
+        return (str(row["requested_date"]) in dates and disclosed <= requested
+                and raw in (disclosed.isoformat(), disclosed.isoformat().replace("-", "")))
+    field = "date" if name == "research_report_list" else interface["params_policy"]
+    return str(row.get(field)) in dates
 
 
 def _market_codes(day, name, rows):
@@ -45,6 +66,11 @@ def _payload_status(row, *, securities=None):
                 codes = _market_codes(day, name, data["rows"])
                 if securities is not None and state == "success":
                     securities.setdefault(day, {})[name] = codes
+            elif count:
+                cfg = get_interface(name)
+                if (cfg and cfg["params_policy"] in {"trade_date", "float_date"}
+                        and any(not row_day_matches(cfg, item, day) for item in data["rows"])):
+                    return None
             return state, count, provider
     except (KeyError, AttributeError, TypeError, ValueError):
         pass
